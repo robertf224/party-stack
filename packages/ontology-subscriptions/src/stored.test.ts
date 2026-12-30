@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError, type ActionRequest } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentActionAuthorization, CurrentUser } from "@party-stack/ontology-backend/policy";
-import { onEnter, onChange, onExit, onSchedule } from "@party-stack/ontology-spec";
+import { onEnter, onChange, onExit, onSchedule, once } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { subscribe, updateObject } from "@party-stack/ontology-spec/program";
@@ -11,6 +11,7 @@ import { sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { Temporal } from "temporal-polyfill";
 import { fixture } from "./fixture.js";
 import { manageSubscriptions } from "./hosting.js";
 import { checkpoints } from "./observation.js";
@@ -472,4 +473,114 @@ it.effect("two owned namespaces on the same runtime register independent subscri
         yield* runtime.scheduler.start;
         yield* runtime.scheduler.wake;
     })
+);
+
+const delayed = (ticket: string, ms: number) =>
+    once(
+        { at: Temporal.Instant.fromEpochMilliseconds(ms) },
+        { actionType: "notify", parameters: { ticket } }
+    );
+const whenOpen = (ticket: string, timeoutMs?: number) =>
+    once(
+        {
+            when: tickets.where(({ t }) => eq(t.stage, "new")).select(({ t }) => ({ id: t.id })),
+            timeoutMs,
+        },
+        { actionType: "notify", parameters: { ticket } }
+    );
+
+it.effect("one delivery survives downtime and uses its creator and original deadline", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls, slot } = yield* setup;
+        const first = yield* Scope.fork(yield* Effect.scope);
+        const old = yield* Scope.provide(session, first);
+        yield* old.follow("future", delayed("a", 255), 42);
+        expect(slot.at).toBe(255);
+        yield* old.wake;
+        expect(calls).toHaveLength(0);
+        yield* Scope.close(first, Exit.void);
+        yield* TestClock.adjust(300);
+        const active = yield* session;
+        yield* active.wake;
+        yield* TestClock.adjust(300);
+        yield* active.wake;
+        expect(calls).toMatchObject([{ user: 42, request: { name: "notify", parameters: { ticket: "a" } } }]);
+        expect(yield* active.owner.storage.read((tx) => tx.get("Notice", "a"))).toBeDefined();
+        yield* active.remove("future");
+    })
+);
+it.effect("a one-time predicate consumes current membership once regardless of row count", ({ expect }) =>
+    Effect.gen(function* () {
+        const { session, calls } = yield* setup;
+        const { follow, put, wake } = yield* session;
+        yield* put("1");
+        yield* put("2");
+        yield* follow("a", whenOpen("match"));
+        yield* wake;
+        yield* put("3");
+        yield* wake;
+        expect(calls).toMatchObject([{ user: "alice", request: { parameters: { ticket: "match" } } }]);
+    })
+);
+it.effect(
+    "shared predicates detach on retirement, preserve deadlines and never replay a completed match",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls } = yield* setup;
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const old = yield* Scope.provide(session, first);
+            for (const key of ["a", "b", "c", "d"])
+                yield* old.follow(key, whenOpen(key, key === "b" ? 500 : 1000));
+            yield* old.wake;
+            yield* old.remove("a");
+            yield* Scope.close(first, Exit.void);
+            const active = yield* session;
+            yield* TestClock.adjust(500);
+            yield* active.wake;
+            expect(calls).toHaveLength(0);
+            yield* active.put("one");
+            yield* active.wake;
+            yield* active.wake;
+            expect(calls.map((c) => c.request.parameters.ticket).sort()).toEqual(["c", "d"]);
+            yield* active.put("another");
+            yield* active.wake;
+            expect(calls).toHaveLength(2);
+        })
+);
+it.effect(
+    "replacement and deletion fence an already selected delivery inside the destination write",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls, hook } = yield* setup;
+            const { follow, replace, remove, wake, owner } = yield* session;
+            yield* follow("test", delayed("old", 0));
+            hook(Effect.asVoid(Effect.orDie(replace(delayed("new", 10)))));
+            yield* wake;
+            expect(calls).toMatchObject([{ user: "alice", request: { parameters: { ticket: "old" } } }]);
+            hook(Effect.orDie(remove()));
+            yield* TestClock.adjust(10);
+            yield* wake;
+            expect(calls[1]).toMatchObject({ user: "bob", request: { parameters: { ticket: "new" } } });
+            expect(yield* owner.storage.read((tx) => tx.loadSubset("Notice"))).toEqual([]);
+        })
+);
+it.effect(
+    "reject mixed triggers, invalid deadlines, mismatched arguments and forged principals",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { session, calls } = yield* setup;
+            const { follow, get, wake } = yield* session;
+            for (const bad of [
+                { ...delayed("t", 0), at: "never" },
+                { ...delayed("t", 0), query: whenOpen("t").query },
+                { ...whenOpen("t"), timeoutMs: 0 },
+                { ...whenOpen("t"), user: "someone" },
+                { ...delayed("t", 0), parameters: { ticket: 1 } },
+            ]) {
+                expect(Exit.isFailure(yield* Effect.exit(follow("test", bad)))).toBe(true);
+                expect(yield* get()).toBeUndefined();
+            }
+            yield* wake;
+            expect(calls).toEqual([]);
+        })
 );

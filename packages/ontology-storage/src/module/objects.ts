@@ -88,7 +88,7 @@ function readObjects(ir: OntologyIR, objects: ObjectGroup["values"], domain: Ont
                     const definition = decode(value);
                     const plan = validateSubscription(domain, definition);
                     subscriptions[property.name] =
-                        definition.kind !== "onSchedule" && plan.kind !== "onSchedule"
+                        "key" in plan && "query" in definition && definition.kind !== "once"
                             ? { ...definition, key: plan.key }
                             : definition;
                 } catch (cause) {

@@ -5,7 +5,6 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Clock } from "effect";
 import { deadlineQueue } from "./deadlines.js";
-import { deliverPrivate } from "./delivery.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Subscription } from "@party-stack/ontology-spec";
@@ -23,7 +22,7 @@ const follows = field("observation", "follows");
 
 /** A resumable computation owns just one next delivery. Its owner row is
  * the receipt, so there is no separate result membership or delivery log. */
-export interface OneShot {
+export interface Activation {
     version: number;
     readonly deadline?: number;
     interests?: string[];
@@ -48,12 +47,12 @@ const invalid = () =>
         message: "The continuation and its subscription must be committed together.",
     });
 
-/** Trusted, single-field counterpart of manageSubscriptions. A capability
- * can be replaced or deleted only in its owner's write transaction. A
- * source writer never takes a lock on the continuation or decodes its data. */
-export const oneShots = Effect.fnUntraced(function* (
+/** Index the next activation of a single delivery or a longer program.
+ * Invalidations never need the recipient's data. Only a transaction writing
+ * the receipt itself can remove or replace the corresponding handle. */
+export const deliveryIndex = Effect.fnUntraced(function* (
     owner: OwnedBackendService,
-    config: { partition: string; objectType: string; property: string; actionType: string }
+    config: { partition: string; objectType: string; property: string }
 ) {
     const { tables, scheduler } = yield* Runtime;
     const { partition, objectType, property } = config;
@@ -147,7 +146,7 @@ export const oneShots = Effect.fnUntraced(function* (
                 yield* scheduler.refresh;
             }),
     });
-    const arm = Effect.fnUntraced(function* (id: string, next: OneShot, claimed: boolean) {
+    const arm = Effect.fnUntraced(function* (id: string, next: Activation, claimed: boolean) {
         const subscriptionId = crypto.randomUUID();
         yield* tables.put(slots, id, {
             subscriptionId,
@@ -247,16 +246,8 @@ export const oneShots = Effect.fnUntraced(function* (
                 rows.map((r) => ({ id: String(r.key), version: r.value.version }))
             )
         ),
-        // Only the handle and owner address cross the action boundary. A
-        // stale scan cannot consume the handle installed by its replacement.
-        activate: queue.attach(
-            (id, signal) =>
-                deliverPrivate(owner, {
-                    id: signal.subscriptionId,
-                    name: config.actionType,
-                    parameters: { id, version: signal.version },
-                }),
-            true
-        ),
+        activate: (
+            deliver: (id: string, version: number, handle: string) => Effect.Effect<unknown, unknown>
+        ) => queue.attach((id, slot) => deliver(id, slot.version, slot.subscriptionId), true),
     };
 });

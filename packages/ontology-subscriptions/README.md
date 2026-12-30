@@ -62,6 +62,31 @@ Fixed intervals align to the Unix epoch. Ten minutes means 12:00, 12:10,
 12:20 UTC. Installation takes a baseline. After downtime, the latest missed
 tick is eligible. A pending dispatch keeps its original receipt identity.
 
+## Deliver once
+
+Use `once` to deliver a single action with fixed arguments. A query waits
+for **any** matching row, including one already present at the first read.
+There is no per-row key. The action gets just the declared parameters.
+
+```ts
+import { once } from "@party-stack/ontology-spec";
+import { Temporal } from "temporal-polyfill";
+
+const scheduled = once({ at: Temporal.Instant.from("2030-01-01T12:00:00Z") }, { actionType: "sweep" });
+const approved = once(
+    { when: openTickets, timeoutMs: 60_000 },
+    { actionType: "assign", parameters: { ticket: "42" } }
+);
+```
+
+Store either declaration with `subscribe` just like a recurring rule.
+An elapsed instant runs on the next wake. A timeout starts at registration
+and ends the wait without invoking the action. Replacing the owning property
+or deleting the owner retires the previous receipt and its wake together.
+The destination still checks the creator's current access when it writes.
+For an action with several steps, the program builder uses the same delivery
+engine for `waitFor`, delays, receipt recovery and subsequent actions.
+
 ## React to query membership
 
 For a ticket application with an `assign({ ticket })` action, use the following

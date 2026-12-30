@@ -1,16 +1,26 @@
 import { Temporal } from "temporal-polyfill";
 import { actionParameters, analyzeRows, checkArguments } from "./invocations.js";
+import { validateTransaction } from "./ir/validate.js";
 import { planTemporalQuery } from "./query/temporal.js";
 import { analyzeQueryDocument } from "./query/validate.js";
 import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
 import { resolveType } from "./utils/types.js";
-import type { Expression, FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
+import type {
+    ActionLogicStep,
+    ActionTypeDef,
+    Expression,
+    FieldDef,
+    OntologyIR,
+    QueryDocument,
+} from "./ir/index.js";
 
 /** One durable delivery per installed subscription. On success, the receiver
  * may replace its handle in the very same transaction as recording the result.
  * An absent receiver retires the subscription. A timeout is a separate edge:
  * it cannot consume a result that never arrived. */
 export type DeliveryRequest =
+    | { readonly kind: "if"; readonly condition: Expression }
+    | { readonly kind: "atomic"; readonly logic: readonly ActionLogicStep[] }
     | {
           readonly kind: "applyAction";
           readonly action: string;
@@ -38,6 +48,7 @@ export interface Receiver {
     readonly request: DeliveryRequest;
     readonly save?: string;
     readonly then?: string;
+    readonly otherwise?: string;
     readonly onTimeout?: string;
     readonly output?: RecordExpression;
 }
@@ -87,6 +98,32 @@ function read(ir: OntologyIR, fields: FieldDef[], query: QueryDocument) {
 
 function analyzeRequest(ir: OntologyIR, fields: FieldDef[], step: DeliveryRequest, save?: string) {
     switch (step.kind) {
+        case "if": {
+            const { types, evaluate } = projection(ir, fields, recordExpression({ value: step.condition }));
+            const type = types.get("value");
+            if (!type || resolveType(ir, type).kind !== "boolean")
+                throw new TypeError("Expected a boolean condition.");
+            return {
+                kind: step.kind,
+                test: (values: Record<string, unknown>) => {
+                    const result = evaluate(values).value;
+                    if (typeof result !== "boolean") throw new TypeError("Expected a boolean condition.");
+                    return result;
+                },
+            };
+        }
+        case "atomic": {
+            if (!step.logic.length) throw new TypeError("An atomic block needs at least one edit.");
+            const action: ActionTypeDef = {
+                name: "atomic",
+                displayName: "Atomic",
+                parameters: [...fields],
+                logic: [...step.logic],
+            };
+            const errors = validateTransaction(ir, action);
+            if (errors.length) throw new TypeError("Invalid atomic block. " + errors[0]!.message);
+            return { kind: "atomic" as const, action };
+        }
         case "applyAction": {
             const action = actionParameters(ir, step.action);
             const { types, evaluate } = projection(ir, fields, step.parameters);
@@ -202,49 +239,75 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
     type Checked = {
         request: ReturnType<typeof analyzeRequest>;
         then?: number;
+        otherwise?: number;
         timeout?: number;
         output?: ReturnType<typeof compileRecord>;
     };
-    const receivers: Checked[] = [];
-    const path = new Set<string>();
-    const seen = new Map<string, { index: number; inputs: FieldDef[] }>();
-    const visit = (name: string, inputs: FieldDef[]): number => {
+    // Keep receipt indices in depth-first order, independent of object key
+    // order. Validation needs a different order so every predecessor has
+    // supplied its bindings before we check a join.
+    const indices = new Map<string, number>();
+    const visiting = new Set<string>();
+    const order: string[] = [];
+    function visit(name: string) {
         if (!Object.hasOwn(plan.receivers, name)) throw new TypeError("Unknown receiver " + name);
-        if (path.has(name)) throw new TypeError("Recursive delivery " + name);
-        const prior = seen.get(name);
-        if (prior) {
-            if (JSON.stringify(prior.inputs) !== JSON.stringify(inputs))
-                throw new TypeError("Ambiguous receiver inputs.");
-            return prior.index;
-        }
-        const index = receivers.length;
-        seen.set(name, { index, inputs });
-        path.add(name);
+        if (visiting.has(name)) throw new TypeError("Recursive delivery " + name);
+        if (indices.has(name)) return;
+        indices.set(name, indices.size);
+        visiting.add(name);
         const node = plan.receivers[name]!;
+        if (node.then !== undefined) visit(node.then);
+        if (node.otherwise !== undefined) visit(node.otherwise);
+        if (node.onTimeout !== undefined) visit(node.onTimeout);
+        visiting.delete(name);
+        order.push(name);
+    }
+    visit(plan.entry);
+    if (indices.size !== names.length) throw new TypeError("Unreachable delivery receiver.");
+    const receivers: Checked[] = [];
+    const available = new Map([[plan.entry, inputs]]);
+    function edge(name: string, fields: FieldDef[]) {
+        const prev = available.get(name);
+        // Identity deliberately tests that the binding came from the same
+        // dominating node, not just a same-named save on a different path.
+        if (prev) {
+            const incoming = new Set(fields);
+            available.set(
+                name,
+                prev.filter((field) => incoming.has(field))
+            );
+        } else available.set(name, fields);
+        return indices.get(name)!;
+    }
+    for (const name of order.reverse()) {
+        const node = plan.receivers[name]!;
+        const before = available.get(name)!;
+        const fields = [...before];
         if (
             node.save !== undefined &&
             (!node.save.trim() ||
-                inputs.some((i) => i.name === node.save) ||
+                fields.some((i) => i.name === node.save) ||
                 !["applyAction", "call"].includes(node.request.kind))
         )
             throw new TypeError("Invalid delivery binding.");
-        const fields = [...inputs];
         const request = analyzeRequest(ir, fields, node.request, node.save);
         const receiver: Checked = { request };
-        receivers.push(receiver);
-        if (node.then !== undefined) {
-            if (node.output) throw new TypeError("A nonterminal receiver cannot return a result.");
-            receiver.then = visit(node.then, fields);
-        } else if (node.output) receiver.output = projection(ir, fields, node.output).evaluate;
+        if (node.then !== undefined) receiver.then = edge(node.then, fields);
+        if (node.otherwise !== undefined) {
+            if (request.kind !== "if") throw new TypeError("An otherwise branch requires a condition.");
+            receiver.otherwise = edge(node.otherwise, fields);
+        }
+        if (node.output) {
+            if (node.then !== undefined && (request.kind !== "if" || node.otherwise !== undefined))
+                throw new TypeError("A nonterminal receiver cannot return a result.");
+            receiver.output = projection(ir, fields, node.output).evaluate;
+        }
         if (node.onTimeout !== undefined) {
             if (request.kind !== "waitFor" || request.timeoutMs === undefined)
                 throw new TypeError("A timeout handler requires a query deadline.");
-            receiver.timeout = visit(node.onTimeout, inputs);
+            receiver.timeout = edge(node.onTimeout, before);
         }
-        path.delete(name);
-        return index;
-    };
-    visit(plan.entry, inputs);
-    if (seen.size !== names.length) throw new TypeError("Unreachable delivery receiver.");
+        receivers[indices.get(name)!] = receiver;
+    }
     return receivers;
 }

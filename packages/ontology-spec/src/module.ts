@@ -1,4 +1,4 @@
-import { buildProgram, lowerProgram } from "./deliveryProgram.js";
+import { buildProgram } from "./deliveryProgram.js";
 import { checkedGrants, type FunctionEgress, type EgressBinding } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
@@ -299,7 +299,12 @@ type ActionTypes<O extends OntologyDefinition, G extends FunctionImports = {}> =
         | ActionArtifact
         | InlineAction<O, K, K extends keyof G ? G[K] : {}>
         | ActionHandlers<O>[K]
-        | ProgramImplementation<O, O["actionTypes"][K]["parameters"], O["actionTypes"][K]["returnType"]>;
+        | ProgramImplementation<
+              O,
+              O["actionTypes"][K]["parameters"],
+              O["actionTypes"][K]["returnType"],
+              O["actionTypes"][K] extends { objectParameters: infer T } ? T : {}
+          >;
 };
 type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"], G> = {
     readonly runAs?: string | number;
@@ -539,10 +544,7 @@ export function implementation<IR extends OntologyIR>(
                 }));
                 if (typeof handler.body !== "function" || !handler.activity)
                     throw new TypeError("Expected a program body.");
-                const program = lowerProgram(
-                    module.ontology,
-                    buildProgram(module.ontology, parameters, handler.body)
-                );
+                const program = buildProgram(module.ontology, parameters, handler.body);
                 return [
                     name,
                     {

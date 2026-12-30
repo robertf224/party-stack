@@ -1,6 +1,8 @@
 import { Temporal } from "temporal-polyfill";
+import { analyzeDelivery, type DeliveryPlan } from "./delivery.js";
 import { inferredKey, analyzeRows, actionParameters } from "./invocations.js";
 import { compileQuery, type TypedQuery } from "./query/typed.js";
+import { inputPath, recordExpression } from "./records.js";
 import type { TypedOntology } from "./author.js";
 import type { OntologyIR, QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
@@ -37,7 +39,22 @@ export interface ScheduleSubscription<
     readonly actionType: A;
     readonly parameters: P;
 }
+/** One durable invocation at an instant, or on the first observed match.
+ * The query is a predicate over current state. It does not supply parameters,
+ * and it needs neither a key nor a projected result per matching row. */
+export type OnceSubscription<
+    A extends string = string,
+    P extends Record<string, unknown> = Record<string, unknown>,
+> = {
+    readonly kind: "once";
+    readonly actionType: A;
+    readonly parameters: P;
+} & (
+    | { readonly at: string; readonly query?: never; readonly timeoutMs?: never }
+    | { readonly query: QueryDocument; readonly timeoutMs?: number; readonly at?: never }
+);
 export type SubscriptionDefinition =
+    | OnceSubscription
     | EntrySubscription
     | ChangeSubscription
     | ExitSubscription
@@ -73,6 +90,7 @@ type Trigger<O extends OntologyDefinition> = {
         | EntrySubscription<A, O["actionTypes"][A]["parameters"]>
         | ChangeSubscription<A, O["actionTypes"][A]["parameters"]>
         | ExitSubscription<A, O["actionTypes"][A]["parameters"]>
+        | OnceSubscription<A, O["actionTypes"][A]["parameters"]>
         | ScheduleSubscription<A, O["actionTypes"][A]["parameters"]>;
 }[keyof O["actionTypes"] & string];
 type Initial<S, T> = T extends Subscription ? S : T;
@@ -159,6 +177,27 @@ export function onExit<R, const A extends string>(
 ): ExitSubscription<A, R> {
     return { kind: "onExit", query: compileQuery(query, options).document, ...effect };
 }
+type OnceTrigger =
+    | { readonly at: Temporal.Instant; readonly when?: never; readonly timeoutMs?: never }
+    | { readonly when: TypedQuery<unknown[]>; readonly timeoutMs?: number; readonly at?: never };
+export function once<const A extends string, P extends Record<string, unknown> = {}>(
+    trigger: OnceTrigger,
+    effect: { readonly actionType: A; readonly parameters?: P },
+    options?: { readonly ir: OntologyIR }
+): OnceSubscription<A, P> {
+    const target = {
+        kind: "once" as const,
+        actionType: effect.actionType,
+        parameters: effect.parameters ?? ({} as P),
+    };
+    if (trigger.at !== undefined) return { ...target, at: trigger.at.toString() };
+    return {
+        ...target,
+        query: compileQuery(trigger.when, options).document,
+        ...(trigger.timeoutMs !== undefined && { timeoutMs: trigger.timeoutMs }),
+    };
+}
+
 type Schedule = { readonly every: Period };
 export function onSchedule<const A extends string, P extends Record<string, unknown>>(
     schedule: Schedule,
@@ -180,6 +219,53 @@ export function onSchedule(
 
 /** Validate authored and decoded definitions alike. No code runs while planning a trigger. */
 export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition) {
+    if (rule.kind === "once") {
+        const action = actionParameters(ir, rule.actionType);
+        const parameters = action.parameters
+            .filter((p) => Object.hasOwn(rule.parameters, p.name))
+            .map(({ name, displayName, type }) => ({ name, displayName, type }));
+        const deliver = {
+            request: {
+                kind: "applyAction" as const,
+                action: action.name,
+                parameters: recordExpression(
+                    Object.fromEntries(parameters.map(({ name }) => [name, inputPath(name)]))
+                ),
+            },
+        };
+        const query = rule.query;
+        if (query !== undefined && rule.at !== undefined)
+            throw new TypeError("A single delivery needs only one trigger.");
+        const at =
+            query === undefined
+                ? Math.max(
+                      0,
+                      Temporal.Instant.from(rule.at!).round({
+                          smallestUnit: "millisecond",
+                          roundingMode: "ceil",
+                      }).epochMilliseconds
+                  )
+                : undefined;
+        const program: DeliveryPlan = {
+            parameters,
+            entry: query ? "wait" : "deliver",
+            receivers: {
+                ...(query && {
+                    wait: {
+                        request: {
+                            kind: "waitFor" as const,
+                            query,
+                            ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
+                        },
+                        then: "deliver",
+                    },
+                }),
+                deliver,
+            },
+        };
+        analyzeDelivery(ir, program);
+        return { kind: rule.kind, action, parameters: rule.parameters, program, at } as const;
+    }
     if (rule.kind === "onSchedule") {
         if (!Number.isSafeInteger(rule.intervalMs) || rule.intervalMs < 1)
             throw new TypeError("Expected a positive interval in milliseconds.");

@@ -5,8 +5,8 @@ import { schema as s } from "@party-stack/ontology-spec";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
+import { deliveryIndex } from "./deliveryIndex.js";
 import { fixture } from "./fixture.js";
-import { oneShots } from "./oneShot.js";
 
 const owner = s.ontology({
     id: "resumable",
@@ -54,14 +54,15 @@ it.effect(
                     namespace: "approvals",
                     history: { maxCommits: 0 },
                 });
-                const queue = yield* oneShots(jobs, {
-                    actionType: "finish",
+                const queue = yield* deliveryIndex(jobs, {
                     objectType: "Job",
                     property: "wake",
                     partition: "approvals",
                 });
                 yield* queue.observe(approvals);
-                yield* queue.activate;
+                yield* queue.activate((id, version, handle) =>
+                    jobs.applyAction({ id: handle, name: "finish", parameters: { id, version } })
+                );
                 yield* runtime.scheduler.start;
                 yield* jobs.storage.transaction((tx) =>
                     Effect.gen(function* () {

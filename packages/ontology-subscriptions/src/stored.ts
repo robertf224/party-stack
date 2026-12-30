@@ -5,7 +5,7 @@ import {
     type SubscriptionWriter,
     type OwnedBackendService,
 } from "@party-stack/ontology-backend/owned";
-import { policyView } from "@party-stack/ontology-backend/policy";
+import { CurrentUser, policyView } from "@party-stack/ontology-backend/policy";
 import {
     boundedReader,
     durableSelection,
@@ -27,10 +27,12 @@ import {
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Effect, Schema } from "effect";
 import { deadlineQueue } from "./deadlines.js";
+import { installedDeliveries } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import { checkpoints as defaultQueue, type Signal, markObservation, writeCheckpoint } from "./observation.js";
 import { subscriptionScope, subscriptionState } from "./owned.js";
+import { activateDeliveries, deliveryScope } from "./receivers.js";
 import { intervalQuery, entryKey, prepareRule } from "./rule.js";
 import { prepareMembers, retireRule, saveBaseline, stateOf } from "./runner.js";
 import type { SubscriptionSource } from "./delivery.js";
@@ -102,6 +104,24 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     const checkpoints = Table.make<Signal>({ name: key(defaultQueue.name) });
     const previous = yield* tables.get(installed, "active");
     if (!manage && previous === undefined) return;
+    // A stored once and a program continuation use exactly the same
+    // receiver, receipt leases, shared watches and indexed activation queue.
+    // The creator identity comes from the action and is never an input.
+    const identity = JSON.stringify(["subscriptions", owner.storage.namespace]);
+    const singles =
+        manage || (yield* installedDeliveries(deliveryScope(identity, ir)))
+            ? yield* activateDeliveries({
+                  owner,
+                  identity,
+                  ir,
+                  functions: {},
+                  forUser: sourceFor,
+                  guard: (id) =>
+                      Effect.flatMap(tables.get(registrations, id, { forUpdate: true }), (row) =>
+                          row?.definition.kind === "once" ? Effect.void : Effect.fail(rejected())
+                      ).pipe(Effect.mapError(rejected)),
+              })
+            : undefined;
     yield* prepareMembers(tables);
     yield* tables.ensureIndex(registrations, { name: "owner", field: objectField });
     yield* tables.ensureIndex(registrations, interestsIndex);
@@ -109,7 +129,13 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
     const write = (id: string) => writeCheckpoint(tables, scheduler.refresh, id, checkpoints);
     const context = yield* Effect.context<Runtime | import("effect").Scope.Scope>();
     const active = new Map<string, Effect.Effect<void, unknown>>();
-    const retire = Effect.fnUntraced(function* (id: string) {
+    const retire = Effect.fnUntraced(function* (id: string, item: Registration) {
+        if (item.definition.kind === "once") {
+            if (!singles) return yield* rejected();
+            yield* tables.delete(registrations, id);
+            yield* singles.store.retire(id);
+            return;
+        }
         yield* tables.get(checkpoints, id, { forUpdate: true });
         yield* tables.delete(registrations, id);
         yield* retireRule(tables, id, checkpoints);
@@ -149,7 +175,11 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                     const slots = inspect && (yield* inspect(yield* tx.get(objectType!, key)));
                     const path = slots?.get(id);
                     if (path === undefined) {
-                        yield* retire(id);
+                        yield* retire(id, item);
+                        continue;
+                    }
+                    if (item.definition.kind === "once") {
+                        yield* tables.put(registrations, id, { ...item, path });
                         continue;
                     }
                     // Recompile policy dependencies even for unchanged queries.
@@ -166,6 +196,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         continue;
                     }
                     const plan = validation.success;
+                    if (plan.kind === "once") return yield* rejected();
                     const interests =
                         plan.kind === "onSchedule"
                             ? []
@@ -219,7 +250,7 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         keep.add(id);
                         continue;
                     }
-                    yield* retire(id);
+                    yield* retire(id, value);
                 }
                 for (const [id, slot] of slots) {
                     if (keep.has(id)) continue;
@@ -238,6 +269,20 @@ export const manageSubscriptions = Effect.fn("Subscription.manage")(function* (
                         },
                         catch: rejected,
                     });
+                    if (plan.kind === "once") {
+                        if (!singles) return yield* rejected();
+                        yield* tables.put(registrations, id, {
+                            object,
+                            path: slot.path,
+                            user: draft.user,
+                            definition,
+                            interests: [],
+                        });
+                        yield* singles.runner
+                            .start(plan.program, { id, parameters: plan.parameters, at: plan.at })
+                            .pipe(Effect.provideService(CurrentUser, draft.user), Effect.mapError(rejected));
+                        continue;
+                    }
                     const interests =
                         plan.kind === "onSchedule"
                             ? []

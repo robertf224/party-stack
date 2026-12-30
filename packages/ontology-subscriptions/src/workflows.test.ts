@@ -10,14 +10,14 @@ import { Runtime } from "@party-stack/runtime";
 import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
+import { deliveryIndex } from "./deliveryIndex.js";
 import {
     installedDeliveries as installedWorkflows,
     deliveryStore as workflowStore,
 } from "./deliveryStore.js";
 import { fixture } from "./fixture.js";
 import { fingerprint } from "./identity.js";
-import { handleExecution, legacyExecution, executionRelease } from "./ledger.js";
-import { oneShots } from "./oneShot.js";
+import { previousLedger, legacyExecution, executionRelease } from "./ledger.js";
 import { deliveryScope as workflowScope } from "./receivers.js";
 import { useProgram as activateWorkflows } from "./testProgram.js";
 
@@ -122,6 +122,67 @@ const setup = Effect.gen(function* () {
 const provide = Effect.fnUntraced(function* () {
     return yield* (yield* setup).host();
 });
+
+it.effect("only the chosen branch runs after eviction and both arms share the tail", ({ expect }) =>
+    Effect.gen(function* () {
+        const plan = workflow({
+            ontology,
+            parameters: { candidate: s.string() },
+            steps: ({ when, applyAction, parameters, sleep }) => {
+                const report = applyAction("request", parameters);
+                const decide = (message: string) =>
+                    applyAction("close", { candidate: parameters.candidate, message });
+                when(
+                    eq(report, "report-ada"),
+                    () => {
+                        sleep(200);
+                        decide("accepted");
+                    },
+                    () => {
+                        sleep(100);
+                        decide("rejected");
+                    }
+                );
+                applyAction("credit", { application: parameters.candidate, clearance: report });
+                return { report };
+            },
+        });
+        expect(Object.keys(plan.receivers)).toHaveLength(7);
+        const { host, calls } = yield* setup;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const old = yield* Scope.provide(host(), scope);
+        const runner = yield* Scope.provide(old.start(), scope);
+        yield* old.runtime.scheduler.start;
+        yield* runner.start(plan, input);
+        yield* runner.start(plan, { id: "other", parameters: { candidate: "grace" } });
+        yield* old.wake;
+        expect(calls()).toBe(2);
+        expect((yield* runner.state(input.id))?.status).toBe("sleeping");
+        expect((yield* runner.state("other"))?.status).toBe("sleeping");
+        yield* Scope.close(scope, Exit.void);
+        const fresh = yield* host();
+        const next = yield* fresh.start();
+        yield* fresh.runtime.scheduler.start;
+        yield* TestClock.adjust(100);
+        yield* fresh.wake;
+        expect(yield* fresh.decision("grace")).toMatchObject({ message: "rejected" });
+        expect(yield* fresh.decision()).toBeUndefined();
+        yield* TestClock.adjust(100);
+        yield* fresh.wake;
+        expect(yield* fresh.decision()).toMatchObject({ message: "accepted" });
+        for (const [id, candidate] of [
+            [input.id, "ada"],
+            ["other", "grace"],
+        ] as const) {
+            expect(yield* next.state(id)).toMatchObject({
+                status: "completed",
+                result: { report: "report-" + candidate },
+            });
+            expect(yield* fresh.check(candidate)).toMatchObject({ clearance: "report-" + candidate });
+        }
+        expect(calls()).toBe(2);
+    })
+);
 
 it.effect(
     "a cold rollout resumes the pinned program with its first result at the exact activation time",
@@ -1042,7 +1103,7 @@ it.effect(
 );
 
 it.effect(
-    "one private action consumes the current wake once, and a stale delivery cannot borrow a new wake",
+    "a delivery consumes the current wake once, and a stale delivery cannot borrow a new wake",
     ({ expect }) =>
         Effect.gen(function* () {
             const { host, calls } = yield* setup;
@@ -1053,23 +1114,18 @@ it.effect(
             const read = database.storage.read((tx) => tx.get("WorkflowRun", input.id));
             const pending = yield* read;
             const id = (pending!.wake as { subscriptionId: string }).subscriptionId;
-            const request = { name: "resume", id, parameters: { id: input.id, version: pending!.version } };
-            const attempt = (key: string) => database.applyAction({ ...request, id: key });
-            expect(yield* attempt("unrelated")).toEqual({ operationId: "unrelated", outcome: "committed" });
+            const attempt = (key: string) => runner.store.deliver(input.id, Number(pending!.version), key);
+            expect(database.storage.ir.actionTypes).toEqual([]);
+            yield* attempt("unrelated");
             expect(yield* read).toEqual(pending);
             expect(calls()).toBe(0);
-            const receipts = yield* Effect.all([attempt(id), attempt(id)], { concurrency: 2 });
-            for (const receipt of receipts)
-                expect(receipt).toEqual({ operationId: id, outcome: "committed" });
+            yield* Effect.all([attempt(id), attempt(id)], { concurrency: 2 });
             expect(calls()).toBe(1);
             const advanced = yield* read;
             expect(advanced).toMatchObject({ step: 1, status: "pending" });
             expect(advanced!.wake).not.toEqual(pending!.wake);
             yield* attempt(id);
-            yield* database.applyAction({
-                ...request,
-                parameters: { id: input.id, version: advanced!.version },
-            });
+            yield* runner.store.deliver(input.id, Number(advanced!.version), id);
             expect(yield* read).toEqual(advanced);
             yield* active.runtime.scheduler.start;
             yield* active.wake;
@@ -1079,7 +1135,7 @@ it.effect(
 );
 
 it.effect(
-    "installing the resume action preserves active subscriptions and their exact deadlines",
+    "retiring the resume action preserves active subscriptions and their exact deadlines",
     ({ expect }) =>
         Effect.gen(function* () {
             const { open } = yield* fixture();
@@ -1090,14 +1146,13 @@ it.effect(
                 const timestamp = Temporal.Instant.fromEpochMilliseconds(0);
                 const saved = yield* Effect.scoped(
                     Effect.gen(function* () {
-                        const old = yield* (yield* deploy(buildModule({ ontology: handleExecution }), {
+                        const old = yield* (yield* deploy(buildModule({ ontology: previousLedger }), {
                             namespace: "workflow-" + partition,
                             history: { maxCommits: 0 },
                         })).open;
-                        const slots = yield* oneShots(old, {
+                        const slots = yield* deliveryIndex(old, {
                             objectType: "WorkflowRun",
                             property: "wake",
-                            actionType: "resume",
                             partition,
                         });
                         return yield* old.storage.transaction((tx) =>

@@ -10,6 +10,8 @@ export * from "./delivery.js";
 export * from "./programAction.js";
 export {
     onSchedule,
+    once,
+    type OnceSubscription,
     onEnter,
     onChange,
     onExit,

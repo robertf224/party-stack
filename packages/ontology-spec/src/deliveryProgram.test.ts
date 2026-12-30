@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import * as s from "./author.js";
 import { analyzeDelivery } from "./delivery.js";
-import { analyzeProgram, lowerProgram, program as build } from "./deliveryProgram.js";
+import { program as build } from "./deliveryProgram.js";
 import { eq } from "./query/typed.js";
 import { inputPath, recordExpression } from "./records.js";
 
@@ -39,7 +39,9 @@ const definition = build({
 test("programs close over parameters and prior receipts without capturing unrelated input", () => {
     const parsed = JSON.parse(JSON.stringify(definition)) as typeof definition;
     expect(parsed).toEqual(definition);
-    const { steps, result } = analyzeProgram(ontology, parsed);
+    const receivers = analyzeDelivery(ontology, parsed);
+    const steps = receivers.map((node) => node.request);
+    const result = receivers.at(-1)?.output;
     const [start, hold, batch] = steps;
     if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "forEach")
         throw new Error("Missing steps.");
@@ -50,17 +52,32 @@ test("programs close over parameters and prior receipts without capturing unrela
     expect(result?.({ [start.result!]: "value" })).toEqual({ reservation: "value" });
 });
 test("a resumed program cannot reference future receipts or a removed action", () => {
-    expect(() => analyzeProgram(ontology, { ...definition, steps: [...definition.steps].reverse() })).toThrow(
-        /input/
-    );
-    expect(() => analyzeProgram({ ...ontology, actionTypes: [] }, definition)).toThrow(/action/);
+    const first = definition.receivers.$step0!;
+    const last = definition.receivers.$step2!;
     expect(() =>
-        analyzeProgram(ontology, {
+        analyzeDelivery(ontology, {
             ...definition,
-            result: recordExpression({ missing: inputPath("missing") }),
+            receivers: {
+                ...definition.receivers,
+                $step0: { request: last.request, then: "$step1" },
+                $step2: { request: first.request },
+            },
         })
     ).toThrow(/input/);
-    expect(() => analyzeProgram(ontology, { ...definition, steps: [] })).toThrow(/steps/);
+    expect(() => analyzeDelivery({ ...ontology, actionTypes: [] }, definition)).toThrow(/action/);
+    expect(() =>
+        analyzeDelivery(ontology, {
+            ...definition,
+            receivers: {
+                ...definition.receivers,
+                $step2: {
+                    ...last,
+                    output: recordExpression({ missing: inputPath("missing") }),
+                },
+            },
+        })
+    ).toThrow(/input/);
+    expect(() => analyzeDelivery(ontology, { ...definition, receivers: {} })).toThrow(/receivers/);
 });
 test("type checking protects the program author and validation checks imported data", () => {
     expect(() =>
@@ -95,7 +112,7 @@ test("sleeps have typed, deterministic deadlines", () => {
             sleepUntil(parameters.wake);
         },
     });
-    const [first, next] = analyzeProgram(ontology, program).steps;
+    const [first, next] = analyzeDelivery(ontology, program).map((node) => node.request);
     if (first?.kind !== "sleep" || next?.kind !== "sleep") throw new Error("Expected a sleep");
     expect(first.deadline({}, 40)).toBe(60);
     expect(next.deadline({ delay: 30 }, 60)).toBe(90);
@@ -138,8 +155,10 @@ test("a program call flows through the same typed expressions as action results"
         },
     });
     const parsed = JSON.parse(JSON.stringify(program)) as typeof program;
-    expect(parsed.steps[1]).toMatchObject({ kind: "call", function: "label" });
-    const { steps, result } = analyzeProgram(ontology, parsed);
+    expect(parsed.receivers.$step1?.request).toMatchObject({ kind: "call", function: "label" });
+    const receivers = analyzeDelivery(ontology, parsed);
+    const steps = receivers.map((node) => node.request);
+    const result = receivers.at(-1)?.output;
     const [start, print, finish] = steps;
     if (start?.kind !== "applyAction" || print?.kind !== "call" || finish?.kind !== "applyAction")
         throw new Error("Missing steps.");
@@ -147,13 +166,17 @@ test("a program call flows through the same typed expressions as action results"
     expect(print.parameters(state)).toEqual({ reservation: "reserved" });
     expect(finish.parameters(state)).toEqual({ reservation: "reserved", box: "parcel-1" });
     expect(result?.(state)).toEqual({ box: "parcel-1" });
-    expect(() => analyzeProgram({ ...ontology, functions: [] }, parsed)).toThrow(/function/);
+    expect(() => analyzeDelivery({ ...ontology, functions: [] }, parsed)).toThrow(/function/);
     expect(() =>
-        analyzeProgram(ontology, {
+        analyzeDelivery(ontology, {
             ...program,
-            steps: program.steps.map((step) =>
-                step.kind === "call" ? { ...step, function: "subscribe" } : step
-            ),
+            receivers: {
+                ...program.receivers,
+                $step1: {
+                    ...program.receivers.$step1!,
+                    request: { kind: "call", function: "subscribe", parameters: recordExpression({}) },
+                },
+            },
         })
     ).toThrow(/stream/);
 });
@@ -181,7 +204,7 @@ test("the program rejects invalid arguments and forbids unbounded calls", () => 
 });
 
 test("durable receiver graphs check joins, cycles, reachability and deadlines before activation", () => {
-    const plan = lowerProgram(ontology, definition);
+    const plan = definition;
     const [start, wait] = Object.values(plan.receivers);
     const first = plan.entry;
     const second = start!.then!;
@@ -198,9 +221,16 @@ test("durable receiver graphs check joins, cycles, reachability and deadlines be
         compile({
             [second]: { request: query, then: "b", onTimeout: "a" },
             b: { request: start!.request, save: "saved", then: "a" },
-            a: { request: start!.request, then: wait!.then },
+            a: {
+                request: {
+                    kind: "applyAction",
+                    action: "reserve",
+                    parameters: recordExpression({ order: inputPath("saved") }),
+                },
+                then: wait!.then,
+            },
         })
-    ).toThrow(/Ambiguous/);
+    ).toThrow(/input/);
 });
 
 test("streams bound batch size and latency without becoming checkpoint variables", () => {
@@ -209,9 +239,9 @@ test("streams bound batch size and latency without becoming checkpoint variables
         parameters: {},
         steps: ({ stream }) => stream("subscribe", {}, { batchSize: 32, flushMs: 10 }),
     });
-    const first = source.steps[0]!;
+    const first = source.receivers[source.entry]!.request;
     if (first.kind !== "stream") throw new Error("Missing stream.");
-    expect(analyzeProgram(ontology, source).steps[0]).toMatchObject({ batchSize: 32, flushMs: 10 });
+    expect(analyzeDelivery(ontology, source)[0]?.request).toMatchObject({ batchSize: 32, flushMs: 10 });
     for (const bad of [
         { batchSize: -1 },
         { batchSize: 257 },
@@ -219,6 +249,76 @@ test("streams bound batch size and latency without becoming checkpoint variables
         { flushMs: 0 },
         { flushMs: 1001 },
     ]) {
-        expect(() => analyzeProgram(ontology, { ...source, steps: [{ ...first, ...bad }] })).toThrow(/batch/);
+        expect(() =>
+            analyzeDelivery(ontology, {
+                ...source,
+                receivers: { [source.entry]: { request: { ...first, ...bad } } },
+            })
+        ).toThrow(/batch/);
     }
+});
+
+test("branch joins accept only dominating results, including on the empty arm", () => {
+    const graph = build({
+        ontology,
+        parameters: { order: s.string() },
+        steps: ({ parameters, applyAction, when }) => {
+            const reservation = applyAction("reserve", parameters);
+            when(eq(parameters.order, "A"), () => {
+                applyAction("ship", { box: "A", reservation });
+            });
+            return { reservation };
+        },
+    });
+    const [entry, branch, ship] = analyzeDelivery(ontology, graph);
+    expect(branch?.request.kind).toBe("if");
+    if (branch?.request.kind !== "if") throw new Error("Expected a conditional");
+    expect(branch.request.test({ order: "A" })).toBe(true);
+    expect(branch.request.test({ order: "B" })).toBe(false);
+    expect(branch.then).toBe(2);
+    expect(branch.otherwise).toBeUndefined();
+    for (const end of [branch, ship]) expect(end?.output?.({ $step0: "x" })).toEqual({ reservation: "x" });
+    expect(entry?.output).toBeUndefined();
+    expect(() =>
+        build({
+            ontology,
+            parameters: { order: s.string() },
+            steps: ({ parameters, when, sleep }) => {
+                // @ts-expect-error A string cannot be used as a condition.
+                when(parameters.order, () => sleep(1));
+            },
+        })
+    ).toThrow(/boolean condition/);
+    expect(() =>
+        build({
+            ontology,
+            parameters: { order: s.string() },
+            steps: ({ parameters, applyAction, when, sleep }) => {
+                let hidden: unknown;
+                when(eq(parameters.order, "A"), () => {
+                    hidden = applyAction("reserve", parameters);
+                });
+                sleep(1);
+                return { hidden };
+            },
+        })
+    ).toThrow(/input/);
+});
+test("nested branches share their successor even when one arm emits no operations", () => {
+    const graph = build({
+        ontology,
+        parameters: { order: s.string() },
+        steps: ({ parameters, when, sleep }) => {
+            for (let i = 0; i < 50; i++)
+                when(eq(parameters.order, "A"), () => when(eq(parameters.order, "B"), () => sleep(1)));
+            sleep(2);
+        },
+    });
+    expect(analyzeDelivery(ontology, graph)).toHaveLength(151);
+    expect(() =>
+        analyzeDelivery(ontology, {
+            ...graph,
+            receivers: { ...graph.receivers, $step2: { ...graph.receivers.$step2!, otherwise: "$step3" } },
+        })
+    ).toThrow(/otherwise/);
 });

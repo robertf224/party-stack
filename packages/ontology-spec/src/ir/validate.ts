@@ -540,6 +540,21 @@ function describeType(type: TypeDef): string {
     return `${/^[aeiou]/i.test(words) ? "an" : "a"} ${words}`;
 }
 
+/** A transaction embedded in a program sees the same schema and expression
+ * rules as an action. Its fields may include earlier, checked step results. */
+export function validateTransaction(ir: OntologyIR, action: ActionTypeDef) {
+    const valueTypes = new Map(ir.types.map((t) => [t.name, t.type]));
+    const objectTypes = new Map(ir.objectTypes.map((t) => [t.name, t]));
+    return validateAction(action, [], {
+        ir,
+        valueTypes,
+        objectTypes,
+        valueTypeNames: new Set(valueTypes.keys()),
+        objectTypeNames: new Set(objectTypes.keys()),
+        contextType: ir.context?.type,
+    });
+}
+
 function validateAction(
     action: ActionTypeDef,
     path: (string | number)[],

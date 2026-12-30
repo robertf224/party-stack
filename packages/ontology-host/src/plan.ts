@@ -45,7 +45,7 @@ export interface PlannedModule {
         readonly objectType: string;
         readonly key: string | number;
         readonly property: string;
-        readonly kind: "onEnter" | "onChange" | "onExit" | "onSchedule";
+        readonly kind: import("@party-stack/ontology-spec").SubscriptionDefinition["kind"];
     }[];
     readonly imports: Readonly<
         Record<string, { readonly node: string; readonly via: "reference" | "import" | "lexical" }>

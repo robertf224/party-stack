@@ -9,6 +9,8 @@ export interface OntologyDefinition {
         string,
         {
             parameters: Record<string, unknown>;
+            /** Direct object reference targets. Keys remain scalar SDK inputs. */
+            objectParameters?: Record<string, string>;
             /** SDK input convenience; persisted/protocol parameters remain handle-only. */
             inputParameters?: Record<string, unknown>;
             returnType?: unknown;

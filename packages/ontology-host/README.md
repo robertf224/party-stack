@@ -259,8 +259,8 @@ time boundary or timeout. Recheck critical preconditions inside the action.
 the first call. A retry continues with the saved items. No transaction stays
 open during a wait.
 
-The durable checkpoint is a `WorkflowRun` object. Readers get a read-only
-projection of that same object. Its key is the
+The workflow module maintains its `WorkflowRun` activity log in the same
+transaction as the private checkpoint. Its read-only projection is keyed by the
 `runId` in the receipt. An authenticated requester sees their own submissions.
 A module can export the activity provider alongside its application. Compose
 the two to publish run summaries in the same API. Both views use the same
@@ -288,7 +288,8 @@ const totals = yield * activity.backend.query(compileQuery({ byStatus }).documen
 ```
 
 Ordinary replicas can follow that binding with a live query. `step` is the
-zero-based current step, equal to `steps` after success. `attempts` counts action
+zero-based index of the current instruction, equal to `steps` after success.
+It can skip indices or move backward when branches rejoin. `attempts` counts action
 dispatch attempts including retries. `wakeAt` reports a scheduled delay, retry
 or query timeout. `failure` is a code. Raw arguments, intermediate results,
 private lease deadlines and failure messages stay out of the published view.

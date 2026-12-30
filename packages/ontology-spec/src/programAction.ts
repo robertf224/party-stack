@@ -31,27 +31,27 @@ export interface ProgramSource {
     readonly receipt?: string;
 }
 
-export type ActionBody<O extends OntologyDefinition, P> = (
-    scope: ProgramScope<O, P>
+export type ActionBody<O extends OntologyDefinition, P, Targets = {}> = (
+    scope: ProgramScope<O, P, Targets>
 ) => Record<string, unknown> | void;
 
 declare const signature: unique symbol;
 /** Authoring only. implementation() supplies the declared action parameters
  * and lowers the body once. Only the verified program travels with a release. */
-export interface ProgramImplementation<O extends OntologyDefinition, P, R> {
+export interface ProgramImplementation<O extends OntologyDefinition, P, R, Targets = {}> {
     readonly activity: ProgramActivity;
-    readonly body: ActionBody<O, P>;
+    readonly body: ActionBody<O, P, Targets>;
     readonly receipt?: string;
-    readonly [signature]?: { ontology: O; parameters: P; result: R };
+    readonly [signature]?: { ontology: O; parameters: P; result: R; targets: Targets };
 }
 
 export function programAction<const K extends string = never>(
     activity: ProgramActivity,
     options?: { readonly receipt?: K }
 ) {
-    return <O extends OntologyDefinition, P>(
-        body: ActionBody<NoInfer<O>, NoInfer<P>>
-    ): ProgramImplementation<O, P, [K] extends [never] ? void : Record<K, string>> => ({
+    return <O extends OntologyDefinition, P, Targets = {}>(
+        body: ActionBody<NoInfer<O>, NoInfer<P>, NoInfer<Targets>>
+    ): ProgramImplementation<O, P, [K] extends [never] ? void : Record<K, string>, Targets> => ({
         activity,
         body,
         ...(options?.receipt && { receipt: options.receipt }),

@@ -372,11 +372,32 @@ function addOntologyAggregateType(
                           properties: calls.map((call) => {
                               const alias = names.calls.get(call)!;
                               const input = inputAliases.get(call);
+                              const references =
+                                  name === "actionTypes"
+                                      ? call.parameters.flatMap((p) =>
+                                            p.type.kind === "objectReference"
+                                                ? [
+                                                      {
+                                                          name: renderPropertyName(p.name),
+                                                          type: JSON.stringify(p.type.value.objectType),
+                                                      },
+                                                  ]
+                                                : []
+                                        )
+                                      : [];
                               return {
                                   name: renderPropertyName(call.name),
                                   type: Writers.objectType({
                                       properties: [
                                           { name: "parameters", type: alias.parameters },
+                                          ...(references.length
+                                              ? [
+                                                    {
+                                                        name: "objectParameters",
+                                                        type: Writers.objectType({ properties: references }),
+                                                    },
+                                                ]
+                                              : []),
                                           ...(call.returnType?.kind === "stream"
                                               ? [{ name: "stream", type: "true" }]
                                               : []),

@@ -48,7 +48,10 @@ import type { QuerySnapshot } from "./types.js";
 import type { UserId } from "@party-stack/ontology-spec/utils";
 
 type Values = Record<string, unknown>;
-type Plan = { receivers: ReturnType<typeof analyzeDelivery> } & Pick<Definition, "functions">;
+type Plan = { definition: DeliveryPlan<unknown>; receivers: ReturnType<typeof analyzeDelivery> } & Pick<
+    Definition,
+    "functions"
+>;
 type Step = Plan["receivers"][number]["request"];
 type Waiting = Extract<Step, { kind: "waitFor" }>;
 type Batch = Extract<Step, { kind: "forEach" }>;
@@ -70,11 +73,25 @@ export interface HostedDeliveries {
     readonly identity: string;
     readonly owner: NonNullable<SubscriptionSource["owner"]>;
     readonly forUser: (user: UserId) => DeliverySource;
+    /** Check whether the originating handle is still installed while
+     * holding the destination writer, after resolving current permissions. */
+    readonly guard?: (id: string) => Effect.Effect<void, BackendError>;
+    /** Reenter a verified local action through the submitting user's view. */
+    readonly prepareAtomic?: (
+        run: Run,
+        plan: DeliveryPlan<unknown>,
+        source: DeliverySource
+    ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
 export interface DeliveryRunner {
     readonly start: (
         program: DeliveryPlan<unknown>,
-        request: { readonly id: string; readonly parameters: Values; readonly submission?: Submission }
+        request: {
+            readonly id: string;
+            readonly parameters: Values;
+            readonly at?: number;
+            readonly submission?: Submission;
+        }
     ) => Effect.Effect<DeliveryState, BackendError | RuntimeError | OntologyStorageError>;
     readonly state: (id: string) => Effect.Effect<DeliveryState | undefined, BackendError>;
 }
@@ -108,8 +125,6 @@ export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([
 
 /** The scheduling authority is a subscription over the private execution ontology.
  * A caller can close this scope at any instruction and reopen from durable state. */
-export const makeDeliveryRunner = (options: DeliveryOptions) =>
-    Effect.map(activateDeliveries(options), (result) => result.runner);
 export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     options: DeliveryOptions | HostedDeliveries,
     projection?: { readonly receive?: Receive; readonly retired: boolean }
@@ -166,7 +181,9 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                     const functions = versions(frozen);
                     const definition = { contract, program: frozen, ...(functions && { functions }) };
                     const revision = revisionOf(definition);
-                    const plan = { receivers: analyzeDelivery(ir, frozen), functions };
+                    const plan = { definition: frozen, receivers: analyzeDelivery(ir, frozen), functions };
+                    if (!hosted && plan.receivers.some((r) => r.request.kind === "atomic"))
+                        throw new TypeError("Atomic edits need an installed action implementation.");
                     const schema = Schema.toEncoded(compileEffectStruct(ir, frozen.parameters));
                     const values = Schema.decodeUnknownSync(schema)(parameters, {
                         onExcessProperty: "error",
@@ -184,7 +201,16 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             const { revision, definition, values, input, plan } = prepared;
             if (cache.size >= 64) cache.clear();
             cache.set(revision, plan);
-            return yield* store.add(revision, definition, id, input, values, request.submission, user);
+            return yield* store.add(
+                revision,
+                definition,
+                id,
+                input,
+                values,
+                request.submission,
+                user,
+                request.at
+            );
         });
     const planFor = Effect.fnUntraced(function* (key: string) {
         const plan = cache.get(key);
@@ -192,11 +218,18 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         const definition = yield* store.definition(key);
         if (!definition || definition.contract !== contract || revisionOf(definition) !== key) return;
         const parsed = yield* Effect.result(
-            Effect.try(() => analyzeDelivery(ir, decodeDelivery(ir, definition.program)))
+            Effect.try(() => {
+                const program = decodeDelivery(ir, definition.program);
+                return {
+                    definition: program,
+                    receivers: analyzeDelivery(ir, program),
+                    functions: definition.functions,
+                };
+            })
         );
         if (parsed._tag === "Failure") return;
         if (cache.size >= 64) cache.clear();
-        const restored = { receivers: parsed.success, functions: definition.functions };
+        const restored = parsed.success;
         cache.set(key, restored);
         return restored;
     });
@@ -228,10 +261,22 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             failure: error.kind,
         });
     });
-    const advance = Effect.fnUntraced(function* (plan: Plan, run: Run, values = run.values, expired = false) {
+    const advance = Effect.fnUntraced(function* (
+        plan: Plan,
+        run: Run,
+        {
+            values = run.values,
+            edge = "then",
+            commit,
+        }: {
+            values?: Values;
+            edge?: "then" | "otherwise" | "timeout";
+            commit?: Effect.Effect<void, BackendError>;
+        } = {}
+    ) {
         const receiver = plan.receivers[run.step]!;
-        const matched = !expired && receiver.request.kind === "waitFor";
-        const next = expired ? receiver.timeout : receiver.then;
+        const matched = edge === "then" && receiver.request.kind === "waitFor";
+        const next = receiver[edge];
         const step = next ?? plan.receivers.length;
         const advanced = {
             ...run,
@@ -250,9 +295,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                     status: "pending",
                     deadline: yield* Clock.currentTimeMillis,
                 },
-                undefined,
-                undefined,
-                matched
+                { matched, commit }
             );
         const output = yield* Effect.result(Effect.try(() => receiver.output?.(values)));
         if (output._tag === "Failure") return yield* finish(advanced, "failed", "InvalidProgram");
@@ -263,16 +306,14 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 result: output.success,
                 deadline: undefined,
             },
-            undefined,
-            undefined,
-            matched
+            { matched, commit }
         );
     });
     // Expiry and matching race for the same receipt version. A timeout
     // receiver must not signal a positive match to other subscribers.
     const expired = (plan: Plan, run: Run) =>
         plan.receivers[run.step]?.timeout !== undefined
-            ? advance(plan, run, run.values, true)
+            ? advance(plan, run, { edge: "timeout" })
             : finish(run, "failed", "Timeout");
     const timeout = (step: Waiting, run: Run) =>
         step.timeoutMs === undefined
@@ -368,8 +409,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                     attempt: 0,
                     failure: undefined,
                 },
-                undefined,
-                answer.success.commit
+                { evidence: answer.success.commit }
             );
         }
         if (!rows.length) return yield* advance(plan, run);
@@ -384,7 +424,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 attempt: 0,
                 failure: undefined,
             },
-            items.success
+            { batch: items.success }
         );
     });
     const dispatch = Effect.fnUntraced(function* (
@@ -492,14 +532,18 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 })
             );
             if (decoded._tag === "Failure") return yield* finish(running, "uncertain", "InvalidResponse");
-            return yield* advance(
-                plan,
-                running,
-                step.result ? { ...run.values, [step.result]: decoded.success } : run.values
-            );
+            return yield* advance(plan, running, {
+                values: step.result ? { ...run.values, [step.result]: decoded.success } : run.values,
+            });
         }
         const reply = yield* Effect.result(
-            dispatchAction(backend, { id, name, parameters }, run.dispatch && marker, owner)
+            dispatchAction(
+                backend,
+                { id, name, parameters },
+                run.dispatch && marker,
+                owner,
+                hosted ? options.guard?.(run.id) : undefined
+            )
         );
         if (reply._tag === "Failure") return yield* failed(running, reply.failure, undefined, !!run.dispatch);
         const receipt = reply.success;
@@ -517,7 +561,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             step.kind === "applyAction" && step.result
                 ? { ...run.values, [step.result]: receipt.result }
                 : run.values;
-        return yield* advance(plan, running, values);
+        return yield* advance(plan, running, { values });
     });
     const sleep = Effect.fnUntraced(function* (run: Run, plan: Plan, step: Extract<Step, { kind: "sleep" }>) {
         // The first claim persisted started before evaluating this expression.
@@ -541,11 +585,35 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
                 plan.functions[step.function] !== binding(step.function))
         )
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "ContractChanged");
+        if (step.kind === "if") {
+            const selected = yield* Effect.result(Effect.try(() => step.test(run.values)));
+            if (selected._tag === "Failure") return yield* finish(run, "failed", "InvalidProgram");
+            return yield* advance(plan, run, { edge: selected.success ? "then" : "otherwise" });
+        }
         if (step.kind === "sleep") return yield* sleep(run, plan, step);
         // No installer fallback, including after a restart or a revoked grant.
-        const source = hosted ? (run.user === undefined ? undefined : options.forUser(run.user)) : options;
+        const source: DeliverySource | undefined = hosted
+            ? run.user === undefined
+                ? undefined
+                : options.forUser(run.user)
+            : options;
         if (!source || source.backend.sourceId !== sourceId)
             return yield* finish(run, run.dispatch ? "uncertain" : "failed", "Forbidden");
+        if (step.kind === "atomic") {
+            if (!hosted || !options.prepareAtomic) return yield* finish(run, "failed", "ContractChanged");
+            // Opening the caller's view can prepare indexes, so do that before
+            // taking the writer. The action authorizes on the actual transaction.
+            // A lost acknowledgement is safe. Both the edits and the next
+            // receiver are durable, or neither is and a later claim can retry.
+            const result = yield* Effect.result(
+                Effect.flatMap(options.prepareAtomic(run, plan.definition, source), (commit) =>
+                    advance(plan, run, { commit })
+                )
+            );
+            if (result._tag === "Success") return result.success;
+            if (!(result.failure instanceof BackendError)) return yield* result.failure;
+            return yield* failed(run, result.failure);
+        }
         if (step.kind === "waitFor" || (step.kind === "forEach" && !run.batch))
             return yield* select(source, run, plan, step, claim.claimed);
         return yield* dispatch(source.backend, run, plan, step);

@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { actionExpressions } from "@party-stack/ontology-backend/actions";
+import { actionExpressions, executeAction } from "@party-stack/ontology-backend/actions";
 import {
     deploy,
     type OwnedBackendService,
@@ -12,6 +12,7 @@ import {
     receiptScope,
 } from "@party-stack/ontology-backend/policy";
 import {
+    analyzeDelivery,
     exportedOntology,
     type ModuleRelease,
     type ReleaseManifest,
@@ -28,9 +29,9 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Context } from "effect";
 import { deliverPrivate } from "./delivery.js";
-import { invalid, type Receive } from "./deliveryStore.js";
+import { invalid, type Receive, type Run } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
 import {
     activateDeliveries,
@@ -120,6 +121,40 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
     const mutators: Record<string, NonNullable<OwnedModuleOptions["mutators"]>[string]> = Object.create(null);
     const declared = new Map<string, string>();
     const active = new Map<string, DeliveryRunner>();
+    // Only an installed receiver can reenter an action. A public request can
+    // submit a new run, but cannot specify a step or supply its saved values.
+    type VerifiedProgram = { key: string; steps: ReturnType<typeof analyzeDelivery> };
+    const programs = new Map<string, VerifiedProgram>();
+    const continuation = Context.Reference<
+        | {
+              readonly operation: string;
+              readonly run: Run;
+              readonly program: VerifiedProgram;
+          }
+        | undefined
+    >("@party-stack/ontology-subscriptions/Continuation", { defaultValue: () => undefined });
+    const prepareAtomic: NonNullable<HostedDeliveries["prepareAtomic"]> = Effect.fnUntraced(
+        function* (run, definition, source) {
+            const name = run.submission.action;
+            const program = programs.get(name);
+            if (!program || program.key !== fingerprint(definition) || !source.principal)
+                return yield* denied("The program implementation changed.");
+            const { projection } = yield* source.principal;
+            const visible = projection.visible.actionTypes.find((a) => a.name === name);
+            if (!visible) return yield* denied("This action is no longer available.", "Forbidden");
+            // The authority re-resolves hidden bindings, validates references
+            // and authorizes the entry action in the same transaction as its edits.
+            const parameters = Object.fromEntries(
+                visible.parameters
+                    .filter((p) => Object.hasOwn(run.values, p.name))
+                    .map((p) => [p.name, run.values[p.name]])
+            );
+            const id = crypto.randomUUID();
+            return source.backend
+                .applyAction({ id, name, parameters })
+                .pipe(Effect.provideService(continuation, { operation: id, run, program }), Effect.asVoid);
+        }
+    );
     for (const [name, action] of Object.entries(manifest.implementation.actionTypes ?? {})) {
         if (action.kind !== "program") continue;
         const source = artifacts[action.activity];
@@ -127,7 +162,9 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
         const activity = readActivity(source);
         declared.set(activity.name, source);
         const entry = readEntry(ir, name, artifacts[action.artifact]!);
-        mutators[name] = Effect.fn("Program.accept")(function* (tx, request) {
+        const program = { key: fingerprint(entry.program), steps: analyzeDelivery(ir, entry.program) };
+        programs.set(name, program);
+        mutators[name] = Effect.fn("Program.apply")(function* (tx, request) {
             const runner = active.get(activity.name);
             if (!runner) return yield* denied("Program is not active.");
             const context = yield* CurrentExecutionContext;
@@ -136,6 +173,28 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
             if ((yield* CurrentUser) === undefined)
                 return yield* denied("A durable action requires an authenticated user.", "Forbidden");
             const parameters = yield* actionExpressions({ ir, tx, request, context }).resolve;
+            const resume = yield* continuation;
+            if (resume?.operation === request.id) {
+                const { run } = resume;
+                const step = program.steps[run.step]?.request;
+                if (
+                    resume.program !== program ||
+                    step?.kind !== "atomic" ||
+                    run.user !== (yield* CurrentUser)
+                )
+                    return yield* denied("Invalid program continuation.", "Forbidden");
+                for (const p of entry.program.parameters)
+                    if (fingerprint([parameters[p.name]]) !== fingerprint([run.values[p.name]]))
+                        return yield* denied("The action's bindings changed.", "Forbidden");
+                const action = { ...step.action, name };
+                yield* executeAction({
+                    ir: { ...ir, actionTypes: ir.actionTypes.map((a) => (a.name === name ? action : a)) },
+                    tx,
+                    context,
+                    request: { ...request, parameters: run.values },
+                });
+                return entry.receipt ? { [entry.receipt]: run.id } : undefined;
+            }
             const id = fingerprint([scope, name, request.id]);
             yield* runner.start(entry.program, { id, parameters, submission: { action: name } }).pipe(
                 Effect.mapError((cause) =>
@@ -181,7 +240,14 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
                     });
             }
             const { runner, store } = yield* activateDeliveries(
-                { ...source, ir, identity, functions: manifest.implementation.functions, environments },
+                {
+                    ...source,
+                    ir,
+                    identity,
+                    functions: manifest.implementation.functions,
+                    environments,
+                    prepareAtomic,
+                },
                 { receive, retired: !declared.has(name) }
             );
             if (!declared.has(name) && !store.initial?.active) continue;

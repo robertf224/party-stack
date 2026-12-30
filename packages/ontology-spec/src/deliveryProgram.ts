@@ -1,6 +1,7 @@
-import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest } from "./delivery.js";
+import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest, type Receiver } from "./delivery.js";
 import { actionParameters, inferredKey } from "./invocations.js";
 import { cloneDefinition } from "./ir/clone.js";
+import { createFor, updateObject, deleteObject, type ObjectParameter } from "./program.js";
 import {
     compileQuery,
     inputReferences,
@@ -13,29 +14,9 @@ import {
     type Ref,
 } from "./query/typed.js";
 import type { TypedOntology, Value } from "./author.js";
-import type { FieldDef, OntologyIR, QueryDocument } from "./ir/index.js";
+import type { ActionLogicStep, FieldDef, OntologyIR } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
-import type { RecordExpression } from "./records.js";
 import type { timestamp } from "./utils/values.js";
-
-/** Serializable control flow. Each applyAction is one ordinary action transaction.
- * A wait observes current query membership. A forEach takes one snapshot and
- * performs one independently committed invocation per distinct key. */
-export type DeliveryStep =
-    | DeliveryRequest
-    | {
-          readonly kind: "invoke";
-          readonly action: string;
-          readonly parameters: RecordExpression;
-      };
-
-declare const input: unique symbol;
-export interface DeliveryProgram<P = Record<string, unknown>> {
-    readonly parameters: readonly FieldDef[];
-    readonly steps: readonly DeliveryStep[];
-    readonly result?: RecordExpression;
-    readonly [input]?: P;
-}
 
 type Actions<O extends OntologyDefinition> = O["actionTypes"];
 type Functions<O extends OntologyDefinition> = O["functions"];
@@ -51,9 +32,35 @@ type Args<P> = { [K in keyof P]: Operand<P[K], "row"> };
 type Result<A> = A extends { returnType: infer T } ? (T extends void ? void : Ref<T>) : void;
 type Parameters<F extends Record<string, Value>> = { [K in keyof F]: F[K]["Type"] };
 
-export interface ProgramScope<O extends OntologyDefinition, P> {
+type SchemaFor<T extends OntologyDefinition["objectTypes"][string]> = {
+    fields: {
+        [K in keyof T["properties"]]-?: Value<T["properties"][K]> &
+            ({} extends Pick<T["properties"], K> ? { optional: true } : {});
+    };
+    options: { primaryKey: T["primaryKey"] };
+};
+type Schemas<O extends OntologyDefinition> = {
+    [K in keyof O["objectTypes"]]: SchemaFor<O["objectTypes"][K]>;
+};
+type Edits<O extends OntologyDefinition> = {
+    createObject: ReturnType<typeof createFor<Schemas<O>>>;
+    updateObject: typeof updateObject;
+    deleteObject: typeof deleteObject;
+};
+type ParametersRef<O extends OntologyDefinition, P, Targets> = Ref<P> & {
+    [K in keyof Targets & keyof P]: Targets[K] extends keyof Schemas<O>
+        ? ObjectParameter<Schemas<O>[Targets[K]]>
+        : unknown;
+};
+export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
     readonly query: QueryBuilder<O>;
-    readonly parameters: Ref<P>;
+    readonly parameters: ParametersRef<O, P, Targets>;
+    /** Branch on a typed expression. Both callbacks describe the graph at
+     * build time. Only the chosen path runs, and both paths rejoin here. */
+    when(this: void, condition: Operand<boolean, "row">, yes: () => void, no?: () => void): void;
+    /** Commit these ordinary action edits and the continuation in one
+     * transaction. Only the authoring callback runs outside that transaction. */
+    atomic(this: void, edits: (tx: Edits<O>) => readonly ActionLogicStep[]): void;
     /** Submit an ordinary action. The binding is its committed receipt result.
      * Invoking another program returns its run id as soon as it is accepted. */
     applyAction<A extends keyof Actions<O> & string>(
@@ -102,7 +109,7 @@ export function program<O extends OntologyDefinition, const F extends Record<str
     readonly ontology: TypedOntology<O>;
     readonly parameters: F;
     readonly steps: (scope: ProgramScope<O, Parameters<F>>) => Record<string, unknown> | void;
-}): DeliveryProgram<Parameters<F>> {
+}): DeliveryPlan<Parameters<F>> {
     const ir = options.ontology;
     const parameters = Object.entries(options.parameters).map(([name, value]) => ({
         name,
@@ -116,15 +123,51 @@ export function buildProgram<O extends OntologyDefinition, P>(
     ir: OntologyIR,
     parameters: FieldDef[],
     body: (scope: ProgramScope<O, P>) => Record<string, unknown> | void
-): DeliveryProgram<P> {
-    const steps: DeliveryStep[] = [];
+): DeliveryPlan<P> {
+    if (parameters.some((f) => f.name.startsWith("$step")))
+        throw new TypeError("Choose parameter names outside the reserved $step prefix.");
+    // Open edges are connected as soon as the next operation is emitted.
+    // Joins share one receiver, so storage grows with authored instructions,
+    // even for many successive conditionals.
+    const receivers: Record<string, Receiver> = {};
+    type Node = { -readonly [K in keyof Receiver]: Receiver[K] };
+    type Edge = { node: Node; key: "then" | "otherwise" };
+    let tails: Edge[] = [];
+    let count = 0;
+    function emit(request: DeliveryRequest) {
+        if (editing) throw new TypeError("Only object edits are allowed inside an atomic block.");
+        const name = binding(count++);
+        const save =
+            request.kind === "call" ||
+            (request.kind === "applyAction" && actionParameters(ir, request.action).returnType);
+        const node: Node = { request, ...(save && { save: name }) };
+        receivers[name] = node;
+        for (const { node, key } of tails) node[key] = name;
+        tails = [{ node, key: "then" }];
+        return node;
+    }
+    let editing = false;
     const result = body({
         parameters: inputReferences(parameters.map((p) => p.name)),
         query: queryBuilder<O>(),
+        when(condition, yes, no) {
+            const node = emit({ kind: "if", condition: lower(condition) });
+            yes();
+            const positive = tails;
+            tails = [{ node, key: "otherwise" }];
+            no?.();
+            tails.push(...positive);
+        },
+        atomic(edits) {
+            if (editing) throw new TypeError("Nested atomic blocks are not supported.");
+            editing = true;
+            const logic = edits({ createObject: createFor<Schemas<O>>(), updateObject, deleteObject });
+            editing = false;
+            emit({ kind: "atomic", logic });
+        },
         applyAction(action, args) {
-            const index = steps.length;
-            const name = binding(index);
-            steps.push({ kind: "applyAction", action, parameters: projectRecord([], () => args) });
+            const name = binding(count);
+            emit({ kind: "applyAction", action, parameters: projectRecord([], () => args) });
             return (
                 actionParameters(ir, action).returnType
                     ? inputReferences<Record<string, unknown>>([name])[name]
@@ -132,14 +175,14 @@ export function buildProgram<O extends OntologyDefinition, P>(
             ) as Result<Actions<O>[typeof action]>;
         },
         call(name, args) {
-            const field = binding(steps.length);
-            steps.push({ kind: "call", function: name, parameters: projectRecord([], () => args) });
+            const field = binding(count);
+            emit({ kind: "call", function: name, parameters: projectRecord([], () => args) });
             return inputReferences<Record<string, unknown>>([field])[field] as Ref<
                 Functions<O>[typeof name]["returnType"]
             >;
         },
         stream(name, args, options) {
-            steps.push({
+            emit({
                 kind: "stream",
                 function: name,
                 parameters: projectRecord([], () => args),
@@ -147,61 +190,26 @@ export function buildProgram<O extends OntologyDefinition, P>(
             });
         },
         sleep(milliseconds) {
-            steps.push({ kind: "sleep", milliseconds: lower(milliseconds) });
+            emit({ kind: "sleep", milliseconds: lower(milliseconds) });
         },
         sleepUntil(timestamp) {
-            steps.push({ kind: "sleepUntil", timestamp: lower(timestamp) });
+            emit({ kind: "sleepUntil", timestamp: lower(timestamp) });
         },
         waitFor(query, options) {
-            steps.push({ kind: "waitFor", query: document(ir, query), ...options });
+            emit({ kind: "waitFor", query: document(ir, query), ...options });
         },
         forEach(query, options) {
             const selected = document(ir, query);
             const key = options.key ?? inferredKey(ir, selected);
             if (!key) throw new TypeError("Select a unique key for the program step.");
-            steps.push({ kind: "forEach", query: selected, key, action: options.actionType });
+            emit({ kind: "forEach", query: selected, key, action: options.actionType });
         },
     });
-    const program = {
-        parameters,
-        steps,
-        ...(result === undefined ? {} : { result: projectRecord([], () => result) }),
-    };
-    analyzeProgram(ir, program);
+    if (result !== undefined) {
+        const output = projectRecord([], () => result);
+        for (const { node } of tails) node.output = output;
+    }
+    const program = { parameters, entry: binding(0), receivers };
+    analyzeDelivery(ir, program);
     return cloneDefinition(program);
-}
-
-/** A program is a source language for a chain of single deliveries. The
- * release contains only the callback edges and their ordinary expressions. */
-export function lowerProgram<P>(ir: OntologyIR, program: DeliveryProgram<P>): DeliveryPlan<P> {
-    if (!program.steps.length || program.steps.length > 256)
-        throw new TypeError("A program needs between 1 and 256 steps.");
-    if (program.parameters.some((f) => f.name.startsWith("$step")))
-        throw new TypeError("Choose parameter names outside the reserved $step prefix.");
-    return {
-        parameters: program.parameters,
-        entry: binding(0),
-        receivers: Object.fromEntries(
-            program.steps.map((step, index) => {
-                const request = step.kind === "invoke" ? { ...step, kind: "applyAction" as const } : step;
-                const save =
-                    request.kind === "call" ||
-                    (request.kind === "applyAction" && actionParameters(ir, request.action).returnType);
-                return [
-                    binding(index),
-                    {
-                        request,
-                        ...(save && { save: binding(index) }),
-                        ...(index + 1 === program.steps.length
-                            ? program.result && { output: program.result }
-                            : { then: binding(index + 1) }),
-                    },
-                ];
-            })
-        ),
-    };
-}
-export function analyzeProgram(ir: OntologyIR, program: DeliveryProgram<unknown>) {
-    const receivers = analyzeDelivery(ir, lowerProgram(ir, program));
-    return { steps: receivers.map((r) => r.request), result: receivers.at(-1)?.output };
 }

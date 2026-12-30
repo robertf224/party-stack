@@ -1,8 +1,4 @@
-import {
-    classifyBackendFailure,
-    type BackendError,
-    type BackendErrorKind,
-} from "@party-stack/ontology-backend";
+import { type BackendError, type BackendErrorKind } from "@party-stack/ontology-backend";
 import {
     deploy,
     type OwnedReadTransaction,
@@ -15,16 +11,9 @@ import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
+import { deliveryIndex, type Activation } from "./deliveryIndex.js";
 import { fingerprint } from "./identity.js";
-import {
-    records,
-    executionRelease,
-    resumeBinding,
-    previousExecution,
-    type Execution,
-    type Source,
-} from "./ledger.js";
-import { oneShots, type OneShot } from "./oneShot.js";
+import { records, executionRelease, previousExecution, type Execution, type Source } from "./ledger.js";
 import type { Dispatch } from "./delivery.js";
 import type { Submission } from "./events.js";
 import type { DeliveryPlan, Subscription } from "@party-stack/ontology-spec";
@@ -53,7 +42,7 @@ export interface DeliveryState {
     readonly deadline?: number;
 }
 
-export interface Run extends DeliveryState, OneShot {
+export interface Run extends DeliveryState, Activation {
     submission: Submission & { steps: number; created: number; requestedBy?: string };
     /** Only the stable authenticated identity resumes a run. Kept in the
      * private continuation until completion, preserving integer ids. */
@@ -143,7 +132,7 @@ function encode(run: Run, ms: number, wake?: Subscription): Execution {
         continuation,
     };
 }
-function decode(row: Execution, slot?: OneShot): Run {
+function decode(row: Execution, slot?: Activation): Run {
     const cursor = row.continuation as Continuation;
     return {
         id: row.id,
@@ -200,34 +189,13 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         namespace,
         adopt: [previousExecution.revision],
         history: { maxCommits: 0 },
-        // This is a regular effectful action. Its receipt never contains
-        // a lease, private arguments or permission to enter a second time.
-        externalActions: {
-            [resumeBinding.external]: {
-                version: resumeBinding.version,
-                run: (_, request): Effect.Effect<void, BackendError> =>
-                    Effect.gen(function* () {
-                        if (!resume) return yield* invalid("The delivery scope is inactive.");
-                        const lease = yield* claim(
-                            {
-                                id: request.parameters.id as string,
-                                version: request.parameters.version as number,
-                            },
-                            request.id
-                        );
-                        // The next wake (lease expiry) is durable before user code runs.
-                        if (lease) yield* resume(lease);
-                    }).pipe(Effect.mapError((error) => classifyBackendFailure("applyAction", error))),
-            },
-        },
     });
     const database = yield* installation.open;
     const { storage } = database;
-    const wakes = yield* oneShots(database, {
+    const wakes = yield* deliveryIndex(database, {
         partition,
         objectType: records.receipt,
         property: "wake",
-        actionType: "resume",
     });
     const initial = yield* storage.read(readSource);
     if (initial && !initial.adopted)
@@ -304,7 +272,8 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         input: string,
         values: Values,
         submission?: Submission,
-        user?: UserId
+        user?: UserId,
+        at?: number
     ) {
         const write = (tx: OwnedStorageTransaction) =>
             Effect.gen(function* () {
@@ -315,17 +284,28 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
                         return yield* invalid("Run id already belongs to a different input.");
                     return expose(prior);
                 }
-                if (!(yield* tx.get(records.definition, program)))
-                    yield* tx.put(records.definition, { id: program, payload: definition });
+                const existing = yield* tx.get(records.definition, program);
+                // Definitions are shared across all equal queries. Count
+                // receipts rather than handles, which rotate at every step.
+                if (!existing || existing.owners !== undefined)
+                    yield* tx.put(records.definition, {
+                        id: program,
+                        payload: definition,
+                        owners: Number(existing?.owners ?? 0) + 1,
+                    });
                 const created = yield* Clock.currentTimeMillis;
                 const run: Run = {
                     id,
                     program,
                     input,
                     values,
-                    deadline: created,
+                    deadline: at ?? created,
                     step: 0,
                     attempt: 0,
+                    started:
+                        definition.program.receivers[definition.program.entry]?.request.kind === "waitFor"
+                            ? created
+                            : undefined,
                     version: 0,
                     status: "pending",
                     user,
@@ -344,6 +324,27 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
             ? storage.inTransaction(write)
             : storage.transaction(write);
     });
+    // Deleting the owner removes the exact same receipt and membership
+    // that dispatch would claim. Join the owner's transaction, including
+    // retirement initiated by the destination action itself.
+    const retire = (id: string) =>
+        storage.inTransaction((tx) =>
+            Effect.gen(function* () {
+                const current = yield* lockSource(tx);
+                const run = yield* locked(tx, id);
+                if (!run) return;
+                if (run.batch)
+                    for (let i = run.batch.index; i < run.batch.count; i++)
+                        yield* tx.delete(records.item, itemId(run, i));
+                yield* tx.delete(records.receipt, id);
+                if (!finished(run)) yield* tx.put(records.source, { ...current, active: current.active - 1 });
+                const definition = yield* tx.get(records.definition, run.program);
+                if (typeof definition?.owners === "number") {
+                    if (definition.owners <= 1) yield* tx.delete(records.definition, run.program);
+                    else yield* tx.put(records.definition, { ...definition, owners: definition.owners - 1 });
+                }
+            })
+        );
     // Compare the exact handle under the owner lock. In particular, a
     // lease renewal can replace a handle without changing its version.
     const claim = (row: { id: string; version: number }, delivery: string) =>
@@ -396,18 +397,36 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
             );
         }
     });
-    const { waitState, observe, activate, due } = wakes;
+    const { waitState, observe, due } = wakes;
+    // The index is a hint. Check the exact handle, receipt version and due
+    // time under the writer before resuming. A second scan will see either
+    // the old, invalid handle or the already committed recovery lease.
+    const deliver = Effect.fnUntraced(function* (id: string, version: number, handle: string) {
+        if (!resume) return yield* invalid("The delivery scope is inactive.");
+        const lease = yield* claim({ id, version }, handle);
+        if (lease) yield* resume(lease);
+    });
     const update = (
         run: Run,
-        batch?: readonly WorkItem[],
-        evidence?: DurableResult<unknown>["commit"],
-        matched = false
+        {
+            batch,
+            evidence,
+            matched = false,
+            commit,
+        }: {
+            readonly batch?: readonly WorkItem[];
+            readonly evidence?: DurableResult<unknown>["commit"];
+            readonly matched?: boolean;
+            /** A local edit shares the receipt lock, claim and commit. */
+            readonly commit?: Effect.Effect<void, BackendError>;
+        } = {}
     ) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
                 const current = finished(run) ? yield* lockSource(tx) : undefined;
                 const prior = yield* locked(tx, run.id);
                 if (!prior || prior.version !== run.version || prior.status !== "running") return false;
+                if (commit) yield* commit;
                 if (evidence && run.status === "waiting") yield* evidence;
                 else if (prior.interests?.length && !current)
                     yield* forgetQueryState(tables, waitState(run.id).scope);
@@ -478,11 +497,13 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         recover,
         emit: (run: Run, offset: number, items: readonly unknown[]) => retain(run, { offset, items }),
         renew: (run: Run) => retain(run),
-        activate,
+        deliver,
+        activate: wakes.activate(deliver),
         partition,
         database,
         initial,
         add,
+        retire,
         claim,
         update,
         state,

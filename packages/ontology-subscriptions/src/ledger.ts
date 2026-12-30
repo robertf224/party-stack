@@ -1,6 +1,5 @@
 import {
-    lowerProgram,
-    type DeliveryProgram,
+    type DeliveryRequest,
     type DeliveryPlan,
     type OntologyIR,
     schema as s,
@@ -14,10 +13,46 @@ import { properties } from "./events.js";
 
 // Persistent v1 layout. These names predate component deliveries. They are
 // storage identifiers only and are never exported as an application ontology.
-/** Decode an already authenticated, immutable v1 definition without
- * changing its saved digest, step identities or idempotency keys. */
-export const decodeDelivery = (ir: OntologyIR, data: DeliveryPlan<unknown> | DeliveryProgram<unknown>) =>
-    "receivers" in data ? data : lowerProgram(ir, data);
+/** Migrate only authenticated v1 receipts. Preserve their original digest,
+ * indices and keys even when a new step is added to the installed code. */
+type Legacy = Pick<DeliveryPlan<unknown>, "parameters"> & {
+    steps: readonly (
+        | DeliveryRequest
+        | {
+              kind: "invoke";
+              action: string;
+              parameters: Extract<DeliveryRequest, { kind: "applyAction" }>["parameters"];
+          }
+    )[];
+    result?: NonNullable<DeliveryPlan["receivers"][string]["output"]>;
+};
+export function decodeDelivery(ir: OntologyIR, data: DeliveryPlan<unknown> | Legacy): DeliveryPlan<unknown> {
+    if ("receivers" in data) return data;
+    return {
+        parameters: data.parameters,
+        entry: "$step0",
+        receivers: Object.fromEntries(
+            data.steps.map((step, index) => {
+                const request = step.kind === "invoke" ? { ...step, kind: "applyAction" as const } : step;
+                const save =
+                    request.kind === "call" ||
+                    (request.kind === "applyAction" &&
+                        ir.actionTypes.find((a) => a.name === request.action)?.returnType);
+                const name = "$step" + index;
+                return [
+                    name,
+                    {
+                        request,
+                        ...(save && { save: name }),
+                        ...(index + 1 < data.steps.length
+                            ? { then: "$step" + (index + 1) }
+                            : { output: data.result }),
+                    },
+                ];
+            })
+        ),
+    };
+}
 const contract = { id: "party-stack.workflow", user: s.string() };
 export const records = {
     receipt: "WorkflowRun",
@@ -123,14 +158,26 @@ const layout = {
     },
     policy,
 } as const;
+// The previous release exposed a private "resume" action solely for
+// the deadline queue. The handle, version and receipt already fence every
+// claim. Older installations upgrade without rewriting pending deliveries.
 export const handleExecution = s.ontology(layout);
-// A private action consumes one wake and advances one instruction. Keep the
-// prior contract so switching a live installation never changes pending handles.
-export const executionOntology = s.ontology({
+export const previousLedger = s.ontology({
     ...layout,
     actionTypes: { resume: s.actionType({ parameters: { id: s.string(), version: s.double() } }) },
 });
-export const resumeBinding = { external: "resume", version: "1" } as const;
+export const executionOntology = s.ontology({
+    ...layout,
+    objectTypes: {
+        ...layout.objectTypes,
+        WorkflowProgram: s.objectType({
+            primaryKey: "id",
+            // Legacy programs have independent receipt retention. Only
+            // owner-bound receipts participate in reference counting.
+            properties: { id: s.string(), payload: s.unknown(), owners: s.optional(s.double()) },
+        }),
+    },
+});
 const migrations = [
     generateMigration(legacyExecution, embeddedExecution, {
         objects: {
@@ -151,7 +198,8 @@ const migrations = [
             }),
         },
     }),
-    generateMigration(handleExecution, executionOntology),
+    generateMigration(handleExecution, previousLedger),
+    generateMigration(previousLedger, executionOntology),
 ];
 
 export type Execution = ObjectOf<typeof executionOntology.Type, "WorkflowRun">;
@@ -161,7 +209,6 @@ export type Source = ObjectOf<typeof executionOntology.Type, "WorkflowSource">;
 // needs an activity view maintains its own ordinary objects via actions.
 export const executionRelease = buildModule(
     implementation(executionOntology, {
-        actionTypes: { resume: resumeBinding },
         migrations,
         indexes: ({ ordered }) => ({ byUser: ordered("WorkflowRun", (r) => [r.requestedBy]) }),
     })

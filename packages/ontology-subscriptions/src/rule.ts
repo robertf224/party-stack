@@ -39,7 +39,7 @@ function observedQuery<T>(
         : backendDocument(backend, ir, document, project, source.recheckMs);
 }
 
-type Plan = ReturnType<typeof validateSubscription>;
+type Plan = Exclude<ReturnType<typeof validateSubscription>, { kind: "once" }>;
 /** The clock is a one-row relation. No timer per occurrence and no drift
  * from actual dispatch time. The same membership engine handles retries. */
 export function intervalQuery(intervalMs: number, previous?: ReturnType<typeof lastTick>) {
@@ -81,6 +81,7 @@ export function prepareRule(
     const { backend } = source;
     checkSource(ir, source);
     const plan = validateSubscription(ir, rule);
+    if (plan.kind === "once") throw invalid("Use a single delivery for this subscription.");
     const { action } = plan;
     if (!supportsActionRetry(backend, action.name))
         throw invalid("The action must accept idempotent retries.");

@@ -226,7 +226,9 @@ export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>
 export const subscriptionDefinition = () =>
     value<import("./subscriptions.js").SubscriptionDefinition>(
         struct({
-            kind: oneOf(["onEnter", "onChange", "onExit", "onSchedule"]),
+            kind: oneOf(["onEnter", "onChange", "onExit", "onSchedule", "once"]),
+            at: optional(string()),
+            timeoutMs: optional(double()),
             actionType: string(),
             query: optional(struct({ select: list(unknown()), inputs: optional(list(unknown())) })),
             key: optional(string()),
@@ -330,6 +332,11 @@ export function functionSignature<const F extends Entries, const O extends Funct
 }
 
 type Calls<O> = Record<string, { fields: Fields; options: O }>;
+type ReferenceTargets<F extends Fields> = {
+    -readonly [K in keyof F as F[K] extends Target<string> ? K : never]: F[K] extends Target<infer N>
+        ? N
+        : never;
+};
 type CallSignature<C extends Calls<ActionOptions | FunctionOptions>[string], A extends boolean> = {
     parameters: Shape<C["fields"], "Type", A>;
     returnType: C["options"] extends { returnType: StreamResult<infer R> }
@@ -337,7 +344,12 @@ type CallSignature<C extends Calls<ActionOptions | FunctionOptions>[string], A e
         : C["options"] extends { returnType: Value<infer R, unknown> }
           ? R
           : void;
-} & (C["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
+} & (A extends true
+    ? keyof ReferenceTargets<C["fields"]> extends never
+        ? {}
+        : { objectParameters: ReferenceTargets<C["fields"]> }
+    : {}) &
+    (C["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
     (Shape<C["fields"], "Input", A> extends Shape<C["fields"], "Type", A>
         ? {}
         : { inputParameters: Shape<C["fields"], "Input", A> });
@@ -401,6 +413,7 @@ function bindings<B extends Objects, T extends Types, Id extends string, U exten
                       ? objectReference(name, key)
                       : objectReference(name);
             return field as unknown as Value<B[N]["fields"][B[N]["options"]["primaryKey"]]["Type"]> &
+                Target<N> &
                 ObjectParameter<B[N]>;
         },
         createObject: createFor<B>(),
