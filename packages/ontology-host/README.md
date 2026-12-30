@@ -113,6 +113,17 @@ or stream. A released view rejects further use. The local host retains idle
 instances for 60 seconds by default. A memory runtime loses data on release.
 Use persistent storage for durable deployments.
 
+`makeInstancePool(open, { idleRetentionMs })` shares one activation per
+address within this process. `pool.get(address)` retains it for the caller's
+scope. `pool.invalidate(address)` closes it and waits for disposal before
+another activation starts. Addresses can be strings or records of storage
+values. Field ordering has no effect. Scope the pool to one deployment and
+include every identity that affects visibility. For example, the
+[Foundry adapter](../foundry-ontology/README.md#one-adapter-per-connection-and-access-scope)
+keys instances by the authorized user, the egress reference from Connect
+and the target ontology. A subscription and its delivery progress are durable
+data. A live socket belongs to the running adapter and reopens on demand.
+
 ## Scheduled actions
 
 A subscription belongs to a property on an object. Create that object through

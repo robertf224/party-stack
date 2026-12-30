@@ -23,13 +23,17 @@ type Start = (runtime: RuntimeService) => Effect.Effect<Instance, BackendError, 
 export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: number) {
     const platform = yield* Platform;
     const slots = yield* makeInstancePool(
-        Effect.fnUntraced(function* (key: string) {
-            const [partition, memory, store] = JSON.parse(key) as [
-                RuntimePartition["Service"],
-                boolean,
-                string | null,
-            ];
-            const acquire = store === null ? platform.acquire.bind(platform) : platform.stores?.get(store);
+        Effect.fnUntraced(function* ({
+            partition,
+            memory,
+            store,
+        }: {
+            partition: RuntimePartition["Service"];
+            memory: boolean;
+            store: string | undefined;
+        }) {
+            const acquire =
+                store === undefined ? platform.acquire.bind(platform) : platform.stores?.get(store);
             if (!acquire) return yield* failure("InvalidConfiguration", "Missing storage for " + store + ".");
             const persistent = memory ? undefined : yield* protect(acquire(partition));
             const owner = yield* Effect.scope;
@@ -82,13 +86,11 @@ export const makeInstances = Effect.fnUntraced(function* (idleRetentionMs: numbe
         start: Start,
         storage?: StorageLayout
     ) {
-        const activate = yield* slots.get(
-            JSON.stringify([
-                partition,
-                storage === "memory",
-                typeof storage === "object" ? storage.store : null,
-            ])
-        );
+        const activate = yield* slots.get({
+            partition,
+            memory: storage === "memory",
+            store: typeof storage === "object" ? storage.store : undefined,
+        });
         return yield* activate(deployment, start);
     });
 });

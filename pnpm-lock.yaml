@@ -1376,6 +1376,9 @@ importers:
       '@party-stack/connect':
         specifier: workspace:*
         version: link:../connect
+      '@party-stack/foundry-ontology':
+        specifier: workspace:*
+        version: link:../foundry-ontology
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology

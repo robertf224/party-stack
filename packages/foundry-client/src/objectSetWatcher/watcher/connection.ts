@@ -198,17 +198,24 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
     let lastSent = 0;
     let dirty = false;
     let mapping = new Map<string, string>();
-    const send = Effect.fnUntraced(function* () {
+    let last: readonly ObjectSetSubscription[] | undefined;
+    const send = Effect.fnUntraced(function* (renew = false) {
         if (pending) {
             dirty = true;
             return;
         }
         const requests = desired();
         if (!requests.length) return yield* new WatcherError({ reason: "Closed" });
+        // Demand may change while opening the socket or waiting for the
+        // provider to acknowledge. A queued notification can already be
+        // covered by the complete list we sent. Heartbeats always renew it.
+        dirty = false;
+        if (!renew && last?.length === requests.length && requests.every((r, i) => last?.[i]?.id === r.id))
+            return;
+        last = requests;
         const id = ++requestId;
         lastSent = yield* Clock.currentTimeMillis;
         pending = { id: bigIntToUuid(id), requests, sent: lastSent };
-        dirty = false;
         yield* channel
             .write(serializeRequest(id, requests))
             .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Closed", cause })));
@@ -225,7 +232,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
             const now = yield* Clock.currentTimeMillis;
             if (pending && now - pending.sent >= timeout)
                 return yield* new WatcherError({ reason: "Timeout" });
-            if (!pending && now - lastSent >= heartbeat) yield* send();
+            if (!pending && now - lastSent >= heartbeat) yield* send(true);
             continue;
         }
         if (frame.type !== "message") continue;

@@ -133,65 +133,75 @@ beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
 
-### One adapter per connection
+### One adapter per connection and access scope
 
-`makeFoundryAdapter` supplies both parts of a dynamic replica. It loads the
-selection through a metadata backend and compiles a data backend for each IR.
-All generations within that scope share one request budget and one object-set
-watcher. Keep the caller's runtime partition separate for each account and
-connection, including when two accounts point at the same URL.
+`makeFoundryAdapter` supplies both parts of a dynamic replica. It reads a
+selection through a metadata backend, then compiles a data backend for each
+revision. Overlapping revisions share an SDK client, a request budget and an
+object-set watcher. The connection object retains the encrypted credential.
+The adapter receives only the permission read from `row.access.api`.
 
 ```ts
 import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
 import { requestBudget } from "@party-stack/ontology-backend";
 import { makeInstancePool } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
+import { moduleFingerprint } from "@party-stack/ontology-storage/module";
+import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
+import type { EgressReference } from "@party-stack/ontology-spec";
 
-// Run inside a single deployment, verified user and upstream ontology.
-// accounts is a binding to the installed Connect ontology.
-const pool =
-    yield *
-    makeInstancePool(
-        Effect.fnUntraced(function* (connectionId: string) {
+type Address = { user: string; access: EgressReference; ontologyId: string };
+
+// Run once per deployment and approved origin. accounts is a binding to
+// Connect. The host verifies user and obtains access from the selected row.
+const instances = Effect.gen(function* () {
+    const platform = yield* Platform;
+    return yield* makeInstancePool(
+        Effect.fnUntraced(function* (address: Address) {
+            const { user, access, ontologyId } = address;
             const view = yield* accounts.get({ user });
-            const egress = yield* view.egress!.open({
-                egress: "api",
-                source: { objectType: "OAuthConnection", primaryKey: connectionId, property: "access" },
-            });
-            return yield* makeFoundryAdapter({
+            const adapter = yield* makeFoundryAdapter({
                 baseUrl,
                 ontologyId,
-                context: { user },
-                egress,
+                context: view.context,
+                egress: yield* view.egress!.open(access),
                 select: { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] },
                 requestBudget: requestBudget(4),
             });
+            const runtime = yield* platform.acquire({
+                owner: user,
+                namespace: moduleFingerprint([deploymentId, baseUrl, address]),
+            });
+            return yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
         }),
         { idleRetentionMs: 60_000 }
     );
-
-// Acquire and release the replica and adapter in the same Effect scope.
-const adapter = yield * pool.get(connectionId);
-const replica = yield * makeReplica({ ...adapter, id: connectionId });
+});
 ```
 
-Open the grant in the pool's acquisition scope. Borrowing the first request's
-grant would close it when that request finishes. If the pool spans several
-users, tenants, authorization scopes or upstream ontologies, use a separate
-pool for each scope or include all of them in the key. Never use token text
-as a cache key. Explicit eviction releases active consumers.
+Keep the pool in the host scope. In each request or stream scope call
+`yield* pool.get({ user, access: row.access.api, ontologyId })`. The pool
+owns both the grant and the replica so closing the first request leaves
+other consumers connected. Include tenant and any additional visibility
+scope in the address if a pool spans them. Keep secrets out of the address.
+Use `pool.invalidate(address)` to retire a running instance. Reopen under
+the current grants after an identity change.
 
-The first watch opens the socket, equal object sets share a registration, and
-the last watch closes the socket even when the pool retains the adapter.
-Pass `watch: false` for HTTP alone or tune `heartbeatMs`, `responseTimeoutMs`
-and `retryDelayMs` inside `watch`. A lagging view that overflows its queue
-invalidates its coverage and reads a new snapshot. Sibling views can keep
-receiving row updates. Reconnects repair current state. To observe every
-transition, use a replayable source.
+The first upstream watch opens the socket. Equivalent object sets share a
+registration. Closing the last watch closes the socket. Retaining a bare
+adapter costs no idle socket, but a replica with active demand such as a pin
+can keep watching. Set `idleRetentionMs: 0` to release the replica with the
+last borrower. Pass `watch: false` for HTTP alone or set `heartbeatMs`,
+`responseTimeoutMs` and `retryDelayMs` inside `watch`. A lagging consumer
+that overflows its queue invalidates its coverage and reads a new snapshot.
+Sibling consumers can keep receiving row updates. Reconnects repair current
+state. To observe every transition, use a replayable source.
 
 The [hosted test](src/hosted.test.ts) uses synthetic provider responses with
 real SDK requests, encrypted grants, overlapping views and revocation.
+The [Workers test](../durable-object-runtime/test/connection.test.ts) runs
+two RPC clients against the same named Durable Object.
 
 ## Read limits
 

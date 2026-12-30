@@ -49,6 +49,7 @@
         "@cloudflare/workers-types": "^5.20260827.1",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/connect": "workspace:*",
+        "@party-stack/foundry-ontology": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/workflows": "workspace:*",

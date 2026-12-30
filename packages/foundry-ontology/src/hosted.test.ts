@@ -1,15 +1,17 @@
 import { connectModule } from "@party-stack/connect/server";
-import { requestBudget } from "@party-stack/ontology-backend";
+import { requestBudget, type BackendError } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument, queryMaterializer } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, makeInstancePool } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { makeReplica } from "@party-stack/ontology-replica";
+import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
+import { compileQuery, queryBuilder, eq as equal } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, Runtime, type PlatformEgress } from "@party-stack/runtime";
-import { Effect, Exit, Scope, Stream } from "effect";
+import { Effect, Exit, Scope, Stream, Schema, Queue } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeFoundryAdapter } from "./backend.js";
 
@@ -81,23 +83,31 @@ class Peer extends EventTarget {
 
 const fixture = Effect.fnUntraced(function* () {
     const peers: Peer[] = [];
+    let currentId = "hello";
+    const metadata: boolean[] = [];
     const handshakes: unknown[] = [];
     const requests: { path: string; header: string | null }[] = [];
     const network: PlatformEgress = {
         version: "test",
         allow: [{ origin: baseUrl, pathPrefix: "/", methods: ["POST", "GET"], webSocket: true }],
         fetch: (req) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
                 const path = new URL(req.url).pathname;
                 const header = req.headers.get("authorization");
                 requests.push({ path, header });
                 if (path === "/identity")
                     return Response.json({ sub: header === "Bearer b" ? "other" : "example" });
-                if (path.endsWith("/getFullMetadataBatch"))
+                if (path.endsWith("/getFullMetadataBatch")) {
+                    const body = yield* Effect.promise(() => req.json());
+                    metadata.push(
+                        Schema.decodeUnknownSync(Schema.Struct({ includeLinkTypes: Schema.Boolean }))(body)
+                            .includeLinkTypes
+                    );
                     return Response.json({ data: [{ objectType: task, linkTypes: [] }] });
+                }
                 if (path.endsWith("/loadObjects") || path.endsWith("/load"))
                     return Response.json({
-                        data: [{ __apiName: "Task", __primaryKey: "hello", id: "hello" }],
+                        data: [{ __apiName: "Task", __primaryKey: currentId, id: currentId }],
                     });
                 return Response.json({ data: [] });
             }),
@@ -139,10 +149,19 @@ const fixture = Effect.fnUntraced(function* () {
                 parameters: { connection: connectionId, allow },
             });
         yield* approve(["api"]);
-        const ref = {
-            egress: "api",
-            source: { objectType: "ApiKeyConnection", property: "access", primaryKey: connectionId },
-        };
+        // Use the actual issued handle, including its source. Knowing an id
+        // alone must not be enough to open an account's upstream connection.
+        const query = compileQuery(
+            queryBuilder<typeof connections.ontology.Type>()
+                .from({ c: "ApiKeyConnection" })
+                .where(({ c }) => equal(c.id, connectionId))
+                .select(({ c }) => ({ access: c.access })),
+            { ir: owner.ir }
+        );
+        const [record] = Schema.decodeUnknownSync(
+            Schema.Array(Schema.Struct({ access: Schema.Struct({ api: SourcedEgressReference }) }))
+        )(query.unwrap(yield* owner.backend.query(query.document)));
+        const ref = record!.access.api;
         const options = {
             baseUrl,
             ontologyId,
@@ -154,7 +173,17 @@ const fixture = Effect.fnUntraced(function* () {
         const adapter = yield* makeFoundryAdapter(options);
         return { connectionId, options, adapter, ref, revoke: approve([]) };
     });
-    return { peers, requests, handshakes, enroll, binding };
+    return {
+        peers,
+        requests,
+        handshakes,
+        enroll,
+        binding,
+        metadata,
+        setTask: (id: string) => {
+            currentId = id;
+        },
+    };
 });
 const run = <A, E>(program: Effect.Effect<A, E, Scope.Scope | Platform>) =>
     Effect.runPromise(
@@ -234,19 +263,17 @@ test("the connection instance owns the grant across two overlapping request scop
     await run(
         Effect.gen(function* () {
             const { binding, enroll, peers, requests } = yield* fixture();
-            const { connectionId, ref } = yield* enroll("alice", "a");
+            const { ref } = yield* enroll("alice", "a");
             const other = yield* enroll("alice", "b");
-            // One pool within a verified user and deployment. Opening the grant
-            // inside its acquisition keeps it independent of the first caller.
+            const address = { user: "alice", ontologyId, access: ref };
+            // One pool within a deployment and provider origin. Open from the
+            // verified identity and the sourced handle, never a caller's view.
             let opens = 0;
             const pool = yield* makeInstancePool(
-                Effect.fnUntraced(function* (key: string) {
+                Effect.fnUntraced(function* ({ user, access, ontologyId }: typeof address) {
                     opens++;
-                    const accounts = yield* binding.get({ user: "alice" });
-                    const egress = yield* accounts.egress!.open({
-                        ...ref,
-                        source: { ...ref.source, primaryKey: key },
-                    });
+                    const accounts = yield* binding.get({ user });
+                    const egress = yield* accounts.egress!.open(access);
                     return yield* makeFoundryAdapter({
                         baseUrl,
                         ontologyId,
@@ -261,14 +288,18 @@ test("the connection instance owns the grant across two overlapping request scop
             const second = yield* Scope.fork(yield* Effect.scope);
             const [a, b] = yield* Effect.all(
                 [
-                    pool.get(connectionId).pipe(Scope.provide(first)),
-                    pool.get(connectionId).pipe(Scope.provide(second)),
+                    pool.get(address).pipe(Scope.provide(first)),
+                    pool.get({ access: { ...ref }, ontologyId, user: "alice" }).pipe(Scope.provide(second)),
                 ],
                 { concurrency: "unbounded" }
             );
             expect(opens).toBe(1);
             expect(a).toBe(b);
-            expect(yield* pool.get(other.connectionId)).not.toBe(a);
+            const before = requests.length;
+            expect(yield* Effect.isFailure(pool.get({ ...address, user: "bob" }))).toBe(true);
+            expect(requests).toHaveLength(before);
+            expect(yield* pool.get({ ...address, ontologyId: "another" })).not.toBe(a);
+            expect(yield* pool.get({ ...address, access: other.ref })).not.toBe(a);
             const ir = yield* pull(a.definition.meta, select);
             const watch = objectDocument(objectSubset("Task"));
             const subscribe = Effect.fnUntraced(function* (adapter: typeof a) {
@@ -284,16 +315,81 @@ test("the connection instance owns the grant across two overlapping request scop
             yield* Scope.close(second, Exit.void);
             // Retaining the idle adapter does not pay to retain a WebSocket.
             expect(peers[0]!.readyState).toBe(3);
-            expect(yield* pool.get(connectionId)).toBe(a);
+            expect(yield* pool.get(address)).toBe(a);
             yield* subscribe(a);
             expect(peers[1]!.readyState).toBe(1);
-            yield* pool.invalidate(connectionId);
+            yield* pool.invalidate(address);
             expect(peers[1]!.readyState).toBe(3);
             const count = requests.length;
             const released = yield* a.backend(ir);
             expect(yield* Effect.isFailure(released.query(objectSubset("Task")))).toBe(true);
             expect(requests).toHaveLength(count);
-            expect(yield* pool.get(connectionId)).not.toBe(a);
+            expect(yield* pool.get(address)).not.toBe(a);
+        })
+    );
+}, 15000);
+
+test("one replica holds the connection for overlapping live queries until the last request releases it", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { binding, peers, enroll, setTask, metadata } = yield* fixture();
+            const { ref } = yield* enroll("alice", "a");
+            const platform = yield* Platform;
+            const address = { user: "alice", access: ref, ontologyId };
+            let activations = 0;
+            const pool = yield* makeInstancePool(
+                Effect.fnUntraced(function* (key: typeof address) {
+                    const view = yield* binding.get({ user: key.user });
+                    const adapter = yield* makeFoundryAdapter({
+                        baseUrl,
+                        ontologyId: key.ontologyId,
+                        egress: yield* view.egress!.open(key.access),
+                        context: view.context,
+                        select,
+                        requestBudget: requestBudget(1),
+                    });
+                    const runtime = yield* platform.acquire({
+                        owner: key.user,
+                        namespace: moduleFingerprint(["deployment", baseUrl, key]),
+                    });
+                    activations++;
+                    return yield* makeReplica(adapter).pipe(Effect.provideService(Runtime, runtime));
+                }),
+                { idleRetentionMs: 0 }
+            );
+            const document = objectDocument(objectSubset("Task"), ["id"]);
+            const observe = Effect.fnUntraced(function* () {
+                const replica = yield* pool.get(address);
+                const output = yield* Queue.unbounded<unknown, BackendError>();
+                const material = queryMaterializer();
+                yield* replica.liveQuery(document, { waitFor: "complete" }).pipe(
+                    // Freshness can advance without a row change.
+                    Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0),
+                    Stream.runForEach((batch) => Queue.offer(output, material.update(batch).data.rows)),
+                    Effect.tapCause((cause) => Queue.failCause(output, cause)),
+                    Effect.forkScoped
+                );
+                return Queue.take(output);
+            });
+            const first = yield* Scope.fork(yield* Effect.scope);
+            const second = yield* Scope.fork(yield* Effect.scope);
+            const a = yield* observe().pipe(Scope.provide(first));
+            expect(yield* a).toEqual([{ id: "hello" }]);
+            const b = yield* observe().pipe(Scope.provide(second));
+            expect(yield* b).toEqual([{ id: "hello" }]);
+            expect(activations).toBe(1);
+            expect(peers).toHaveLength(1);
+            expect(peers[0]!.registrations).toEqual([["Task"]]);
+            yield* Scope.close(first, Exit.void);
+            expect(peers[0]!.readyState).toBe(1);
+            setTask("next");
+            peers[0]!.refresh();
+            expect(yield* b).toEqual([{ id: "next" }]);
+            yield* Scope.close(second, Exit.void);
+            expect(peers[0]!.readyState).toBe(3);
+            // One object lookup and one link lookup for all consumers.
+            expect(metadata).toHaveLength(2);
+            expect(metadata).toEqual(expect.arrayContaining([false, true]));
         })
     );
 }, 15000);

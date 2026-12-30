@@ -184,6 +184,7 @@ test("logical consumers share physical subscription state without resending the 
                 // Wait for the current request response; joining only adds a local consumer.
                 yield* Effect.sleep(5);
                 const requests = socket.requests.length;
+                expect(requests).toBe(1);
                 yield* Effect.forkIn(
                     Stream.runForEach(watcher.subscribe(set), (message) =>
                         Effect.sync(() => {
@@ -390,4 +391,68 @@ test("new consumers do not receive a closed state left by an earlier connection"
             })
         )
     );
+});
+
+test("late rejection of a released object set cannot disable its replacement", async () => {
+    const socket = new Socket();
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const watcher = yield* makeObjectSetWatcher(client(async () => socket));
+                const listen = Effect.fnUntraced(function* (objectType: string) {
+                    const scope = yield* Scope.fork(yield* Effect.scope);
+                    const received: ObjectSetSubscriptionMessage[] = [];
+                    yield* Effect.forkIn(
+                        Stream.runForEach(watcher.subscribe({ type: "base", objectType }), (msg) =>
+                            Effect.sync(() => {
+                                received.push(msg);
+                            })
+                        ),
+                        scope,
+                        { startImmediately: true }
+                    );
+                    return { scope, received };
+                });
+                const base = yield* listen("Account");
+                yield* until(() => expect(base.received).toHaveLength(1));
+                socket.acknowledge = "none";
+                const before = yield* listen("Note");
+                yield* until(() => expect(socket.requests.at(-1)?.requests).toHaveLength(2));
+                const pending = socket.requests.at(-1)!;
+                yield* Scope.close(before.scope, Exit.void);
+                const after = yield* listen("Note");
+                socket.acknowledge = "success";
+                socket.message({
+                    type: "subscribeResponses",
+                    id: pending.id,
+                    responses: [{ type: "success", id: "remote-0" }, { type: "error" }],
+                });
+                yield* until(() => expect(after.received).toEqual([{ type: "state", status: "open" }]));
+                expect(socket.requests.at(-1)?.requests).toHaveLength(2);
+                expect(socket.close).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test("heartbeat renews identical demand after the initial registration", async () => {
+    const socket = new Socket();
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const watcher = yield* makeObjectSetWatcher(
+                    client(async () => socket),
+                    { heartbeatMs: 20 }
+                );
+                yield* Stream.runDrain(watcher.subscribe({ type: "base", objectType: "Note" })).pipe(
+                    Effect.forkScoped
+                );
+                yield* until(() => expect(socket.requests.length).toBeGreaterThan(1));
+                const [first, next] = socket.requests;
+                expect(next!.requests).toEqual(first!.requests);
+                expect(next!.id).not.toBe(first!.id);
+            })
+        )
+    );
+    expect(socket.close).toHaveBeenCalledOnce();
 });

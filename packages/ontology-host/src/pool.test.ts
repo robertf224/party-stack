@@ -138,3 +138,54 @@ it.effect("an interrupted wipe finishes before the next borrower can open that k
         expect(history).toEqual(["open red", "wipe red", "open red"]);
     })
 );
+
+it.effect("addresses are value snapshots, including access scope, instance id type and binding", () =>
+    Effect.gen(function* () {
+        type Address = { user: string; target: { id: string | number; grant?: string } };
+        let opens = 0;
+        const closed: number[] = [];
+        const pool = yield* makeInstancePool(
+            (key: Address) =>
+                Effect.gen(function* () {
+                    const order = ++opens;
+                    yield* Effect.addFinalizer(() =>
+                        Effect.sync(() => {
+                            closed.push(order);
+                        })
+                    );
+                    return { key, order };
+                }),
+            { idleRetentionMs: 25 }
+        );
+        const a = { user: "me", target: { id: "7", grant: "x" } };
+        const same = { target: { grant: "x", id: "7" }, user: "me" };
+        const instance = yield* pool.get(a);
+        a.user = "stranger";
+        a.target.id = "9";
+        expect(instance.key).toEqual(same);
+        expect(yield* pool.get(same)).toBe(instance);
+        expect(yield* pool.get({ ...same, user: "other" })).not.toBe(instance);
+        expect(yield* pool.get({ ...same, target: { ...same.target, grant: "y" } })).not.toBe(instance);
+        expect(yield* pool.get({ ...same, target: { ...same.target, id: 7 } })).not.toBe(instance);
+        const absent = yield* pool.get({ ...same, target: { id: "7" } });
+        expect(yield* pool.get({ ...same, target: { id: "7", grant: undefined } })).not.toBe(absent);
+        expect(opens).toBe(6);
+        yield* pool.invalidate(same);
+        expect(closed).toEqual([1]);
+        expect(yield* pool.get(same)).not.toBe(instance);
+        expect(opens).toBe(7);
+    })
+);
+it.effect("an invalid instance address never aliases a valid entry or reaches the opener", () =>
+    Effect.gen(function* () {
+        let opens = 0;
+        const pool = yield* makeInstancePool((_key: object) => Effect.sync(() => ++opens));
+        const bad: Record<string, unknown> = {};
+        bad.ref = bad;
+        for (const address of [bad, { token: () => 1 }, { user: Symbol("unresolved") }]) {
+            expect((yield* Effect.flip(pool.get(address))).kind).toBe("InvalidRequest");
+            expect((yield* Effect.flip(pool.invalidate(address))).kind).toBe("InvalidRequest");
+        }
+        expect(opens).toBe(0);
+    })
+);
