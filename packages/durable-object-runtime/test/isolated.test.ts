@@ -64,10 +64,11 @@ it("a packaged function can query a packaged adapter with a separate worker for 
                 }
                 expect(seen).toEqual(["alice", "ben", "alice"]);
                 const view = yield* binding.get({ user: "alice" });
+                expect(yield* view.backend.executeFunction("plus", { left: 19, right: 23 })).toBe(42);
                 for (const [id, expected] of [
-                    ["one", "alice-0"],
-                    ["two", "alice-1"],
-                    ["one", "alice-0"],
+                    ["one", "alice-1"],
+                    ["two", "alice-2"],
+                    ["one", "alice-1"],
                 ] as const) {
                     const receipt = yield* view.backend.applyAction({
                         name: "remember",

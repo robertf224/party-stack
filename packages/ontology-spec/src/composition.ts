@@ -11,6 +11,7 @@ import {
     immutableDefinition,
     type OntologyImplementation,
     type InlineActionSource,
+    type JavaScriptArtifact,
     type ModuleRelease,
 } from "./module.js";
 import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
@@ -55,7 +56,7 @@ export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
 
 /** A host-installed driver, a packaged implementation, or trusted TypeScript
  * for the source bundler. Driver credentials always stay on the host. */
-export type AdapterSource = string | { readonly javascript: string; readonly export?: string };
+export type AdapterSource = string | { readonly javascript: JavaScriptArtifact; readonly export?: string };
 type InlineAdapter = (...args: never[]) => unknown;
 type AdapterInput = AdapterSource | InlineAdapter;
 export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends ModuleComposition<IR> {

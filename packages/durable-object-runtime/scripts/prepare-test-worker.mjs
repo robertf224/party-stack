@@ -66,6 +66,12 @@ for (const file of result.files) {
     await writeFile(resolve(packageRoot, "temp", file.path), file.content);
 }
 
+// (module (func (export "add") (param i32 i32) (result i32)
+//   local.get 0 local.get 1 i32.add))
+await writeFile(
+    resolve(packageRoot, "temp/sum.wasm"),
+    Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")
+);
 for (const [entry, name] of [
     ["isolatedFixture", "isolated"],
     ["isolatedDirectory", "directory"],

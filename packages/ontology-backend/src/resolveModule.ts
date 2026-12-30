@@ -31,7 +31,7 @@ export interface FunctionResolvers {
         readonly mode?: ActionMode;
         readonly stream?: true;
         readonly id: string;
-        readonly source: string;
+        readonly source: ModuleRelease["artifacts"][string];
     }) => Effect.Effect<Readonly<Record<string, unknown>>, BackendError>;
     /** Host-specific resources stay outside the release. Resolve each import
      * by both its logical name and the exact version the author pinned. */

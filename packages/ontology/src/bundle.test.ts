@@ -368,3 +368,69 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
         await rm(directory, { recursive: true, force: true });
     }
 });
+
+test("one Wasm library follows ordinary handler captures, releases, receipts and upgrades", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-wasm-"));
+    try {
+        const path = resolve(directory, "module.ts");
+        // (module (func (export "add") (param i32 i32) (result i32)
+        //   local.get 0 local.get 1 i32.add))
+        const bytes = Buffer.from(
+            "0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b",
+            "hex"
+        );
+        const library = resolve(directory, "sum.wasm");
+        await writeFile(library, bytes);
+        await writeFile(
+            path,
+            [
+                'import {implementation} from "@party-stack/ontology/module";',
+                'import * as s from "@party-stack/ontology/schema";',
+                'import * as math from "./sum.wasm";',
+                "const args={ parameters: {n:s.integer()}, returnType:s.integer() };",
+                'const ontology=s.ontology({id:"counter", functions:{step:s.functionSignature(args), echo:s.functionSignature(args)}, actionTypes:{advance:s.actionType(args)}});',
+                "export default implementation(ontology,{functions:{step:({n})=>math.add(n,2),echo:({n})=>n},actionTypes:{advance:({n})=>({edits:[],result:math.add(n,3)})}});",
+            ].join("\n")
+        );
+        const compile = () => Effect.runPromise(bundleModule(path));
+        const release = await compile();
+        const { step, echo } = release.manifest.implementation.functions;
+        if (!step?.artifact || !echo?.artifact) throw new Error("Missing exports");
+        expect(typeof release.artifacts[echo.artifact]).toBe("string");
+        const artifact = release.artifacts[step.artifact]!;
+        if (typeof artifact === "string") throw new Error("Expected embedded library");
+        expect(artifact.wasm).toEqual([bytes.toString("base64")]);
+        expect(artifact.source).not.toContain(directory);
+        expect((await compile()).id).toBe(release.id);
+        // Change only the binary (i32.add -> i32.sub).
+        bytes[bytes.length - 2] = 0x6b;
+        await writeFile(library, bytes);
+        const next = await compile();
+        expect(next.id).not.toBe(release.id);
+        expect(next.manifest.revision).toBe(release.manifest.revision);
+        expect(next.manifest.implementation.functions.echo).toEqual(echo);
+        expect(next.manifest.implementation.functions.step?.version).not.toBe(step.version);
+        await rm(library);
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript });
+                    for (const [index, bundle] of [release, next].entries()) {
+                        yield* host.deploy("counter", buildGraph(implementation({ release: bundle })));
+                        const { backend } = yield* (yield* host.bind(
+                            "counter",
+                            bundle.manifest.ontology
+                        )).get({});
+                        expect(yield* backend.executeFunction("step", { n: 40 })).toBe(index ? 38 : 42);
+                        const edit = { name: "advance", parameters: { n: 5 }, id: "advance-" + index };
+                        const receipt = yield* backend.applyAction(edit);
+                        expect(receipt.result).toBe(index ? 2 : 8);
+                        expect(yield* backend.applyAction(edit)).toEqual(receipt);
+                    }
+                })
+            ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
+        );
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}, 30000);

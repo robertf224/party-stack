@@ -6,6 +6,7 @@ import {
     actionEgress,
     usesActionState,
     type JavaScriptActionSource,
+    type JavaScriptArtifact,
     exportedOntology,
     functionId,
     immutableDefinition,
@@ -19,9 +20,9 @@ import {
 import { egressTargets, referenceTargets, resolveType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
-import { digestBytesSync } from "../blobs/bytes.js";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import { decodeValue, encodeValue } from "../storage/values.js";
+import { artifactSchema, contentId } from "./artifact.js";
 import { named, requireKeys, typeIdentity } from "./fields.js";
 import { fingerprint, frozenData } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
@@ -43,12 +44,6 @@ import type {
     ReleaseManifest,
 } from "@party-stack/ontology-spec";
 
-export const contentId = (source: string) => {
-    const bytes = new TextEncoder().encode(source);
-    if (!source.trim() || new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) !== source)
-        throw new TypeError("Expected non-empty UTF-8 JavaScript source.");
-    return digestBytesSync(bytes);
-};
 const versionOf = (
     ir: OntologyIR,
     fn: FunctionDef,
@@ -76,7 +71,7 @@ const stateAccess = {
     egress,
     afterCommit: Schema.optional(text),
 };
-const source = Schema.Struct({ javascript: text, export: Schema.optional(text) });
+const source = Schema.Struct({ javascript: artifactSchema, export: Schema.optional(text) });
 function checkStateAccess(
     manifest: Parameters<typeof actionOwner>[0],
     actionType: string,
@@ -324,7 +319,7 @@ const releaseSchema = Schema.Struct({
         ...revision,
         implementation: Schema.Struct({ id: text, functions, actionTypes: Schema.optional(actions) }),
     }),
-    artifacts: Schema.Record(Schema.String, text),
+    artifacts: Schema.Record(Schema.String, artifactSchema),
 });
 const strict = { onExcessProperty: "error" } as const;
 const decodeModule = Schema.decodeUnknownSync(moduleSchema, strict);
@@ -374,7 +369,8 @@ function validateEgress(
 
 /** A private installation is data. A receiver may only update its own
  * ontology through portable actions and publish an explicit read projection. */
-export function readActivity(source: string): ProgramActivity {
+export function readActivity(source: JavaScriptArtifact): ProgramActivity {
+    if (typeof source !== "string") throw new TypeError("Expected a private program artifact.");
     const definition = Schema.decodeUnknownSync(activity, strict)(decodeValue(source)) as ProgramActivity;
     const { name, state, receive, exports: selection } = definition;
     if (!name.trim() || name !== name.trim()) throw new TypeError("Invalid activity name.");
@@ -391,7 +387,12 @@ export function readActivity(source: string): ProgramActivity {
     buildModule(state);
     return definition;
 }
-export function readEntry(ir: OntologyIR, name: string, source: string): Omit<ProgramSource, "activity"> {
+export function readEntry(
+    ir: OntologyIR,
+    name: string,
+    source: JavaScriptArtifact
+): Omit<ProgramSource, "activity"> {
+    if (typeof source !== "string") throw new TypeError("Expected a portable program artifact.");
     const parsed = Schema.decodeUnknownSync(entry, strict)(decodeValue(source)) as Omit<
         ProgramSource,
         "activity"
@@ -474,11 +475,11 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     validateEgress(ontology, module.imports, actionEgress(module.actionTypes), true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
-    const artifacts = new Map<string, string>();
-    const ids = new Map<string, string>();
+    const artifacts = new Map<string, JavaScriptArtifact>();
+    const ids = new Map<JavaScriptArtifact, string>();
     // Several exports can point into one large bundle. Hash each source
     // once per build without keeping the bytes alive after compilation.
-    const addSource = (source: string) => {
+    const addSource = (source: JavaScriptArtifact) => {
         const known = ids.get(source);
         if (known !== undefined) return known;
         const id = contentId(source);

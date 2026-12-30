@@ -15,6 +15,7 @@ import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { referenceTargets, egressTargets } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { decodeValue, encodeValue } from "../storage/values.js";
+import { artifactSchema, contentId } from "./artifact.js";
 import {
     planComposition,
     verifyParentObject,
@@ -24,7 +25,6 @@ import {
 import { fingerprint } from "./identity.js";
 import {
     buildModule,
-    contentId,
     verifyRelease,
     contractId,
     packageVersion,
@@ -139,7 +139,7 @@ const graphSchema = Schema.Struct({
     root: text,
     nodes: Schema.Record(text, instance),
     releases: Schema.Record(text, Schema.Unknown),
-    artifacts: Schema.optionalKey(Schema.Record(text, text)),
+    artifacts: Schema.optionalKey(Schema.Record(text, artifactSchema)),
 });
 const decode = Schema.decodeUnknownSync(graphSchema, { onExcessProperty: "error" });
 export type ReleaseNode = typeof instance.Type;
@@ -148,7 +148,7 @@ export interface ReleaseGraph {
     readonly root: string;
     readonly nodes: Readonly<Record<string, ReleaseNode>>;
     readonly releases: Readonly<Record<string, ModuleRelease>>;
-    readonly artifacts?: Readonly<Record<string, string>>;
+    readonly artifacts?: ModuleRelease["artifacts"];
 }
 const plans = new WeakMap<ReleaseNode, CompositionPlan>();
 export function compositionPlan(node: ReleaseNode): CompositionPlan {
@@ -458,7 +458,7 @@ export function build(
     options?: { readonly lock: ModuleLock }
 ): ReleaseGraph {
     const nodes = new Map<string, ReleaseNode>();
-    const drivers = new Map<string, string>();
+    const drivers = new Map<string, ModuleRelease["artifacts"][string]>();
     const surfaces = new Map<string, OntologyIR>();
     const releases = new Map<string, ModuleRelease>();
     const active = new Set<ModuleNode>();

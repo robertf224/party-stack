@@ -13,6 +13,7 @@ import {
     SourcedEgressReference,
     SourcedOntologyReference,
 } from "@party-stack/ontology-spec/effect";
+import { wasmLibrary } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { ExecutionError, type Executor, type Executable } from "@party-stack/runtime";
 import { Effect, Schema, Scope, Stream, Exit } from "effect";
@@ -316,8 +317,24 @@ function workerEntry(executor: Executor, code: Executable) {
  * fallback loader or get a caller's private principal or physical partition. */
 export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionResolvers["loadJavaScript"]> =>
     Effect.fnUntraced(function* ({ kind, mode, source, stream }) {
+        // Workers require Wasm to arrive as a compiled module import.
+        // Use the very same directory for inspection and every invocation.
+        const modules: Record<string, { wasm: Uint8Array<ArrayBuffer> }> = Object.create(null);
+        const implementation = yield* Effect.try({
+            try: () =>
+                typeof source === "string"
+                    ? source
+                    : source.wasm
+                          .map((encoded) => {
+                              const { name, bytes } = wasmLibrary(encoded);
+                              modules[name + ".wasm"] = { wasm: bytes };
+                              return "import " + name + ' from "./' + name + '.wasm";\n';
+                          })
+                          .join("") + source.source,
+            catch: () => failure("InvalidConfiguration", "Invalid embedded WebAssembly."),
+        });
         const names = yield* executor
-            .inspect({ kind: "javascript", source })
+            .inspect({ kind: "javascript", source: implementation, modules })
             .pipe(
                 Effect.mapError(() =>
                     failure("InvalidConfiguration", "Expected a valid isolated JavaScript artifact.")
@@ -331,7 +348,7 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
             names.map((name) => {
                 const code: Executable = {
                     kind: "javascript",
-                    modules: { "implementation.js": source, "guest.js": guestSource },
+                    modules: { ...modules, "implementation.js": implementation, "guest.js": guestSource },
                     source: `import * as mod from "./implementation.js";
                     import { ${bridge},${streamed} } from "./guest.js";
                     const run=mod[${JSON.stringify(name)}];

@@ -96,11 +96,21 @@ function indexScope<O extends OntologyDefinition>(ir: OntologyIR): IndexScope<O>
     };
 }
 
+/** An ES module can import self-contained Wasm libraries. Package their
+ * canonical base64 bytes alongside its source, in content order. The host
+ * links them as compiled modules, without adding permissions or handlers. */
+export type JavaScriptArtifact =
+    | string
+    | {
+          readonly source: string;
+          readonly wasm: readonly string[];
+      };
+
 /** Implementation sources provided by the author. JavaScript is one bundled
  * ECMAScript module. A host import is always pinned to a provider version. */
 export type FunctionSource =
     | {
-          readonly javascript: string;
+          readonly javascript: JavaScriptArtifact;
           readonly export?: string;
           readonly external?: never;
           readonly version?: never;
@@ -125,7 +135,10 @@ type StateAccess = {
     /** Named post-commit export for best-effort cleanup by an atomic action. */
     readonly afterCommit?: string;
 };
-export type JavaScriptActionSource = StateAccess & { readonly javascript: string; readonly export?: string };
+export type JavaScriptActionSource = StateAccess & {
+    readonly javascript: JavaScriptArtifact;
+    readonly export?: string;
+};
 export type ActionSource = FunctionSource | ProgramSource | JavaScriptActionSource;
 export type ActionBinding =
     | ({ readonly kind: "javascript"; readonly artifact: string; readonly export: string } & (
@@ -225,7 +238,7 @@ export interface ModuleRelease<IR extends OntologyIR = OntologyIR> {
             readonly functions: Readonly<Record<string, FunctionBinding>>;
         };
     };
-    readonly artifacts: Readonly<Record<string, string>>;
+    readonly artifacts: Readonly<Record<string, JavaScriptArtifact>>;
 }
 
 /** The host calls implementations with validated parameter values, including attachment handles. */

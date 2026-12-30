@@ -311,3 +311,32 @@ test("only a private receiver with matching item types can subscribe to function
         ).toThrow(/private batch/);
     }
 });
+
+test("a Wasm dependency is pinned with its handler and cannot change after verification", () => {
+    const empty = "AGFzbQEAAAA=";
+    const library = { source, wasm: [empty] };
+    const pack = (wasm: string[]) =>
+        buildModule({
+            ...module,
+            functions: {
+                ...module.functions,
+                upper: { javascript: { source, wasm } },
+                lower: { javascript: library },
+            },
+        });
+    const release = pack([empty]);
+    expect(release.manifest.revision).toBe(first.manifest.revision);
+    expect(release.id).not.toBe(first.id);
+    expect(Object.keys(release.artifacts)).toHaveLength(1);
+    const key = release.manifest.implementation.functions.upper!.artifact!;
+    const copy = decodeRelease(encodeRelease(release), release.id);
+    expect(copy.artifacts[key]).toEqual(library);
+    expect(Object.isFrozen((copy.artifacts[key] as typeof library).wasm)).toBe(true);
+    const replace = (value: unknown) => verifyRelease({ ...copy, artifacts: { [key]: value } });
+    // A second valid module with one empty custom section.
+    expect(() => replace({ source, wasm: ["AGFzbQEAAAAAAQA="] })).toThrow(/digest/);
+    expect(() => replace(source)).toThrow(/digest/);
+    expect(() => replace({ ...library, extra: "x" })).toThrow();
+    for (const invalid of [[], ["not-wasm"], [empty, empty], ["AAAA"], [empty + "\n"]])
+        expect(() => pack(invalid)).toThrow(/WebAssembly/);
+});

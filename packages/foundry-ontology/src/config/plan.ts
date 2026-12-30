@@ -147,12 +147,15 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
                 return [slot, { ...edge, rid, origin }];
             })
         );
+        const code = release.artifacts[source.artifact];
+        if (typeof code !== "string")
+            throw new TypeError("The Foundry target cannot deploy embedded WebAssembly for " + fn.name + ".");
         const filePath = "typescript-functions/src/functions/" + fn.name + ".ts";
         return {
             ...signature(fn),
             grants,
             entry: source.export,
-            code: release.artifacts[source.artifact]!,
+            code,
             externalId: {
                 type: "stemmaTypeScriptOsdk",
                 stemmaTypeScriptOsdk: { repositoryRid, filePath, functionName: fn.name },

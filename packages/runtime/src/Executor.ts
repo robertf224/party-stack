@@ -23,7 +23,7 @@ export interface Executable {
     /** Self-contained ES module. Each entry receives input and a single async request function. */
     readonly source: string;
     /** Only host-supplied modules in this in-memory directory are resolvable. */
-    readonly modules?: Readonly<Record<string, string>>;
+    readonly modules?: Readonly<Record<string, string | { readonly wasm: Uint8Array<ArrayBuffer> }>>;
 }
 
 /** A guest exception may contain private data. Discard its text, stack and cause. */

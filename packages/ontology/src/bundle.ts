@@ -1,8 +1,13 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { build as link, buildModule, type ModuleLock } from "@party-stack/ontology-storage/module";
+import {
+    build as link,
+    buildModule,
+    wasmLibrary,
+    type ModuleLock,
+} from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
 import { createJiti } from "jiti";
 import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
 import type {
@@ -304,6 +309,44 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
     return yield* packageNode(path, input, []);
 });
 
+// Treat standard Wasm named imports like ordinary ESM dependencies. The
+// release contains bytes, not build-machine paths or live module instances.
+// Libraries with imports require an explicit ABI and are deliberately excluded.
+function wasmImports(libraries: Set<string>): Plugin {
+    return {
+        name: "ontology-wasm",
+        setup(builder) {
+            builder.onLoad({ filter: /\.wasm$/ }, ({ path }) => {
+                const encoded = readFileSync(path).toString("base64");
+                const { name, bytes } = wasmLibrary(encoded);
+                const library = new WebAssembly.Module(bytes);
+                if (WebAssembly.Module.imports(library).length)
+                    throw new Error("Expected a WebAssembly library with no imports.");
+                libraries.add(encoded);
+                // Abstract over the platform's compiled-module loader.
+                // esbuild resolves the named exports and handles collisions.
+                const exports = WebAssembly.Module.exports(library).map(
+                    ({ name }, index) =>
+                        "const e" +
+                        index +
+                        "=instance.exports[" +
+                        JSON.stringify(name) +
+                        "];" +
+                        "export {e" +
+                        index +
+                        " as " +
+                        JSON.stringify(name) +
+                        "};"
+                );
+                return {
+                    contents: "const instance=new WebAssembly.Instance(" + name + ");" + exports.join("\n"),
+                    loader: "js",
+                };
+            });
+        },
+    };
+}
+
 type Compiled = ModuleNode & {
     readonly actionTypes?: Readonly<Record<string, ActionSource>>;
     readonly functions?: Readonly<Record<string, FunctionSource>>;
@@ -339,7 +382,9 @@ const packageNode = Effect.fnUntraced(function* (
             try: async () => {
                 select ??= entries(entry, route);
                 const { path } = select;
+                const libraries = new Set<string>();
                 const result = await build({
+                    plugins: [wasmImports(libraries)],
                     stdin: {
                         contents: select.render(name, kind, action),
                         sourcefile: basename(path),
@@ -363,7 +408,7 @@ const packageNode = Effect.fnUntraced(function* (
                     Object.values(result.metafile.outputs).some((file) => file.imports.length)
                 )
                     throw new Error("Expected one self-contained module for " + name);
-                return output.text;
+                return libraries.size ? { source: output.text, wasm: [...libraries].sort() } : output.text;
             },
         });
     if ("adapter" in input && typeof input.adapter === "function")

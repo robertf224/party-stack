@@ -122,7 +122,8 @@ export function preparePrograms(input: ModuleRelease, environments?: HostedDeliv
     const active = new Map<string, DeliveryRunner>();
     for (const [name, action] of Object.entries(manifest.implementation.actionTypes ?? {})) {
         if (action.kind !== "program") continue;
-        const source = artifacts[action.activity]!;
+        const source = artifacts[action.activity];
+        if (typeof source !== "string") throw new TypeError("Expected a private program artifact.");
         const activity = readActivity(source);
         declared.set(activity.name, source);
         const entry = readEntry(ir, name, artifacts[action.artifact]!);

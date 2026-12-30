@@ -434,6 +434,33 @@ const ready = await ctx.waitFor(
 
 Registration precedes the comparison so an intervening write wakes the caller. The wait returns false on timeout and releases its observation when the call ends. Use a workflow's `waitFor` for a wait that must survive process loss.
 
+## WebAssembly in a handler
+
+Import a library with named exports from a TypeScript module. One handler
+can use the same calculation for a function and an action.
+
+```ts
+import { implementation } from "@party-stack/ontology/module";
+import { add } from "./sum.wasm";
+
+export default implementation(counter, {
+    functions: { step: ({ n }) => add(n, 2) },
+    actionTypes: { advance: ({ n }) => ({ edits: [], result: add(n, 3) }) },
+});
+```
+
+Use `bundleModule` or `bundleDeployment` in the Node build. Include a
+TypeScript declaration for the Wasm exports. The build packages only
+libraries reached by each handler. Replacing a binary changes the
+implementation identity, even when the ontology and the handler's
+TypeScript stay the same.
+
+Libraries must be self-contained. A trusted Node host compiles the embedded
+bytes. The isolated Workers executor supplies compiled Wasm imports and
+starts fresh for each call. Keep state that must survive in the ontology.
+Use the ordinary action context for transactions and egress. This path
+does not supply WASI, custom Wasm imports or direct Foundry deployment.
+
 ## Egress in a trusted function
 
 A package can name a URL. The platform independently approves the exact

@@ -1,3 +1,4 @@
+export { wasmLibrary } from "./artifact.js";
 export { guestAction, actionOwner, type ActionExecutionInput } from "./operation.js";
 export { moduleInventory, type ManagedObject } from "./inventory.js";
 export { fingerprint as moduleFingerprint } from "./identity.js";

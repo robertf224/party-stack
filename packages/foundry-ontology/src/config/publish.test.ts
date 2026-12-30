@@ -352,3 +352,16 @@ test("plain releases require code, fixed destinations and portable function valu
         plan(buildModule({ ontology: { ...base, functions: [] } }), "ri.ontology", destination)
     ).toThrow("stateless function");
 });
+
+test("the Foundry plan rejects a library it cannot deploy before constructing an upload", () => {
+    const release = buildModule({
+        ontology: s.ontology({
+            id: "Calculator",
+            functions: { sum: s.functionSignature({ parameters: {}, returnType: s.integer() }) },
+        }),
+        functions: {
+            sum: { javascript: { source: "export const sum = () => 42;", wasm: ["AGFzbQEAAAA="] } },
+        },
+    });
+    expect(() => plan(release, "ri.ontology", destination)).toThrow(/embedded WebAssembly for sum/);
+});

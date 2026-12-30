@@ -3,6 +3,7 @@ import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { adapter, egress, implementation, provide } from "@party-stack/ontology/module";
 import { Effect, Stream } from "effect";
+import { add } from "../temp/sum.wasm";
 
 const directory = s.ontology({
     id: "directory",
@@ -48,6 +49,10 @@ const app = s.ontology({
         remember: s.actionType({ parameters: { id: s.string() }, returnType: s.string() }),
     }),
     functions: {
+        plus: s.functionSignature({
+            parameters: { left: s.integer(), right: s.integer() },
+            returnType: s.integer(),
+        }),
         lookup: s.functionSignature({ parameters: {}, returnType: s.string() }),
         answer: s.functionSignature({
             parameters: {},
@@ -63,7 +68,7 @@ const api = implementation(app, {
         remember: ({ id }, { ontology, context }) =>
             Effect.gen(function* () {
                 const existing = yield* ontology.effect.query(notes);
-                const label = context.user + "-" + existing.length;
+                const label = context.user + "-" + add(existing.length, 1);
                 return {
                     edits: [{ kind: "create" as const, objectType: "Note" as const, value: { id, label } }],
                     result: label,
@@ -71,6 +76,7 @@ const api = implementation(app, {
             }),
     },
     functions: {
+        plus: ({ left, right }) => add(left, right),
         counts: () => Stream.make(1, 2, 3),
         answer: {
             imports: { model: directoryAccess },

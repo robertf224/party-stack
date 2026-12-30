@@ -74,6 +74,7 @@ test("a graph verifies and pins a self-contained adapter, then opens it against 
         const [artifact] = Object.keys(graph.artifacts!);
         if (!artifact) throw new Error("Missing artifact");
         const source = graph.artifacts![artifact]!;
+        if (typeof source !== "string") throw new Error("Expected plain JavaScript.");
         expect(source).not.toContain("NEVER_PACKAGE_THIS");
         const serialized = encodeGraph(graph);
         expect(() => verifyGraph({ ...graph, artifacts: { [artifact]: source + " " } })).toThrow(
