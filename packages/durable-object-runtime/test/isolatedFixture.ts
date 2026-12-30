@@ -55,10 +55,9 @@ const app = s.ontology({
     },
 });
 const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
-const api = implementation({
-    ontology: app,
+const api = implementation(app, {
     imports: { directory },
-    actions: {
+    actionTypes: {
         remember: ({ id }, { ontology, context }) =>
             Effect.gen(function* () {
                 const existing = yield* ontology.effect.query(notes);

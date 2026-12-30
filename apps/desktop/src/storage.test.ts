@@ -33,15 +33,14 @@ const telemetry = s.ontology({
         record: s.actionType({ parameters: span, program: (args) => [createObject("Span", args)] }),
     }),
 });
-const telemetryModule = implementation({
-    ontology: telemetry,
+const telemetryModule = implementation(telemetry, {
     indexes: [
         { name: "byProject", kind: "ordered", objectType: "Span", expressions: [inputPath("project")] },
     ],
 });
 const dashboard = compose({ id: "dashboard", imports: { projects, telemetry } });
 const app = provide(dashboard, {
-    projects: owned(implementation({ ontology: projects })),
+    projects: owned(implementation(projects)),
     telemetry: owned(telemetryModule, { storage: isolated("analytics"), history: { maxCommits: 0 } }),
 });
 

@@ -10,7 +10,7 @@ import { Platform, Runtime, type MakeAlarm } from "@party-stack/runtime";
 // node bench/workflowWaits.ts [runs=1000] [distinct gates=1]
 // Measure activation and the work triggered by an unrelated edit, an
 // invalidation with no match, and a real match separately.
-import { workflowAction, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowRun } from "@party-stack/workflows";
 import { Effect } from "effect";
 import { makePlatform, type StatementStats } from "./harness.ts";
 
@@ -38,20 +38,16 @@ const ontology = s.ontology({
     },
 });
 const release = buildModule(
-    implementation({
-        ontology,
-        actions: {
-            wait: {
-                component: workflowAction,
-                run: ({ parameters, query, waitFor }) => {
-                    waitFor(
-                        query
-                            .from({ g: "Gate" })
-                            .where(({ g }) => and(eq(g.id, parameters.gate), eq(g.enabled, true)))
-                            .select(({ g }) => ({ id: g.id }))
-                    );
-                },
-            },
+    implementation(ontology, {
+        actionTypes: {
+            wait: workflow(({ parameters, query, waitFor }) => {
+                waitFor(
+                    query
+                        .from({ g: "Gate" })
+                        .where(({ g }) => and(eq(g.id, parameters.gate), eq(g.enabled, true)))
+                        .select(({ g }) => ({ id: g.id }))
+                );
+            }),
         },
     })
 );

@@ -301,13 +301,13 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
         const destinations = fixedEgress(
             manifest && declaredEgress(manifest.implementation.functions),
-            manifest?.implementation.actions
+            manifest?.implementation.actionTypes
         );
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
             const checked = egress(binding.destination, binding);
             if (typeof binding.authorization === "object") {
-                const handler = manifest?.implementation.actions?.[binding.authorization.actionType];
+                const handler = manifest?.implementation.actionTypes?.[binding.authorization.actionType];
                 if (
                     !byRow ||
                     handler?.kind !== "operation" ||
@@ -531,7 +531,7 @@ export function build(
                 }
             } else implementation = { kind: "upstream", mode: source.upstream, ontology: source.ontology };
         } else {
-            const { functions, actions, ...data } = source;
+            const { functions, actionTypes, ...data } = source;
             const packaged = <A>(
                 kind: string,
                 record: Readonly<Record<string, A | ((...args: never[]) => unknown)>>
@@ -548,7 +548,7 @@ export function build(
             bundle = buildModule({
                 ...data,
                 ...(functions && { functions: packaged("function", functions) }),
-                ...(actions && { actions: packaged("action", actions) }),
+                ...(actionTypes && { actionTypes: packaged("action", actionTypes) }),
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),
             });

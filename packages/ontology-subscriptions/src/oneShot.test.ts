@@ -10,6 +10,7 @@ import { oneShots } from "./oneShot.js";
 
 const owner = s.ontology({
     id: "resumable",
+    actionTypes: { finish: s.actionType({ parameters: { id: s.string(), version: s.double() } }) },
     objectTypes: {
         Job: s.objectType({
             primaryKey: "id",
@@ -31,7 +32,19 @@ it.effect(
             const { open, slot } = yield* fixture();
             const runtime = yield* open;
             yield* Effect.gen(function* () {
+                const seen: string[] = [];
                 const jobs = yield* makeOwnedBackend({
+                    mutators: {
+                        finish: (tx, { parameters, id }) =>
+                            Effect.gen(function* () {
+                                const job = String(parameters.id);
+                                const row = yield* tx.get("Job", job);
+                                expect(row?.wake).toEqual({ subscriptionId: id });
+                                expect(parameters.version).toBe(1);
+                                yield* tx.delete("Job", job);
+                                seen.push(job);
+                            }),
+                    },
                     ir: owner,
                     namespace: "jobs",
                     history: { maxCommits: 0 },
@@ -42,20 +55,13 @@ it.effect(
                     history: { maxCommits: 0 },
                 });
                 const queue = yield* oneShots(jobs, {
+                    actionType: "finish",
                     objectType: "Job",
                     property: "wake",
                     partition: "approvals",
                 });
                 yield* queue.observe(approvals);
-                const seen: string[] = [];
-                yield* queue.activate(({ id }) =>
-                    jobs.storage.transaction((tx) =>
-                        Effect.gen(function* () {
-                            yield* tx.delete("Job", id);
-                            seen.push(id);
-                        })
-                    )
-                );
+                yield* queue.activate;
                 yield* runtime.scheduler.start;
                 yield* jobs.storage.transaction((tx) =>
                     Effect.gen(function* () {

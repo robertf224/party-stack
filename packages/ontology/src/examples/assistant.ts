@@ -1,8 +1,14 @@
-import { egress, exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
+import {
+    programAction,
+    egress,
+    exportedOntology,
+    implementation,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { bindWorkflow, workflowRun } from "@party-stack/workflows";
+import { workflowRun } from "@party-stack/workflows";
 
 // The agent owns its output. There is no client-facing action to append
 // arbitrary text on behalf of the assistant.
@@ -35,15 +41,19 @@ const answers = s.ontology({
 });
 const selection = { objectTypes: ["Turn", "TextBatch"] };
 export const output = exportedOntology(answers, selection);
-const reply = bindWorkflow({
-    name: "answers",
-    state: implementation({
-        ontology: answers,
-        indexes: ({ ordered }) => ({ byTurn: ordered("TextBatch", (b) => [b.requestedBy, b.id, b.offset]) }),
-    }),
-    receive: { accepted: "start", changed: "progress", batch: "append" },
-    exports: selection,
-});
+const reply = programAction(
+    {
+        name: "answers",
+        state: implementation(answers, {
+            indexes: ({ ordered }) => ({
+                byTurn: ordered("TextBatch", (b) => [b.requestedBy, b.id, b.offset]),
+            }),
+        }),
+        receive: { accepted: "start", changed: "progress", batch: "append" },
+        exports: selection,
+    },
+    { receipt: "runId" }
+);
 
 const article = { id, owner: id, text: s.string() };
 const question = { topic: id, question: s.string() };
@@ -72,18 +82,14 @@ export const chat = s.ontology({
     },
 });
 
-export default implementation({
-    ontology: chat,
-    actions: {
-        ask: {
-            component: reply,
-            run: ({ parameters, call, stream }) => {
-                // The read tool and model call use the submitting user's
-                // permissions. Only the model function imports an HTTP grant.
-                const context = call("lookup", { topic: parameters.topic });
-                stream("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
-            },
-        },
+export default implementation(chat, {
+    actionTypes: {
+        ask: reply(({ parameters, call, stream }) => {
+            // The read tool and model call use the submitting user's
+            // permissions. Only the model function imports an HTTP grant.
+            const context = call("lookup", { topic: parameters.topic });
+            stream("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
+        }),
     },
     functions: {
         lookup: async ({ topic }, { ontology }) => {

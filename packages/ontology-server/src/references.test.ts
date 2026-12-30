@@ -74,8 +74,8 @@ const library = s.ontology({
     }),
 });
 const storage = adapter(media, "media");
-const albums = provide(implementation({ ontology: album }), { media: storage });
-const app = provide(implementation({ ontology: library }), { album: albums });
+const albums = provide(implementation(album), { media: storage });
+const app = provide(implementation(library), { album: albums });
 const data = (objectType: string) => ({
     select: [
         sub("rows", {

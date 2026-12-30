@@ -202,8 +202,7 @@ import { implementation, onSchedule } from "@party-stack/ontology-spec";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const release = buildModule(
-    implementation({
-        ontology,
+    implementation(ontology, {
         objects: [
             {
                 ontology: foundryAutomateOntology,

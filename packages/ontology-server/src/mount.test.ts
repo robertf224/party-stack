@@ -63,7 +63,7 @@ const events = s.ontology({
         record: s.actionType({ parameters: fields, program: (p) => [createObject("Event", p)] }),
     }),
 });
-const graph = build(implementation({ ontology: events }));
+const graph = build(implementation(events));
 test("HTTP review and activation each authenticate, reject caller identities, and pin the reviewer and generation", () =>
     run(
         Effect.gen(function* () {
@@ -276,8 +276,7 @@ test("function routes validate against the current bound projection and encode a
             yield* host.deploy(
                 "pricing",
                 build(
-                    implementation({
-                        ontology: functions,
+                    implementation(functions, {
                         functions: { price: { external: "double", version: "1" } },
                     })
                 )

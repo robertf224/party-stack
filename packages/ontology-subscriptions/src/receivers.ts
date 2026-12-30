@@ -34,6 +34,8 @@ import {
     invalid,
     type Definition,
     type DeliveryStore,
+    type Receive,
+    type Claim,
     deliveryStore,
     type Run,
     type DeliveryState,
@@ -106,12 +108,13 @@ export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([
 
 /** The scheduling authority is a subscription over the private execution ontology.
  * A caller can close this scope at any instruction and reopen from durable state. */
-export const makeDeliveryRunner = (options: DeliveryOptions) => activateDeliveries(options);
+export const makeDeliveryRunner = (options: DeliveryOptions) =>
+    Effect.map(activateDeliveries(options), (result) => result.runner);
 export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     options: DeliveryOptions | HostedDeliveries,
-    existing?: DeliveryStore
+    projection?: { readonly receive?: Receive; readonly retired: boolean }
 ): Effect.fn.Return<
-    DeliveryRunner,
+    { runner: DeliveryRunner; store: DeliveryStore },
     BackendError | RuntimeError | OntologyStorageError,
     Runtime | Scope.Scope
 > {
@@ -149,7 +152,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
     };
     const revisionOf = ({ contract, program, functions }: Definition) =>
         fingerprint(functions ? [contract, program, functions] : [contract, program]);
-    const store = existing ?? (yield* deliveryStore(scope));
+    const store: DeliveryStore = yield* deliveryStore(scope, projection?.receive, (lease) => resume(lease));
     const cache = new Map<string, Plan>();
     const start: DeliveryRunner["start"] = (program, request) =>
         Effect.gen(function* () {
@@ -524,9 +527,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
         if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* advance(plan, run);
         return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
     });
-    const resume = Effect.fn("Delivery.resume")(function* (row: { id: string; version: number }) {
-        const claim = yield* store.claim(row);
-        if (!claim) return;
+    const resume = Effect.fn("Delivery.resume")(function* (claim: Claim) {
         const { run } = claim;
         const plan = yield* planFor(run.program);
         const step = plan?.receivers[run.step]?.request;
@@ -549,14 +550,16 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             return yield* select(source, run, plan, step, claim.claimed);
         return yield* dispatch(source.backend, run, plan, step);
     });
+    const runner = { start, state: store.state };
+    if (projection?.retired && !store.initial?.active) return { store, runner };
     const session = yield* Scope.fork(yield* Effect.scope);
     yield* Effect.gen(function* () {
         if (owner) yield* store.observe(owner);
         yield* store.recover;
-        yield* store.activate(resume);
+        yield* store.activate;
     }).pipe(
         Scope.provide(session),
         Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(session, exit) : Effect.void))
     );
-    return { start, state: store.state };
+    return { runner, store };
 });

@@ -44,7 +44,7 @@ const scores = s.ontology({
         }),
     }),
 });
-const storage = makeImplementation({ ontology: scores });
+const storage = makeImplementation(scores);
 
 const events = provide(cachedProxy(scores), { upstream: storage });
 const round = s.ontology({
@@ -53,8 +53,7 @@ const round = s.ontology({
     functions: { standings: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
 const game = adapter(
-    makeImplementation({
-        ontology: round,
+    makeImplementation(round, {
         version: "1.2.0",
         imports: { events: scores, board: scores },
     }),
@@ -78,8 +77,7 @@ const lobby = s.ontology({
     }),
     functions: { totals: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
 });
-const home = makeImplementation({
-    ontology: lobby,
+const home = makeImplementation(lobby, {
     imports: { board: scores, match: { ontology: round, range: "^1.0.0" } },
     functions: { totals: { external: "totals", version: "1" } },
 });
@@ -313,8 +311,7 @@ it.live(
                 },
                 functions: { compare: s.functionSignature({ parameters: {}, returnType: s.unknown() }) },
             });
-            const module = makeImplementation({
-                ontology: directory,
+            const module = makeImplementation(directory, {
                 imports: { east: scores, west: scores },
                 functions: { compare: { external: "compare", version: "1" } },
             });
@@ -453,22 +450,18 @@ it.live("children import their own enclosing instance, its projections and a wor
             }),
         });
         const selection = { objectTypes: { Doc: ["id", "title"] } } as const;
-        const client = makeImplementation({
-            ontology: app,
+        const client = makeImplementation(app, {
             imports: { full: workspace, titles: projected(workspace, selection), board: scores },
             functions: { read: { external: "read", version: "1" } },
         });
-        const service = provide(
-            makeImplementation({ ontology: workspace, imports: { board: scores } }),
-            ({ self }) => {
-                const board = owned(storage);
-                return {
-                    board,
-                    app: provide(client, { full: self, titles: projected(self, selection), board }),
-                };
-            }
-        );
-        const assembly = build(provide(makeImplementation({ ontology: catalog }), { workspace: service }));
+        const service = provide(makeImplementation(workspace, { imports: { board: scores } }), ({ self }) => {
+            const board = owned(storage);
+            return {
+                board,
+                app: provide(client, { full: self, titles: projected(self, selection), board }),
+            };
+        });
+        const assembly = build(provide(makeImplementation(catalog), { workspace: service }));
         const read = () =>
             Effect.scoped(
                 Effect.gen(function* () {
@@ -569,8 +562,8 @@ it.live("aliases route the same key to independent sources and preserve their pe
                 support: alias(people, { objectTypes: { User: "Agent" }, actionTypes: { add: "addAgent" } }),
             },
         });
-        const source = makeImplementation({ ontology: people });
-        const app = provide(contract, { sales: source, support: makeImplementation({ ontology: people }) });
+        const source = makeImplementation(people);
+        const app = provide(contract, { sales: source, support: makeImplementation(people) });
         const graph = build(app);
         const host = yield* makeHost({});
         yield* host.deploy("app", decodeGraph(encodeGraph(graph), graph.id));
@@ -650,11 +643,11 @@ it.effect("views from one module share a private store without installing its ot
     Effect.gen(function* () {
         const scoring = module({
             build() {
-                const source = makeImplementation({ ontology: scores });
+                const source = makeImplementation(scores);
                 return {
                     write: projected(source, { actionTypes: ["score"] }),
                     read: projected(source, { objectTypes: ["Score"] }),
-                    private: makeImplementation({ ontology: s.ontology({ id: "unmounted" }) }),
+                    private: makeImplementation(s.ontology({ id: "unmounted" })),
                 };
             },
         });

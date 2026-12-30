@@ -41,8 +41,7 @@ const world = s.ontology({
     context: { type: s.struct({ tenant: s.string() }) },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
-const map = implementation({
-    ontology: world,
+const map = implementation(world, {
     imports: { atlas },
     functions: { around: { external: "around", version: "1" } },
 });

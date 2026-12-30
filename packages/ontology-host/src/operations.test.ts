@@ -80,9 +80,8 @@ const imp = egress("sink", { methods: ["POST"], pathPrefix: "/messages" });
 const graph = decodeGraph(
     encodeGraph(
         build(
-            implementation({
-                ontology: ir,
-                actions: {
+            implementation(ir, {
+                actionTypes: {
                     save: operation({ javascript: "code", mode: "atomic", runAs: svc }),
                     relay: operation({
                         javascript: "code",

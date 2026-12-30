@@ -1,3 +1,4 @@
+import { buildProgram, lowerProgram } from "./deliveryProgram.js";
 import { checkedGrants, type FunctionEgress, type EgressBinding } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
@@ -9,10 +10,10 @@ import {
 } from "./subscriptions.js";
 import type { TypedOntology } from "./author.js";
 import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
-import type { ComponentEntry, ActionBuilder, ActionBody } from "./component.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
+import type { ProgramSource, ProgramImplementation } from "./programAction.js";
 import type { RecordExpression } from "./records.js";
 import type { Effect, Scope, Stream } from "effect";
 
@@ -123,7 +124,7 @@ export interface OperationSource {
     readonly export?: string;
     readonly egress?: readonly string[];
 }
-export type ActionSource = FunctionSource | ComponentEntry | OperationSource;
+export type ActionSource = FunctionSource | ProgramSource | OperationSource;
 export type OperationBinding = {
     readonly kind: "operation";
     readonly mode: OperationSource["mode"];
@@ -144,8 +145,8 @@ export type ActionBinding =
     | { readonly artifact: string; readonly export: string; readonly kind?: never }
     | {
           readonly artifact: string;
-          readonly kind: "component";
-          readonly component: string;
+          readonly kind: "program";
+          readonly activity: string;
           readonly export?: never;
       };
 
@@ -164,7 +165,7 @@ export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly functions?: Readonly<Record<string, FunctionSource>>;
     /** An authoritative handler replaces the action's portable program on
      * the owner. Replicas can still run the latter as a prediction. */
-    readonly actions?: Readonly<Record<string, ActionSource>>;
+    readonly actionTypes?: Readonly<Record<string, ActionSource>>;
 }
 export type FunctionBinding = { readonly egress?: readonly string[] } & (
     | {
@@ -210,7 +211,7 @@ export interface ReleaseManifest extends OntologyRevision {
     readonly implementation?: {
         readonly id: string;
         readonly functions?: Readonly<Record<string, FunctionBinding>>;
-        readonly actions?: Readonly<Record<string, ActionBinding>>;
+        readonly actionTypes?: Readonly<Record<string, ActionBinding>>;
     };
 }
 
@@ -274,17 +275,15 @@ export type ActionHandlers<O extends OntologyDefinition> = {
 };
 type Actions<IR extends OntologyIR> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
-        ? {
-              readonly [K in keyof O["actionTypes"]]?:
-                  | ActionSource
-                  | OperationInput
-                  | ActionHandlers<O>[K]
-                  | {
-                        readonly component: ActionBuilder<O["actionTypes"][K]["returnType"]>;
-                        readonly run: ActionBody<O, O["actionTypes"][K]["parameters"]>;
-                    };
-          }
+        ? ActionTypes<O>
         : Readonly<Record<string, ActionSource>>;
+type ActionTypes<O extends OntologyDefinition> = {
+    readonly [K in keyof O["actionTypes"]]?:
+        | ActionSource
+        | OperationInput
+        | ActionHandlers<O>[K]
+        | ProgramImplementation<O, O["actionTypes"][K]["parameters"], O["actionTypes"][K]["returnType"]>;
+};
 
 type Grants = Readonly<Record<string, EgressBinding>>;
 type FunctionImports = Readonly<Record<string, unknown>>;
@@ -310,12 +309,12 @@ type SourceModule<
     I extends ModuleImports = ModuleImports,
     G extends FunctionImports = FunctionImports,
 > = ModuleComposition<IR> &
-    Omit<OntologyImplementation<IR>, "functions" | "actions" | "indexes" | "objects" | "egress"> & {
+    Omit<OntologyImplementation<IR>, "functions" | "actionTypes" | "indexes" | "objects" | "egress"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly objects?: ObjectDeclarations<IR>;
         readonly functions?: Sources<IR, I, G>;
-        readonly actions?: Actions<IR>;
+        readonly actionTypes?: Actions<IR>;
     };
 
 export type ModuleInput<IR extends OntologyIR> = SourceModule<IR> | PackagedModule<IR>;
@@ -329,7 +328,7 @@ type ImportsOf<M> = M extends { functions: infer F }
               : never;
       }
     : {};
-type OperationInputs<M> = M extends { actions: infer A }
+type OperationInputs<M> = M extends { actionTypes: infer A }
     ? {
           [K in keyof A]: A[K] extends { mode: string; imports: infer G extends Grants }
               ? keyof G & string
@@ -359,10 +358,10 @@ type DefinedModule<M> = ([OperationInputs<M>] extends [never]
                 ? {
                       [F in keyof M[K]]: M[K][F] extends { run: infer R } ? R : M[K][F];
                   }
-                : K extends "actions"
+                : K extends "actionTypes"
                   ? {
-                        [A in keyof M[K]]: M[K][A] extends { component: { compile: unknown } }
-                            ? ComponentEntry
+                        [A in keyof M[K]]: M[K][A] extends { body: unknown }
+                            ? ProgramSource
                             : M[K][A] extends { mode: string; imports: Grants }
                               ? OperationSource
                               : M[K][A];
@@ -392,37 +391,42 @@ export function implementation<const IR extends OntologyIR, const M extends Pack
     module: { readonly release: ModuleRelease<IR> } & M &
         Record<Exclude<keyof M, keyof PackagedModule>, never>
 ): M;
+export function implementation<const IR extends OntologyIR>(ontology: IR): { readonly ontology: IR };
 export function implementation<
-    const IR extends OntologyIR,
+    const IR extends OntologyIR & { readonly Type?: OntologyDefinition },
     const I extends ModuleImports = {},
     const G extends FunctionImports = {},
-    const M extends SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<G>> = SourceModule<
-        NoInfer<IR>,
-        NoInfer<I>,
-        NoInfer<G>
-    >,
+    const M extends Omit<SourceModule<NoInfer<IR>, NoInfer<I>, NoInfer<G>>, "ontology" | "actionTypes"> & {
+        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>>;
+    } = {},
 >(
-    module: {
-        readonly ontology: IR;
+    ontology: IR,
+    parts: Omit<
+        SourceModule<NoInfer<IR>>,
+        "ontology" | "actionTypes" | "functions" | "objects" | "indexes" | "imports"
+    > & {
         readonly imports?: I;
-        readonly objects?: CheckObjectGroups<NoInfer<M["objects"]>>;
-        readonly functions?: {
+        readonly indexes?: readonly ModuleIndex[] | IndexFactory<NoInfer<IR>>;
+        readonly objects?: ObjectDeclarations<IR> & CheckObjectGroups<NoInfer<M["objects"]>>;
+        readonly functions?: Sources<IR, NoInfer<I>, NoInfer<G>> & {
             [K in keyof G]:
                 | { readonly imports: G[K]; readonly run: unknown }
                 | FunctionSource
                 | CallableFunction;
         };
-        readonly actions?: IR extends TypedOntology
-            ? Actions<NoInfer<IR>> &
-                  Record<Exclude<keyof NonNullable<M["actions"]>, keyof IR["Type"]["actionTypes"]>, never>
-            : unknown;
+        readonly actionTypes?: ActionTypes<NonNullable<IR["Type"]>> &
+            Record<Exclude<keyof NonNullable<M["actionTypes"]>, keyof Actions<IR>>, never>;
     } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
-): DefinedModule<M> & { readonly ontology: IR };
-export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
-    if ("release" in module) return immutableDefinition(module);
+): NoInfer<DefinedModule<M>> & { readonly ontology: IR };
+export function implementation<IR extends OntologyIR>(
+    target: PackagedModule<IR> | IR,
+    parts?: Omit<SourceModule<IR>, "ontology">
+) {
+    if ("release" in target) return immutableDefinition(target);
+    const module = { ...parts, ontology: target } as SourceModule<IR>;
     if ("egress" in module) throw new TypeError("Declare imports on the function that uses them.");
-    const { indexes, objects: declarations, actions, ...rest } = module;
+    const { indexes, objects: declarations, actionTypes, ...rest } = module;
     const bindings: Record<string, EgressBinding> = Object.create(null);
     const permissions: Record<string, readonly string[]> = Object.create(null);
     for (const [name, spec] of Object.entries(module.functions ?? {})) {
@@ -445,14 +449,14 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
     const objects =
         typeof declarations === "function" ? declareObjects(module.ontology, declarations) : declarations;
     const implementations =
-        actions &&
+        actionTypes &&
         Object.fromEntries(
-            Object.entries(actions).map(([name, handler]) => {
+            Object.entries(actionTypes).map(([name, handler]) => {
                 if (handler && typeof handler === "object" && "mode" in handler && "imports" in handler) {
                     const { imports, ...source } = handler;
                     return [name, { ...source, egress: bind(imports as Grants) }];
                 }
-                if (!handler || typeof handler !== "object" || !("run" in handler)) return [name, handler];
+                if (!handler || typeof handler !== "object" || !("body" in handler)) return [name, handler];
                 const type = module.ontology.actionTypes.find((a) => a.name === name);
                 if (!type) throw new TypeError("Unknown durable action " + name + ".");
                 const parameters = type.parameters.map(({ name, displayName, type }) => ({
@@ -460,13 +464,20 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
                     displayName,
                     type,
                 }));
-                if (
-                    !("component" in handler) ||
-                    typeof handler.component?.compile !== "function" ||
-                    typeof handler.run !== "function"
-                )
-                    throw new TypeError("Expected a component action builder.");
-                return [name, handler.component.compile(module.ontology, parameters, handler.run)];
+                if (typeof handler.body !== "function" || !handler.activity)
+                    throw new TypeError("Expected a program body.");
+                const program = lowerProgram(
+                    module.ontology,
+                    buildProgram(module.ontology, parameters, handler.body)
+                );
+                return [
+                    name,
+                    {
+                        activity: handler.activity,
+                        program,
+                        ...(handler.receipt && { receipt: handler.receipt }),
+                    },
+                ];
             })
         );
     const normalized =
@@ -487,7 +498,7 @@ export function implementation<IR extends OntologyIR>(module: ModuleInput<IR>) {
         ...(Object.keys(bindings).length && { bindings }),
         ...(normalized && { indexes: normalized }),
         ...(objects && { objects }),
-        ...(implementations && { actions: implementations }),
+        ...(implementations && { actionTypes: implementations }),
     });
 }
 

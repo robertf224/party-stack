@@ -96,7 +96,7 @@ export function describePlan(
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
         const rules = manifest ? moduleSubscriptions(manifest) : [];
         const operations = manifest
-            ? Object.entries(manifest.implementation.actions ?? {}).flatMap(([actionType, binding]) => {
+            ? Object.entries(manifest.implementation.actionTypes ?? {}).flatMap(([actionType, binding]) => {
                   if (binding.kind !== "operation") return [];
                   const { kind: _, ...spec } = binding;
                   return [
@@ -109,8 +109,8 @@ export function describePlan(
                   ];
               })
             : [];
-        const deferredActions = Object.entries(manifest?.implementation.actions ?? {})
-            .filter(([, action]) => action.kind === "component")
+        const deferredActions = Object.entries(manifest?.implementation.actionTypes ?? {})
+            .filter(([, action]) => action.kind === "program")
             .map(([name]) => name)
             .sort();
         nodes.push({

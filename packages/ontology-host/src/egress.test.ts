@@ -66,8 +66,7 @@ const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
 const clockImport = { api: destination("clock") };
 const grants = { direct: ["api"] } as const;
-const module = makeImplementation({
-    ontology: app,
+const module = makeImplementation(app, {
     functions: {
         direct: { imports: clockImport, run: { javascript: "direct" } },
         viaRecord: { javascript: "viaRecord" },
@@ -101,8 +100,7 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() => provide(module, clockImport)).toThrow();
     expect(() =>
         build(
-            makeImplementation({
-                ontology: app,
+            makeImplementation(app, {
                 functions: {
                     direct: { imports: { saved: provideEgress.saved }, run: { javascript: "direct" } },
                     viaRecord: { javascript: "viaRecord" },
@@ -132,8 +130,7 @@ const fixture = () => {
     const calls: { request: Request; grant: EgressGrant }[] = [];
     let leaked: EgressClient | undefined;
     let copied = false;
-    const handlers = makeImplementation({
-        ontology: app,
+    const handlers = makeImplementation(app, {
         functions: {
             direct: {
                 imports: clockImport,
@@ -264,8 +261,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
                 ],
             },
         });
-        const manager = makeImplementation({
-            ontology: authority,
+        const manager = makeImplementation(authority, {
             functions: { viaRecord: module.functions.viaRecord },
         });
         const host = yield* makeHost(f.options);
@@ -546,13 +542,10 @@ const library = s.ontology({
     }),
 });
 
-const libraryModule = provide(
-    makeImplementation({ ontology: library, imports: { preview } }),
-    ({ self }) => ({
-        preview: parentObject(self),
-        saved: provideEgress.saved,
-    })
-);
+const libraryModule = provide(makeImplementation(library, { imports: { preview } }), ({ self }) => ({
+    preview: parentObject(self),
+    saved: provideEgress.saved,
+}));
 
 it.live("a function follows the public reference path through a composition and a cache", () =>
     Effect.gen(function* () {
@@ -567,7 +560,7 @@ it.live("a function follows the public reference path through a composition and 
             ontology: lookup,
             imports: { library },
         };
-        const handlers = makeImplementation({
+        const handlers = makeImplementation(settings.ontology, {
             ...settings,
             functions: {
                 lookup: async (_, { ontology, env }) => {
@@ -588,7 +581,7 @@ it.live("a function follows the public reference path through a composition and 
             provide(api, () => ({
                 inventory,
                 lookup: provide(
-                    makeImplementation({
+                    makeImplementation(settings.ontology, {
                         ...settings,
                         functions: { lookup: { javascript: "lookup" } },
                     }),
@@ -668,8 +661,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
                 }),
             ],
         });
-        const nested = makeImplementation({
-            ontology: app,
+        const nested = makeImplementation(app, {
             functions: {
                 direct: { imports: clockImport, run: module.functions.direct },
                 viaRecord: { external: "probe", version: "1" },
@@ -727,7 +719,7 @@ it.live(
             const graph = build({
                 ...module,
                 ontology: ir,
-                actions: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
+                actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
                 bindings: {
                     ...module.bindings,
                     saved: destination("crm", {

@@ -7,7 +7,7 @@ import {
     type ObjectParameter,
 } from "@party-stack/ontology-spec/program";
 import { and, eq, ne, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
-import { workflowAction, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowRun } from "@party-stack/workflows";
 import { connectSchema } from "../spec/index.js";
 
 export const taskType = s.objectType({
@@ -68,15 +68,11 @@ export const renewalTask = {
     id: "renew",
     work: onEnter(due, { actionType: "renewConnection", includeExisting: true, concurrency: 4 }),
 };
-export const renewals = implementation({
-    ontology: privateInventory,
+export const renewals = implementation(privateInventory, {
     indexes: ({ ordered }) => ({ renewals: ordered("OAuthConnection", (c) => [c.renewAt]) }),
-    actions: {
-        renewConnection: {
-            component: workflowAction,
-            run: ({ parameters, applyAction }) => {
-                applyAction("renewCredential", parameters);
-            },
-        },
+    actionTypes: {
+        renewConnection: workflow(({ parameters, applyAction }) => {
+            applyAction("renewCredential", parameters);
+        }),
     },
 });

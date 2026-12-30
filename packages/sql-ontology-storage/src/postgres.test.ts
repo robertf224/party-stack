@@ -1520,9 +1520,8 @@ test.each([8, 128])(
                 const marker = "a'b\\c";
                 const status = Type.reference({ name: "Status" });
                 const prop = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-                const module = makeImplementation({
-                    revision: "1",
-                    ontology: {
+                const module = makeImplementation(
+                    {
                         types: [
                             {
                                 name: "Status",
@@ -1553,7 +1552,10 @@ test.each([8, 128])(
                         actionTypes: [],
                         linkTypes: [],
                     },
-                });
+                    {
+                        revision: "1",
+                    }
+                );
                 const tables = yield* make({ prefix: id, maxParameters });
                 const schema = yield* installModule({ tables, namespace, module });
                 const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
@@ -1704,9 +1706,9 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                 ],
                 actionTypes: [],
             };
-            const module = makeImplementation({
+            const module = makeImplementation(definition, {
                 revision: "1",
-                ontology: definition,
+
                 indexes: [
                     {
                         name: "family",

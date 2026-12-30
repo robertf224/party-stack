@@ -1,5 +1,11 @@
 import { BackendError, isUnknownActionOutcome } from "@party-stack/ontology-backend";
-import { CurrentActionCondition } from "@party-stack/ontology-backend/policy";
+import {
+    CurrentActionCondition,
+    CurrentActionAuthorization,
+    CurrentExecutionContext,
+    CurrentUser,
+    CurrentQueryAuthorization,
+} from "@party-stack/ontology-backend/policy";
 import { Clock, Effect } from "effect";
 import type { ActionRequest, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService, QueryMaintenance } from "@party-stack/ontology-backend/owned";
@@ -107,6 +113,18 @@ export const dispatchAction = Effect.fnUntraced(function* (
         return yield* unconfirmed("The action receipt did not confirm this invocation.");
     return receipt;
 });
+
+/** A private delivery has its own destination contract. Never carry
+ * the triggering caller's ambient grant into the receiving authority. */
+export function deliverPrivate(backend: OwnedBackendService, request: ActionRequest) {
+    return dispatchAction(backend, request).pipe(
+        Effect.asVoid,
+        Effect.provideService(CurrentActionAuthorization, undefined),
+        Effect.provideService(CurrentQueryAuthorization, undefined),
+        Effect.provideService(CurrentExecutionContext, undefined),
+        Effect.provideService(CurrentUser, undefined)
+    );
+}
 
 export function retryTime(now: number, attempt: number, hint = 0) {
     const delay = Math.max(

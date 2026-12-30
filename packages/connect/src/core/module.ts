@@ -3,8 +3,7 @@ import { connectOntology } from "../spec/index.js";
 
 /** The inventory uses the same declared access paths as any other owned
  * implementation. Deploying or upgrading it pins them in one transaction. */
-export const inventory = implementation({
-    ontology: connectOntology,
+export const inventory = implementation(connectOntology, {
     indexes: ({ ordered }) => ({
         applicationsByInstance: ordered("OAuthApplication", (a) => [a.serviceInstance]),
         applicationsByConnection: ordered("OAuthApplication", (a) => [a.connection]),

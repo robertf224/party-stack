@@ -81,7 +81,7 @@ export function notes(revision: string, body: string, type: TypeDef = string): O
 }
 export const v1 = notes("1", "body");
 export const v2 = notes("2", "content");
-export const contentAndPins = implementation({
+export const contentAndPins = implementation(v2.ontology, {
     ...v2,
     migrations: [
         {

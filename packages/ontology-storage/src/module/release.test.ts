@@ -1,8 +1,6 @@
 import {
-    componentAction,
-    lowerProgram,
-    buildProgram,
-    type PrivateComponent,
+    programAction,
+    type ProgramActivity,
     inputPath,
     Expression,
     implementation as makeImplementation,
@@ -32,8 +30,8 @@ test("a shallow freeze or changing getter never pins a schema identity", () => {
     expect(schemaRevision(dynamic)).not.toBe(initial);
 });
 
-const testAction = (component: PrivateComponent) =>
-    componentAction(component, (ir, fields, run) => lowerProgram(ir, buildProgram(ir, fields, run)), {
+const testAction = (component: ProgramActivity) =>
+    programAction(component, {
         receipt: "runId",
     });
 const ir = s.ontology({
@@ -47,8 +45,7 @@ const ir = s.ontology({
     },
 });
 const source = "export const upper=({text})=>text.toUpperCase(), lower=({text})=>text.toLowerCase();";
-const module = makeImplementation({
-    ontology: ir,
+const module = makeImplementation(ir, {
     functions: {
         upper: { javascript: source },
         lower: { javascript: source },
@@ -190,8 +187,8 @@ test("changing mutable literal values cannot invalidate an authored module or it
     const date = new Date(100);
     const names = new Set(["A"]);
     const labels = new Map([["first", names]]);
-    const draft = makeImplementation({
-        ontology: s.ontology({
+    const draft = makeImplementation(
+        s.ontology({
             actionTypes: {
                 set: s.actionType({
                     parameters: {
@@ -202,8 +199,8 @@ test("changing mutable literal values cannot invalidate an authored module or it
                     },
                 }),
             },
-        }),
-    });
+        })
+    );
     const release = buildModule(draft);
     const expected = encodeRelease(release);
     date.setTime(200);
@@ -236,8 +233,7 @@ test("index expressions use typed object fields and survive release serializatio
             }),
         },
     });
-    const module = makeImplementation({
-        ontology,
+    const module = makeImplementation(ontology, {
         indexes: ({ ordered, membership }) => ({
             byRank: ordered("Task", (task) => [task.rank, length(task.tags)]),
             byTag: membership("Task", (task) => task.tags),
@@ -263,8 +259,7 @@ test("index expressions use typed object fields and survive release serializatio
     expect(() => invalid(Expression.length(inputPath("rank")))).toThrow();
     expect(() => invalid(inputPath("missing"))).toThrow();
     function invalidIndexes() {
-        makeImplementation({
-            ontology,
+        makeImplementation(ontology, {
             indexes: ({ ordered, membership }) => ({
                 // @ts-expect-error no such property
                 typo: ordered("Task", (task) => [task.typo]),
@@ -302,16 +297,15 @@ test("only a private receiver with matching item types can subscribe to function
         testAction({ name: "missing" }),
         testAction({
             name: "mismatch",
-            state: makeImplementation({ ontology: target }),
+            state: makeImplementation(target),
             receive: { batch: "append" },
         }),
     ]) {
         expect(() =>
             buildModule(
-                makeImplementation({
-                    ontology: input,
+                makeImplementation(input, {
                     functions: { text: { external: "text", version: "1" } },
-                    actions: { ask: { component, run: ({ stream }) => stream("text", {}) } },
+                    actionTypes: { ask: component(({ stream }) => stream("text", {})) },
                 })
             )
         ).toThrow(/private batch/);

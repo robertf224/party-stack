@@ -64,7 +64,7 @@ const notes = s.ontology({
     },
 });
 const exports = { objectTypes: { Note: ["id", "title"] }, actionTypes: ["post"] } as const;
-const module = makeImplementation({ ontology: notes, exports });
+const module = makeImplementation(notes, { exports });
 const api = exportedOntology(notes, exports);
 const graph = build(module);
 const request = { id: "same", name: "post", parameters: { id: "1", title: "first" } };
@@ -298,8 +298,7 @@ it.effect("the same authority rechecks function access per principal and snapsho
             },
         });
         const graph = build(
-            makeImplementation({
-                ontology,
+            makeImplementation(ontology, {
                 functions: { report: { external: "report", version: "1" } },
             })
         );
@@ -341,14 +340,14 @@ it.effect("rejects new graphs before replacing a working head when a dependency 
         const active = yield* binding.get(principal);
         const anonymous = s.ontology({});
         const anonymousGraph = build(
-            provide(makeImplementation({ ...module, imports: { other: anonymous } }), {
-                other: makeImplementation({ ontology: anonymous }),
+            provide(makeImplementation(module.ontology, { ...module, imports: { other: anonymous } }), {
+                other: makeImplementation(anonymous),
             })
         );
         expect(yield* Effect.isFailure(host.publish(anonymousGraph))).toBe(true);
         const other = s.ontology({ id: "other" });
         const unresolved = build(
-            provide(makeImplementation({ ...module, imports: { other } }), {
+            provide(makeImplementation(module.ontology, { ...module, imports: { other } }), {
                 other: adapter(other, "other"),
             })
         );
@@ -407,9 +406,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
 it.effect("pins the driver on the deployment independently of the portable release", () =>
     Effect.gen(function* () {
         const external = s.ontology({ id: "directory" });
-        const graph = build(
-            adapter(makeImplementation({ ontology: external, version: "1.0.0" }), "directory")
-        );
+        const graph = build(adapter(makeImplementation(external, { version: "1.0.0" }), "directory"));
         const catalog = makeDeployments(
             (yield* (yield* Platform).acquire({ namespace: "site", owner: "deployments" })).tables
         );
@@ -511,8 +508,7 @@ it.live(
             });
             const graph = build(
                 provide(
-                    makeImplementation({
-                        ontology: app,
+                    makeImplementation(app, {
                         functions: { lookup: { javascript: "private executable" } },
                         imports: { defaultSource: data },
                     }),

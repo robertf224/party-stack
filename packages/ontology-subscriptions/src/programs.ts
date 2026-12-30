@@ -7,7 +7,6 @@ import {
 } from "@party-stack/ontology-backend/owned";
 import {
     CurrentActionAuthorization,
-    CurrentQueryAuthorization,
     CurrentExecutionContext,
     CurrentUser,
     receiptScope,
@@ -16,21 +15,22 @@ import {
     exportedOntology,
     type ModuleRelease,
     type ReleaseManifest,
-    type PrivateComponent,
+    type ProgramActivity,
     type OntologyIR,
 } from "@party-stack/ontology-spec";
 import { replicaOwner, type UserId } from "@party-stack/ontology-spec/utils";
 import {
     buildModule,
     moduleFingerprint,
-    readComponent,
+    readActivity,
     readEntry,
     verifyRelease,
 } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { deliveryStore, invalid, type Receive } from "./deliveryStore.js";
+import { deliverPrivate } from "./delivery.js";
+import { invalid, type Receive } from "./deliveryStore.js";
 import { fingerprint } from "./identity.js";
 import {
     activateDeliveries,
@@ -41,15 +41,15 @@ import {
 
 const denied = (message: string, kind: BackendError["kind"] = "InvalidConfiguration") =>
     new BackendError({
-        operation: "component",
+        operation: "program",
         kind,
         retryable: false,
         actionOutcome: "not-committed",
         message,
     });
 
-export const hasComponentActions = (manifest: ReleaseManifest) =>
-    Object.values(manifest.implementation?.actions ?? {}).some((a) => a.kind === "component");
+export const hasPrograms = (manifest: ReleaseManifest) =>
+    Object.values(manifest.implementation?.actionTypes ?? {}).some((a) => a.kind === "program");
 
 interface Output {
     readonly backend: OwnedBackendService;
@@ -60,9 +60,9 @@ interface Output {
 // A receiver is a portable private action in the same transaction as its
 // delivery. Never invoke a user closure on a transaction or reflect the
 // parent invocation's authorization, arguments, or continuation to state.
-function callbacks(component: PrivateComponent, backend: OwnedBackendService): Receive {
+function callbacks(activity: ProgramActivity, backend: OwnedBackendService): Receive {
     const handlers = new Map(
-        Object.entries(component.receive ?? {}).map(([kind, name]) => {
+        Object.entries(activity.receive ?? {}).map(([kind, name]) => {
             const action = backend.storage.ir.actionTypes.find((t) => t.name === name)!;
             const fields = action.parameters.map((p) => p.name);
             return [kind, { name, fields }];
@@ -74,15 +74,7 @@ function callbacks(component: PrivateComponent, backend: OwnedBackendService): R
         // Omission in an action preserves the old property. A lifecycle
         // event is a snapshot, so an absent optional field must clear it.
         const parameters = Object.fromEntries(handler.fields.map((key) => [key, event[key] ?? null]));
-        return backend
-            .applyAction({ id: crypto.randomUUID(), name: handler.name, parameters })
-            .pipe(
-                Effect.asVoid,
-                Effect.provideService(CurrentActionAuthorization, undefined),
-                Effect.provideService(CurrentQueryAuthorization, undefined),
-                Effect.provideService(CurrentExecutionContext, undefined),
-                Effect.provideService(CurrentUser, undefined)
-            );
+        return deliverPrivate(backend, { id: crypto.randomUUID(), name: handler.name, parameters });
     };
 }
 
@@ -90,8 +82,8 @@ const catalog = Table.make<readonly string[]>({ name: "party-stack:subscription:
 
 // The catalog survives removal of the last public entry point. Existing
 // deliveries must drain, including after evictions. A new install supersedes
-// a component only by its lexical name in this particular parent instance.
-const installed = Effect.fn("Components.open")(function* (
+// an activity only by its lexical name in this particular parent instance.
+const installed = Effect.fn("Program.open")(function* (
     address: object,
     declared: ReadonlyMap<string, string>
 ) {
@@ -103,8 +95,8 @@ const installed = Effect.fn("Components.open")(function* (
             const definitions = new Map<string, string>();
             for (const raw of prior) {
                 const { name } = yield* Effect.try({
-                    try: () => readComponent(raw),
-                    catch: () => invalid("Invalid private component."),
+                    try: () => readActivity(raw),
+                    catch: () => invalid("Invalid private activity."),
                 });
                 definitions.set(name, raw);
             }
@@ -114,29 +106,29 @@ const installed = Effect.fn("Components.open")(function* (
                 definitions.set(name, raw);
             }
             if (changed) yield* tables.put(catalog, key, [...definitions.values()]);
-            return [...definitions.values()].map(readComponent);
+            return [...definitions.values()].map(readActivity);
         })
     );
 });
 
-/** Bind only the component entry points actually referenced by the release.
+/** Bind only the activity entry points actually referenced by the release.
  * Every later domain operation goes through a fresh view of the submitting
  * user. No guest code runs during acceptance or installation. */
-export function prepareComponents(input: ModuleRelease, environments?: HostedDeliveries["environments"]) {
-    const { manifest, artifacts } = hasComponentActions(input.manifest) ? verifyRelease(input) : input;
+export function preparePrograms(input: ModuleRelease, environments?: HostedDeliveries["environments"]) {
+    const { manifest, artifacts } = hasPrograms(input.manifest) ? verifyRelease(input) : input;
     const { ontology: ir } = manifest;
     const mutators: Record<string, NonNullable<OwnedModuleOptions["mutators"]>[string]> = Object.create(null);
     const declared = new Map<string, string>();
     const active = new Map<string, DeliveryRunner>();
-    for (const [name, action] of Object.entries(manifest.implementation.actions ?? {})) {
-        if (action.kind !== "component") continue;
-        const source = artifacts[action.component]!;
-        const component = readComponent(source);
-        declared.set(component.name, source);
+    for (const [name, action] of Object.entries(manifest.implementation.actionTypes ?? {})) {
+        if (action.kind !== "program") continue;
+        const source = artifacts[action.activity]!;
+        const activity = readActivity(source);
+        declared.set(activity.name, source);
         const entry = readEntry(ir, name, artifacts[action.artifact]!);
-        mutators[name] = Effect.fn("Component.accept")(function* (tx, request) {
-            const runner = active.get(component.name);
-            if (!runner) return yield* denied("Component is not active.");
+        mutators[name] = Effect.fn("Program.accept")(function* (tx, request) {
+            const runner = active.get(activity.name);
+            if (!runner) return yield* denied("Program is not active.");
             const context = yield* CurrentExecutionContext;
             const auth = yield* CurrentActionAuthorization;
             const scope = auth?.scope ?? receiptScope(context ?? {});
@@ -144,12 +136,12 @@ export function prepareComponents(input: ModuleRelease, environments?: HostedDel
                 return yield* denied("A durable action requires an authenticated user.", "Forbidden");
             const parameters = yield* actionExpressions({ ir, tx, request, context }).resolve;
             const id = fingerprint([scope, name, request.id]);
-            yield* runner.start(entry.delivery, { id, parameters, submission: { action: name } }).pipe(
+            yield* runner.start(entry.program, { id, parameters, submission: { action: name } }).pipe(
                 Effect.mapError((cause) =>
                     cause instanceof BackendError
                         ? cause
                         : new BackendError({
-                              operation: "component",
+                              operation: "program",
                               kind: cause._tag === "RuntimeError" ? "InvalidRequest" : "Unavailable",
                               retryable: cause._tag !== "RuntimeError",
                               actionOutcome: "not-committed",
@@ -160,14 +152,14 @@ export function prepareComponents(input: ModuleRelease, environments?: HostedDel
             return entry.receipt ? { [entry.receipt]: id } : undefined;
         });
     }
-    const activate = Effect.fn("Component.activate")(function* (
+    const activate = Effect.fn("Program.activate")(function* (
         address: object,
         source: Pick<HostedDeliveries, "owner" | "forUser">
     ) {
         const outputs: Output[] = [];
         const runtime = yield* Runtime;
-        for (const component of yield* installed(address, declared)) {
-            const { name, state } = component;
+        for (const activity of yield* installed(address, declared)) {
+            const { name, state } = activity;
             const identity = moduleFingerprint([name, address]);
             const scope = deliveryScope(identity, ir);
             const storeKey = fingerprint([runtime.owner, runtime.namespace, scope]);
@@ -178,21 +170,20 @@ export function prepareComponents(input: ModuleRelease, environments?: HostedDel
                     history: { maxCommits: 0 },
                 });
                 const backend = yield* installation.open;
-                receive = callbacks(component, backend);
-                if (component.exports)
+                receive = callbacks(activity, backend);
+                if (activity.exports)
                     outputs.push({
                         backend,
-                        surface: exportedOntology(state.ontology, component.exports),
+                        surface: exportedOntology(state.ontology, activity.exports),
                         context: (user: UserId) =>
                             state.ontology.user ? { user: replicaOwner({ user }) } : {},
                     });
             }
-            const store = yield* deliveryStore(scope, receive);
-            if (!declared.has(name) && !store.initial?.active) continue;
-            const runner = yield* activateDeliveries(
+            const { runner, store } = yield* activateDeliveries(
                 { ...source, ir, identity, functions: manifest.implementation.functions, environments },
-                store
+                { receive, retired: !declared.has(name) }
             );
+            if (!declared.has(name) && !store.initial?.active) continue;
             yield* Effect.acquireRelease(
                 Effect.sync(() => {
                     active.set(name, runner);

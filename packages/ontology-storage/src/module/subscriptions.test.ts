@@ -1,15 +1,11 @@
-import { componentAction, lowerProgram, buildProgram } from "@party-stack/ontology-spec";
+import { programAction } from "@party-stack/ontology-spec";
 import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { moduleObjects } from "./objects.js";
 import { buildModule, decodeRelease, encodeRelease, verifyRelease, verifyGraph, build } from "./index.js";
 
-const workflowAction = componentAction(
-    { name: "test" },
-    (ir, fields, run) => lowerProgram(ir, buildProgram(ir, fields, run)),
-    { receipt: "runId" }
-);
+const workflow = programAction({ name: "test" }, { receipt: "runId" });
 const ontology = s.ontology({
     id: "queue",
     objectTypes: {
@@ -41,8 +37,7 @@ const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const pending = tickets
     .where(({ t }) => and(eq(t.ready, true), lte(t.after, now())))
     .select(({ t }) => ({ ticket: t.id }));
-const queue = implementation({
-    ontology,
+const queue = implementation(ontology, {
     objects: {
         Automation: [
             { id: "dispatch", subscription: onEnter(pending, { key: "ticket", actionType: "assign" }) },
@@ -52,8 +47,7 @@ const queue = implementation({
 
 test("a portable rule changes a release independently of its schema and survives graph packaging", () => {
     const release = buildModule(queue);
-    const implicit = implementation({
-        ontology,
+    const implicit = implementation(ontology, {
         objects: {
             Automation: [{ id: "dispatch", subscription: onEnter(pending, { actionType: "assign" }) }],
         },
@@ -102,8 +96,7 @@ test("release validation rejects a source, key or destination that no longer fit
 test("a shared authority preserves every managed occurrence across local object groups", () => {
     const [first] = queue.objects.Automation;
     const second = { ...first, id: "dispatch-more" };
-    const tasks = implementation({
-        ontology,
+    const tasks = implementation(ontology, {
         objects: [{ values: queue.objects }, { values: { Automation: [second] } }],
     });
     const combined = owned(compose({ id: "workspace", imports: { tasks } }));
@@ -117,8 +110,7 @@ test("a shared authority preserves every managed occurrence across local object 
             objects: { Automation: [first, second] },
         }).id
     ).toBe(release!.id);
-    const duplicate = implementation({
-        ontology,
+    const duplicate = implementation(ontology, {
         objects: [{ values: queue.objects }, { values: queue.objects }],
     });
     expect(() => build(owned(compose({ id: "workspace", imports: { duplicate } })))).toThrow(
@@ -140,15 +132,19 @@ test("two implementations can provision one external ontology with distinct subs
         id,
         work: onSchedule({ every: { minutes: 10 } }, { actionType }),
     });
-    const cleaner = implementation({
-        ontology: s.ontology({ id: "cleaner", actionTypes: { clean: s.actionType({ parameters: {} }) } }),
-        objects: [{ ontology: monitor, values: { Monitor: [schedule("clean", "reap")] } }],
-    });
+    const cleaner = implementation(
+        s.ontology({ id: "cleaner", actionTypes: { clean: s.actionType({ parameters: {} }) } }),
+        {
+            objects: [{ ontology: monitor, values: { Monitor: [schedule("clean", "reap")] } }],
+        }
+    );
     const writer = (id: string, contract: typeof monitor = monitor) =>
-        implementation({
-            ontology: s.ontology({ id: "writer", actionTypes: { post: s.actionType({ parameters: {} }) } }),
-            objects: [{ ontology: contract, values: { Monitor: [schedule("post", id)] } }],
-        });
+        implementation(
+            s.ontology({ id: "writer", actionTypes: { post: s.actionType({ parameters: {} }) } }),
+            {
+                objects: [{ ontology: contract, values: { Monitor: [schedule("post", id)] } }],
+            }
+        );
     const compile = (job: ReturnType<typeof writer>) =>
         Object.values(build(owned(compose({ id: "team", imports: { cleaner, job } }))).releases)[0]!;
     const release = compile(writer("send", { ...monitor }));
@@ -162,8 +158,7 @@ test("two implementations can provision one external ontology with distinct subs
 });
 
 export function typeTests() {
-    implementation({
-        ontology,
+    implementation(ontology, {
         objects: {
             Automation: [
                 {
@@ -177,61 +172,52 @@ export function typeTests() {
         },
     });
     const timer = { every: 100 };
-    implementation({
-        ontology,
+    implementation(ontology, {
         // @ts-expect-error Invalid schedule action.
         objects: {
             Automation: [{ id: "unknown", subscription: onSchedule(timer, { actionType: "unknown" }) }],
         },
     });
-    implementation({
-        ontology,
+    implementation(ontology, {
         // @ts-expect-error Missing enabled.
         objects: {
             Automation: [{ id: "missing", subscription: onSchedule(timer, { actionType: "toggle" }) }],
         },
     });
     const invalid = onSchedule(timer, { actionType: "toggle", parameters: { enabled: 1 } });
-    implementation({
-        ontology,
+    implementation(ontology, {
         // @ts-expect-error Incorrect action parameter type.
         objects: { Automation: [{ id: "invalid", subscription: invalid }] },
     });
     // @ts-expect-error The key must be present on the selected row.
     onEnter(pending, { key: "absent", actionType: "archive" });
     const unknown = onEnter(pending, { key: "ticket", actionType: "close" });
-    implementation({
-        ontology,
+    implementation(ontology, {
         // @ts-expect-error The action does not exist.
         objects: { Automation: [{ id: "unknown", subscription: unknown }] },
     });
     const toggle = onEnter(pending, { key: "ticket", actionType: "toggle" });
-    implementation({
-        ontology,
+    implementation(ontology, {
         // @ts-expect-error The action needs an enabled parameter.
         objects: { Automation: [{ id: "toggle", subscription: toggle }] },
     });
 }
 
 test("a durable program backs a regular action and ships as one verified artifact", () => {
-    const definition = implementation({
-        ontology,
-        actions: {
-            process: {
-                component: workflowAction,
-                run: ({ query, parameters, applyAction, waitFor, sleep }) => {
-                    applyAction("assign", parameters);
-                    sleep(100);
-                    waitFor(
-                        query
-                            .from({ t: "Ticket" })
-                            .where(({ t }) => eq(t.id, parameters.ticket))
-                            .select(({ t }) => ({ id: t.id })),
-                        { timeoutMs: 5_000 }
-                    );
-                    applyAction("archive", parameters);
-                },
-            },
+    const definition = implementation(ontology, {
+        actionTypes: {
+            process: workflow(({ query, parameters, applyAction, waitFor, sleep }) => {
+                applyAction("assign", parameters);
+                sleep(100);
+                waitFor(
+                    query
+                        .from({ t: "Ticket" })
+                        .where(({ t }) => eq(t.id, parameters.ticket))
+                        .select(({ t }) => ({ id: t.id })),
+                    { timeoutMs: 5_000 }
+                );
+                applyAction("archive", parameters);
+            }),
         },
         objects: {
             Automation: [{ id: "dispatch", subscription: onEnter(pending, { actionType: "process" }) }],
@@ -239,56 +225,48 @@ test("a durable program backs a regular action and ships as one verified artifac
     });
     const release = buildModule(definition);
     const copy = decodeRelease(encodeRelease(release), release.id);
-    const binding = copy.manifest.implementation.actions!.process!;
-    if (binding.kind !== "component") throw new Error("Missing workflow implementation.");
-    expect(Object.keys(copy.artifacts).sort()).toEqual([binding.artifact, binding.component].sort());
+    const binding = copy.manifest.implementation.actionTypes!.process!;
+    if (binding.kind !== "program") throw new Error("Missing workflow implementation.");
+    expect(Object.keys(copy.artifacts).sort()).toEqual([binding.artifact, binding.activity].sort());
     expect(moduleObjects(copy.manifest)[0]?.subscriptions.subscription).toMatchObject({
         kind: "onEnter",
         actionType: "process",
     });
     expect(release.id).not.toEqual(buildModule(queue).id);
-    const entry = definition.actions.process;
+    const entry = definition.actionTypes.process;
     expect(() =>
         buildModule({
             ontology,
-            actions: { process: { ...entry, delivery: { ...entry.delivery, receivers: {} } } },
+            actionTypes: { process: { ...entry, program: { ...entry.program, receivers: {} } } },
         })
     ).toThrow(/receivers/);
-    expect(() => buildModule({ ontology, actions: { assign: entry } })).toThrow(/receipt/);
+    expect(() => buildModule({ ontology, actionTypes: { assign: entry } })).toThrow(/receipt/);
     expect(() =>
-        verifyRelease({ ...copy, artifacts: { ...copy.artifacts, [binding.component]: "{}" } })
+        verifyRelease({ ...copy, artifacts: { ...copy.artifacts, [binding.activity]: "{}" } })
     ).toThrow(/artifact/);
     expect(() => verifyRelease({ ...copy, artifacts: { [binding.artifact]: "{}" } })).toThrow(/artifact/);
 });
 
 test("durable submissions cannot recurse through applyAction or through a selected batch", () => {
-    const verify = implementation({
-        ontology,
-        actions: {
-            verify: {
-                component: workflowAction,
-                run: ({ parameters, applyAction }) => {
-                    applyAction("process", parameters);
-                },
-            },
+    const verify = implementation(ontology, {
+        actionTypes: {
+            verify: workflow(({ parameters, applyAction }) => {
+                applyAction("process", parameters);
+            }),
         },
     });
-    const process = implementation({
-        ontology,
-        actions: {
-            process: {
-                component: workflowAction,
-                run: ({ forEach }) => {
-                    forEach(pending, { actionType: "verify" });
-                },
-            },
+    const process = implementation(ontology, {
+        actionTypes: {
+            process: workflow(({ forEach }) => {
+                forEach(pending, { actionType: "verify" });
+            }),
         },
     });
     expect(() => buildModule(verify)).not.toThrow();
-    expect(() => buildModule({ ...verify, actions: { ...verify.actions, ...process.actions } })).toThrow(
-        /Recursive durable/
-    );
-    expect(() => buildModule({ ...verify, actions: { process: verify.actions.verify } })).toThrow(
+    expect(() =>
+        buildModule({ ...verify, actionTypes: { ...verify.actionTypes, ...process.actionTypes } })
+    ).toThrow(/Recursive durable/);
+    expect(() => buildModule({ ...verify, actionTypes: { process: verify.actionTypes.verify } })).toThrow(
         /Recursive durable/
     );
 });

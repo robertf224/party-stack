@@ -18,7 +18,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -135,16 +135,12 @@ const q = queryBuilder<typeof hiring.Type>();
 const graph = decodeGraph(
     encodeGraph(
         build(
-            implementation({
-                ontology: hiring,
-                actions: {
-                    schedule: {
-                        component: workflowAction,
-                        run: ({ sleep, applyAction, parameters }) => {
-                            sleep(150);
-                            applyAction("expire", parameters);
-                        },
-                    },
+            implementation(hiring, {
+                actionTypes: {
+                    schedule: workflow(({ sleep, applyAction, parameters }) => {
+                        sleep(150);
+                        applyAction("expire", parameters);
+                    }),
                 },
             })
         )

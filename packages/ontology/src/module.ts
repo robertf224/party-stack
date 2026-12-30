@@ -1,11 +1,4 @@
-export {
-    bindWorkflow,
-    workflowAction,
-    workflows,
-    workflowActivity,
-    workflowRun,
-    workflowOntology,
-} from "@party-stack/workflows";
+export { workflow, workflows, workflowActivity, workflowRun, workflowOntology } from "@party-stack/workflows";
 import { makeAdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";
 
@@ -17,10 +10,10 @@ export {
     router,
     type HttpEndpoint,
     type HttpRouter,
-    componentAction,
-    type PrivateComponent,
+    programAction,
+    type ProgramActivity,
     type DeliveryPlan,
-    type ComponentEntry,
+    type ProgramSource,
     type Module,
     egress,
     type FunctionEgress,

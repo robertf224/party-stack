@@ -61,7 +61,7 @@ export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends Modul
 type Adaptable = ModuleComposition & {
     readonly ontology: OntologyIR;
     readonly functions?: never;
-    readonly actions?: never;
+    readonly actionTypes?: never;
     readonly indexes?: never;
     readonly migrations?: never;
     readonly storage?: never;
@@ -480,14 +480,14 @@ export function parentObject<IR extends OntologyIR>(parent: ModuleSelf<IR>) {
     return Object.freeze({ ...parent, parentObject: true as const });
 }
 export type ModuleNode = (
-    | (Omit<OntologyImplementation, "functions" | "actions"> & {
+    | (Omit<OntologyImplementation, "functions" | "actionTypes"> & {
           readonly storage?: StorageLayout;
           readonly history?: OwnedHistory;
           /** Inline code survives assembly. The source bundler must replace it before publishing. */
-          readonly actions?: Readonly<
+          readonly actionTypes?: Readonly<
               Record<
                   string,
-                  NonNullable<OntologyImplementation["actions"]>[string] | ((...args: never[]) => unknown)
+                  NonNullable<OntologyImplementation["actionTypes"]>[string] | ((...args: never[]) => unknown)
               >
           >;
           readonly functions?: Readonly<
@@ -572,9 +572,9 @@ export function moduleSlots(node: ModuleNode) {
                         ? node.egress
                         : undefined,
                   "release" in node
-                      ? node.release.manifest.implementation.actions
-                      : "actions" in node
-                        ? node.actions
+                      ? node.release.manifest.implementation.actionTypes
+                      : "actionTypes" in node
+                        ? node.actionTypes
                         : undefined
               );
     const egress = new Set(properties);

@@ -46,9 +46,8 @@ const orders = s.ontology({
         ],
     },
 });
-const service = implementation({
-    ontology: orders,
-    actions: { ship: { external: "carrier", version: "1" } },
+const service = implementation(orders, {
+    actionTypes: { ship: { external: "carrier", version: "1" } },
 });
 const graph = build(service);
 const place = { name: "place", id: "local", parameters: { id: "box" } };
@@ -106,7 +105,10 @@ it.effect("provider calls never enter a local transaction or manufacture a recei
         const runtime = yield* makeTestRuntime(memoryRuntimeFixture("account", "orders"));
         const release = buildModule(service);
         const copy = decodeRelease(encodeRelease(release), release.id);
-        expect(copy.manifest.implementation.actions?.ship).toMatchObject({ kind: "external", version: "1" });
+        expect(copy.manifest.implementation.actionTypes?.ship).toMatchObject({
+            kind: "external",
+            version: "1",
+        });
         const calls: unknown[] = [];
         const installation = yield* deploy(copy, {
             externalActions: {

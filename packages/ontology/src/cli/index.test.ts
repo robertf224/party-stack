@@ -208,11 +208,11 @@ it("locks a complete application and deploys the verified graph across processes
                 'import {schema as s} from "@party-stack/ontology";',
                 'import {provide,implementation} from "@party-stack/ontology/module";',
                 'const invoices=s.ontology({id:"invoices"});',
-                'const billing=implementation({ontology:s.ontology({id:"billing"}),version:"1.2.0",imports:{ledger:{ontology:invoices,range:"~2.1.0"}}});',
-                'const home=implementation({ontology:s.ontology({id:"home",description:' +
+                'const billing=implementation(s.ontology({id:"billing"}),{version:"1.2.0",imports:{ledger:{ontology:invoices,range:"~2.1.0"}}});',
+                'const home=implementation(s.ontology({id:"home",description:' +
                     JSON.stringify(label) +
-                    '}),imports:{billing:{ontology:billing.ontology,range:"^1.0.0"}}});',
-                "export default provide(home,{billing:provide(billing,{ledger:implementation({ontology:invoices,version:" +
+                    '}),{imports:{billing:{ontology:billing.ontology,range:"^1.0.0"}}});',
+                "export default provide(home,{billing:provide(billing,{ledger:implementation(invoices,{version:" +
                     JSON.stringify(version) +
                     "})})});",
             ].join("\n")
@@ -254,7 +254,7 @@ it("locks a complete application and deploys the verified graph across processes
         [
             'import {schema as s} from "@party-stack/ontology";',
             'import {implementation} from "@party-stack/ontology/module";',
-            'export default implementation({ontology:s.ontology({id:"home",description:"one"})});',
+            'export default implementation(s.ontology({id:"home",description:"one"}));',
         ].join("\n")
     );
     await expect(build("single.json", "--frozen-lockfile")).rejects.toThrow("lockfile");

@@ -40,13 +40,12 @@ const data = s.ontology({
     functions: { audit: s.functionSignature({ parameters: {}, returnType: s.integer() }) },
 });
 const fields = { objectTypes: { Entry: ["id", "text"] } } as const;
-const directory = implementation({
-    ontology: data,
+const directory = implementation(data, {
     exports: fields,
     functions: { audit: { javascript: "export const audit = () => 12" } },
 });
 const api = exportedOntology(data, fields);
-const app = implementation({ ontology: home, imports: { primary: api, secondary: api } });
+const app = implementation(home, { imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
 const together = provide(app, () => ({ primary: directory, secondary: directory }));
 
@@ -109,7 +108,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
     });
     expect(decodeGraph(encodeGraph(graph))).toEqual(graph);
 
-    const reader = implementation({ ontology: home, imports: { cache: home } });
+    const reader = implementation(home, { imports: { cache: home } });
     expect(() =>
         build(
             provide(reader, ({ self }) => ({
@@ -117,7 +116,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
             }))
         )
     ).toThrow(/lexical scope/);
-    const dependent = implementation({ ...directory, imports: { parent: home } });
+    const dependent = implementation(directory.ontology, { ...directory, imports: { parent: home } });
     expect(() =>
         build(
             provide(app, ({ self }) => {
@@ -175,14 +174,13 @@ test("packages dependency ranges and locks the complete selection without freezi
     expect(middle.manifest.imports?.team).toEqual({ version: "^2.1.0", contract: contractId(accounts) });
     const make = (version: string, rev = "stable", childRev = "stable") =>
         provide(
-            implementation({
-                ontology: s.ontology({ id: "root" }),
+            implementation(s.ontology({ id: "root" }), {
                 revision: rev,
                 imports: { workspace: { ontology: home, range: "~1.0.0" } },
             }),
             {
                 workspace: provide(implementation({ release: middle }), {
-                    team: implementation({ ontology: accounts, version, revision: childRev }),
+                    team: implementation(accounts, { version, revision: childRev }),
                 }),
             }
         );
@@ -203,7 +201,7 @@ test("packages dependency ranges and locks the complete selection without freezi
         buildModule({ ontology: home, imports: { team: { ontology: accounts, range: "not a range" } } })
     ).toThrow();
     expect(() =>
-        build(provide(implementation({ release: middle }), { team: implementation({ ontology: accounts }) }))
+        build(provide(implementation({ release: middle }), { team: implementation(accounts) }))
     ).toThrow(/Unsatisfied version/);
     const other = buildModule({
         ontology: home,
@@ -215,18 +213,18 @@ test("packages dependency ranges and locks the complete selection without freezi
 
 test("verifies pinned remote and replica implementations independently from local releases", () => {
     const contract = api;
-    const remote = adapter(implementation({ ontology: api, version: "1.0.0" }), "mock");
+    const remote = adapter(implementation(api, { version: "1.0.0" }), "mock");
     const cache = provide(cachedProxy(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);
     const transitive = build(
-        provide(implementation({ ontology: home, imports: { editor: contract } }), { editor: cache })
+        provide(implementation(home, { imports: { editor: contract } }), { editor: cache })
     );
     expect(decodeGraph(encodeGraph(transitive))).toEqual(transitive);
     expect(Object.keys(transitive.releases)).toHaveLength(1);
     expect(build(remote).id).not.toEqual(build({ ...remote, version: "2.0.0" }).id);
     const compiled = buildModule({ ontology: home });
-    expect(build(compiled)).toEqual(build(implementation({ ontology: home })));
+    expect(build(compiled)).toEqual(build(implementation(home)));
     expect(() => build({ ...cache, ontology: home })).toThrow(/upstream/);
 });
 
@@ -254,15 +252,14 @@ test("verifies source bytes, reachability, acyclic bindings and paths even befor
 });
 
 test("lexical references have canonical paths and survive serialization without closures", () => {
-    const leaf = implementation({
-        ontology: data,
+    const leaf = implementation(data, {
         exports: fields,
         imports: { local: home, other: api },
         functions: directory.functions,
     });
     const assemble = () =>
         provide(app, ({ self }) => {
-            const store = implementation(directory);
+            const store = directory;
             return { secondary: provide(leaf, { local: self, other: store }), primary: store };
         });
     const graph = build(assemble());
@@ -310,17 +307,19 @@ test("assembly checks contracts and package versions before invoking trusted bui
     expect(() => client({ accounts: app })).toThrow(/Incompatible/);
     expect(() => client({ accounts: directory })).toThrow(/Unsatisfied/);
     expect(builds).toBe(0);
-    const valid = client({ accounts: implementation({ ...directory, version: "2.4.0" }) });
+    const valid = client({
+        accounts: implementation(directory.ontology, { ...directory, version: "2.4.0" }),
+    });
     const graph = build(valid.client);
     expect(Object.keys(graph.nodes)).toHaveLength(2);
     expect(builds).toBe(1);
 });
 
 test("combining an implementation cannot acquire a private authority or discard a separate store", () => {
-    const store = implementation({ ontology: data, functions: directory.functions });
+    const store = implementation(data, { functions: directory.functions });
     const exposed = projected(store, fields);
     const cached = provide(cachedProxy(api), { upstream: exposed });
-    const remote = adapter(implementation({ ontology: api }), "external");
+    const remote = adapter(implementation(api), "external");
     for (const part of [exposed, cached, remote, directory, owned(store)]) {
         expect(() => owned(compose({ id: "app", imports: { part } }))).toThrow(/unplaced|project/);
     }
@@ -330,7 +329,7 @@ test("combining an implementation cannot acquire a private authority or discard 
     const combined = owned(
         compose({
             ontology: { ...data, id: "app" },
-            imports: { store: implementation({ ...store, revision: "first" }) },
+            imports: { store: implementation(store.ontology, { ...store, revision: "first" }) },
         })
     );
     expect(combined.components?.store?.revision).toBe("first");
@@ -344,7 +343,7 @@ test("assembly inputs preserve the typed contract across a composed export", () 
         },
     });
     const assembled = consumer({
-        source: implementation({ ontology: data, functions: directory.functions }),
+        source: implementation(data, { functions: directory.functions }),
     });
     type Model = typeof assembled.home.ontology.Type;
     expectTypeOf<keyof Model["objectTypes"]>().toEqualTypeOf<"Entry">();
@@ -363,7 +362,7 @@ test("a module can project a supplied implementation, release or placed release 
             return { preview };
         },
     });
-    const local = implementation({ ontology: data, functions: directory.functions });
+    const local = implementation(data, { functions: directory.functions });
     const release = buildModule(local);
     const expected = projected(data, fields);
     for (const source of [local, release, { release }]) {
@@ -424,15 +423,13 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
     const service = module({
         imports: { lookup: egress({ methods: ["GET"], pathPrefix: "/api/search" }) },
         build({ lookup }) {
-            const config = implementation({
-                ontology: search,
+            const config = implementation(search, {
                 functions: {
                     find: { imports: { lookup }, run: { javascript: "export default () => 'ok'" } },
                     other: { javascript: "export default () => 'a'" },
                 },
             });
-            implementation({
-                ontology: search,
+            implementation(search, {
                 functions: {
                     find: {
                         imports: { lookup },

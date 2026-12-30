@@ -74,15 +74,14 @@ const tasks = s.ontology({
     },
 });
 test("module implementations receive the ontology's types", () => {
-    const example = implementation({
-        ontology: tasks,
+    const example = implementation(tasks, {
         functions: { label: ({ priority }) => priority.toFixed() },
     });
     expect(example.functions.label({ priority: 7 })).toBe("7");
     // @ts-expect-error labels return strings
-    implementation({ ontology: tasks, functions: { label: ({ priority }) => priority } });
+    implementation(tasks, { functions: { label: ({ priority }) => priority } });
     // @ts-expect-error no such parameter
-    implementation({ ontology: tasks, functions: { label: ({ missing }) => String(missing) } });
+    implementation(tasks, { functions: { label: ({ missing }) => String(missing) } });
 });
 
 test("the source build bundles just the code each handler reaches and rejects dynamic captures", async () => {
@@ -103,7 +102,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     "function format(n: number) {return prefix + n + suffix}",
                     "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
                     'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()})},functions:{label:signature,other:signature}});',
-                    "export default implementation({ontology, functions:{label:" + handler + ", other}});",
+                    "export default implementation(ontology,{ functions:{label:" + handler + ", other}});",
                 ].join("\n")
             );
         const build = () => Effect.runPromise(bundleModule(path));
@@ -197,7 +196,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="library-";',
                 'const catalog=s.ontology({id:"catalog",objectTypes:{Book:s.objectType({primaryKey:"title",properties:{title:s.string()}})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
                 'const books=queryBuilder<typeof catalog.Type>().from({b:"Book"});',
-                "export default implementation({ontology:catalog,functions:{label:(_,{ontology})=>Effect.map(ontology.effect.query(books),rows=>prefix+rows.length)}});",
+                "export default implementation(catalog,{functions:{label:(_,{ontology})=>Effect.map(ontology.effect.query(books),rows=>prefix+rows.length)}});",
             ].join("\n")
         );
         const entry = resolve(directory, "index.ts");
@@ -209,7 +208,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="public-";',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation({ontology,imports:{library:catalog.ontology},functions:{label:{imports:{api:egress("health",{pathPrefix:"/status"})},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:egress("health",{pathPrefix:"/status"})},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
                 "export default provide(app,()=>{const local=catalog;return {library:local}});",
             ].join("\n")
         );
@@ -264,19 +263,19 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         await writeFile(
             path,
             [
-                'import {implementation,workflowAction,workflowRun} from "@party-stack/ontology/module";',
+                'import {implementation,workflow,workflowRun} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
                 'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
-                'export default implementation({ontology,actions:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:{component:workflowAction,run:({parameters,applyAction})=>{applyAction("assign",parameters)}}}});',
+                'export default implementation(ontology,{actionTypes:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:workflow(({parameters,applyAction})=>{applyAction("assign",parameters)})}});',
             ].join("\n")
         );
         const first = await Effect.runPromise(bundleModule(path));
         const graph = await Effect.runPromise(bundleDeployment(path, "update"));
         if (!("releases" in graph)) throw new Error("Expected a locked deployment.");
         expect(graph.releases[first.id]).toEqual(first);
-        const actions = first.manifest.implementation.actions!;
-        expect(actions.process!.kind).toBe("component");
+        const actions = first.manifest.implementation.actionTypes!;
+        expect(actions.process!.kind).toBe("program");
         expect(actions.notify).toEqual({ kind: "external", external: "messages", version: "v2" });
         if (actions.assign?.kind || !actions.assign) throw new Error("Missing bundled action.");
         expect(actions.assign.export).toBe("default");

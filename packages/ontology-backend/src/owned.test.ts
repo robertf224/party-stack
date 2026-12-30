@@ -685,9 +685,12 @@ test("cold query indexes never hold backfill locks on two object types together"
 });
 
 test("one owned composition commits edits to both components and the receipt as one batch", async () => {
-    const counter = implementation({ ontology: { ...ir, id: "counts", objectTypes: [ir.objectTypes[0]!] } });
+    const counter = implementation({ ...ir, id: "counts", objectTypes: [ir.objectTypes[0]!] });
     const ledger = implementation({
-        ontology: { ...ir, id: "ledger", objectTypes: [ir.objectTypes[1]!], actionTypes: [] },
+        ...ir,
+        id: "ledger",
+        objectTypes: [ir.objectTypes[1]!],
+        actionTypes: [],
     });
     const graph = build(owned(compose({ id: "meter", imports: { counter, ledger } })));
     expect(Object.keys(graph.nodes)).toHaveLength(1);

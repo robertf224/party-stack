@@ -8,13 +8,7 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
-import {
-    build,
-    implementation,
-    workflowAction,
-    workflowRun,
-    workflowOntology,
-} from "@party-stack/ontology/module";
+import { build, implementation, workflow, workflowRun, workflowOntology } from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
 import { testPostgres } from "./postgres.test-support";
@@ -54,8 +48,7 @@ const catalog = s.ontology({
     }),
 });
 const release = build(
-    implementation({
-        ontology: catalog,
+    implementation(catalog, {
         objects: {
             Automation: [
                 {
@@ -69,19 +62,16 @@ const release = build(
                 },
             ],
         },
-        actions: {
-            request: {
-                component: workflowAction,
-                run: ({ query, waitFor, parameters, applyAction }) => {
-                    waitFor(
-                        query
-                            .from({ a: "Approval" })
-                            .where(({ a }) => eq(a.id, parameters.release))
-                            .select(({ a }) => ({ id: a.id }))
-                    );
-                    applyAction("install", parameters);
-                },
-            },
+        actionTypes: {
+            request: workflow(({ query, waitFor, parameters, applyAction }) => {
+                waitFor(
+                    query
+                        .from({ a: "Approval" })
+                        .where(({ a }) => eq(a.id, parameters.release))
+                        .select(({ a }) => ({ id: a.id }))
+                );
+                applyAction("install", parameters);
+            }),
         },
     })
 );

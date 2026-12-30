@@ -1,11 +1,11 @@
 import { it } from "@effect/vitest";
 import { BackendError, type ActionRequest, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { deploy, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { schema as s, program as workflow } from "@party-stack/ontology-spec";
 import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
-import { readModuleState } from "@party-stack/ontology-storage/module";
+import { buildModule, readModuleState } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
 import { Fiber, Deferred, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -16,7 +16,8 @@ import {
 } from "./deliveryStore.js";
 import { fixture } from "./fixture.js";
 import { fingerprint } from "./identity.js";
-import { legacyExecution, executionRelease } from "./ledger.js";
+import { handleExecution, legacyExecution, executionRelease } from "./ledger.js";
+import { oneShots } from "./oneShot.js";
 import { deliveryScope as workflowScope } from "./receivers.js";
 import { useProgram as activateWorkflows } from "./testProgram.js";
 
@@ -402,14 +403,14 @@ it.effect("creating a durable run joins its caller's transaction including rollb
     Effect.gen(function* () {
         const { host, slot, calls } = yield* setup;
         const { owner, runtime, wake } = yield* host();
-        const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
-            Effect.provideService(Runtime, runtime)
-        );
+        const runner = yield* activateWorkflows({
+            ir: ontology,
+            identity: "staff",
+            owner,
+            backend: owner,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        const { store } = runner;
         const dashboard = store.database;
-        const runner = yield* activateWorkflows(
-            { ir: ontology, identity: "staff", owner, backend: owner },
-            store
-        ).pipe(Effect.provideService(Runtime, runtime));
         const row = dashboard.storage.read((tx) => tx.get("WorkflowRun", input.id));
         yield* runtime.scheduler.start;
         const create = runner
@@ -549,13 +550,13 @@ it.effect("bad dynamic delays stop the run, and never fire the next action", ({ 
 it.effect("a competing or expired worker cannot claim or finish a newer instruction", ({ expect }) =>
     Effect.gen(function* () {
         const { owner, runtime } = yield* provide();
-        const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
-            Effect.provideService(Runtime, runtime)
-        );
-        const runner = yield* activateWorkflows(
-            { ir: ontology, identity: "staff", owner, backend: owner },
-            store
-        ).pipe(Effect.provideService(Runtime, runtime));
+        const runner = yield* activateWorkflows({
+            ir: ontology,
+            identity: "staff",
+            owner,
+            backend: owner,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        const { store } = runner;
         yield* runner.start(review("first"), input);
         const read = store.due;
         const [row] = yield* read;
@@ -678,13 +679,13 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const { owner, runtime, wake, approve } = yield* provide();
-            const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
-                Effect.provideService(Runtime, runtime)
-            );
-            const runner = yield* activateWorkflows(
-                { ir: ontology, identity: "staff", owner, backend: owner },
-                store
-            ).pipe(Effect.provideService(Runtime, runtime));
+            const runner = yield* activateWorkflows({
+                ir: ontology,
+                identity: "staff",
+                owner,
+                backend: owner,
+            }).pipe(Effect.provideService(Runtime, runtime));
+            const { store } = runner;
             const any = workflow({
                 ontology,
                 parameters: { candidate: s.string() },
@@ -976,13 +977,10 @@ it.effect("the wake belongs to one continuation and retirement uses the owner's 
     Effect.gen(function* () {
         const { owner, runtime } = yield* provide();
         const identity = "handoff";
-        const store = yield* workflowStore(workflowScope(identity, ontology)).pipe(
+        const runner = yield* activateWorkflows({ ir: ontology, identity, owner, backend: owner }).pipe(
             Effect.provideService(Runtime, runtime)
         );
-        const runner = yield* activateWorkflows(
-            { ir: ontology, identity, owner, backend: owner },
-            store
-        ).pipe(Effect.provideService(Runtime, runtime));
+        const { store } = runner;
         const { storage } = store.database;
         yield* runtime.scheduler.start;
         yield* runner.start(review("first"), input);
@@ -1020,13 +1018,13 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const { owner, runtime } = yield* provide();
-            const store = yield* workflowStore(workflowScope("staff", ontology)).pipe(
-                Effect.provideService(Runtime, runtime)
-            );
-            const runner = yield* activateWorkflows(
-                { ir: ontology, identity: "staff", owner, backend: owner },
-                store
-            ).pipe(Effect.provideService(Runtime, runtime));
+            const runner = yield* activateWorkflows({
+                ir: ontology,
+                identity: "staff",
+                owner,
+                backend: owner,
+            }).pipe(Effect.provideService(Runtime, runtime));
+            const { store } = runner;
             yield* runner.start(review("first"), input);
             const first = (yield* store.claim((yield* store.due)[0]!))!;
             expect(yield* store.due).toEqual([]);
@@ -1040,5 +1038,115 @@ it.effect(
             yield* store.recover;
             expect(yield* store.due).toEqual([]);
             expect(yield* store.state(input.id)).toMatchObject({ status: "running", deadline: 60_000 });
+        })
+);
+
+it.effect(
+    "one private action consumes the current wake once, and a stale delivery cannot borrow a new wake",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host, calls } = yield* setup;
+            const active = yield* host();
+            const runner = yield* active.start();
+            const { database } = runner.store;
+            yield* runner.start(review("ready"), input);
+            const read = database.storage.read((tx) => tx.get("WorkflowRun", input.id));
+            const pending = yield* read;
+            const id = (pending!.wake as { subscriptionId: string }).subscriptionId;
+            const request = { name: "resume", id, parameters: { id: input.id, version: pending!.version } };
+            const attempt = (key: string) => database.applyAction({ ...request, id: key });
+            expect(yield* attempt("unrelated")).toEqual({ operationId: "unrelated", outcome: "committed" });
+            expect(yield* read).toEqual(pending);
+            expect(calls()).toBe(0);
+            const receipts = yield* Effect.all([attempt(id), attempt(id)], { concurrency: 2 });
+            for (const receipt of receipts)
+                expect(receipt).toEqual({ operationId: id, outcome: "committed" });
+            expect(calls()).toBe(1);
+            const advanced = yield* read;
+            expect(advanced).toMatchObject({ step: 1, status: "pending" });
+            expect(advanced!.wake).not.toEqual(pending!.wake);
+            yield* attempt(id);
+            yield* database.applyAction({
+                ...request,
+                parameters: { id: input.id, version: advanced!.version },
+            });
+            expect(yield* read).toEqual(advanced);
+            yield* active.runtime.scheduler.start;
+            yield* active.wake;
+            expect(yield* read).toMatchObject({ step: 1, status: "waiting" });
+            expect(calls()).toBe(1);
+        })
+);
+
+it.effect(
+    "installing the resume action preserves active subscriptions and their exact deadlines",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { open } = yield* fixture();
+            const runtime = yield* open;
+            yield* Effect.gen(function* () {
+                const scope = workflowScope("upgrading", ontology);
+                const partition = fingerprint([runtime.owner, runtime.namespace, scope]);
+                const timestamp = Temporal.Instant.fromEpochMilliseconds(0);
+                const saved = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const old = yield* (yield* deploy(buildModule({ ontology: handleExecution }), {
+                            namespace: "workflow-" + partition,
+                            history: { maxCommits: 0 },
+                        })).open;
+                        const slots = yield* oneShots(old, {
+                            objectType: "WorkflowRun",
+                            property: "wake",
+                            actionType: "resume",
+                            partition,
+                        });
+                        return yield* old.storage.transaction((tx) =>
+                            Effect.gen(function* () {
+                                const wake = yield* slots.arm(
+                                    "sleeping",
+                                    { version: 4, deadline: 12345 },
+                                    false
+                                );
+                                yield* tx.put("WorkflowSource", { id: "domain", active: 1, adopted: true });
+                                yield* tx.put("WorkflowRun", {
+                                    id: "sleeping",
+                                    action: "first",
+                                    version: 4,
+                                    step: 0,
+                                    steps: 1,
+                                    attempts: 0,
+                                    createdAt: timestamp,
+                                    updatedAt: timestamp,
+                                    requestedBy: "owner",
+                                    status: "sleeping",
+                                    input: "d",
+                                    program: "p",
+                                    continuation: { values: {}, attempt: 0 },
+                                    wake,
+                                });
+                                return wake;
+                            })
+                        );
+                    })
+                );
+                const received: string[] = [];
+                const store = yield* workflowStore(scope, undefined, ({ run }) =>
+                    Effect.sync(() => {
+                        received.push(run.id);
+                    })
+                );
+                expect(
+                    yield* store.database.storage.read((tx) => tx.get("WorkflowRun", "sleeping"))
+                ).toMatchObject({ version: 4, wake: saved });
+                yield* store.activate;
+                yield* runtime.scheduler.start;
+                yield* TestClock.adjust(12344);
+                yield* runtime.scheduler.wake;
+                expect(received).toEqual([]);
+                yield* TestClock.adjust(1);
+                yield* runtime.scheduler.wake;
+                expect(received).toEqual(["sleeping"]);
+                expect(yield* store.state("sleeping")).toMatchObject({ status: "running", deadline: 72345 });
+            }).pipe(Effect.provideService(Runtime, runtime));
         })
 );

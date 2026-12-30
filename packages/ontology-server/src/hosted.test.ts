@@ -26,7 +26,7 @@ const document = s.ontology({
         }),
     }),
 });
-const child = implementation({ ontology: document });
+const child = implementation(document);
 const cache = provide(cachedProxy(document), { upstream: child });
 const runs = {
     select: [

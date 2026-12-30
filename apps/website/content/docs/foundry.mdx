@@ -108,8 +108,7 @@ const ontology = s.ontology({
     },
 });
 
-export default implementation({
-    ontology,
+export default implementation(ontology, {
     functions: {
         greet: async function* ({ name }) {
             yield "Hello, ";

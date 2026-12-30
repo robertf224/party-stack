@@ -29,8 +29,7 @@ const ir = s.ontology({
     },
 });
 function example(version?: string, answer = "Clear") {
-    const app = implementation({
-        ontology: ir,
+    const app = implementation(ir, {
         version,
         functions: {
             forecast: {

@@ -58,8 +58,8 @@ export const preflightRelease = Effect.fn("Module.preflight")(function* (
     const functions = new Map<string, Handler>();
 
     const externalActions = new Map<string, Operation>();
-    for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
-        if (ref.kind === "component") continue;
+    for (const [name, ref] of Object.entries(manifest.implementation.actionTypes ?? {})) {
+        if (ref.kind === "program") continue;
         if (ref.kind !== "external") {
             if (!bindings.loadJavaScript)
                 return yield* invalid("No JavaScript loader was supplied for module actions.");
@@ -118,8 +118,8 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         return (params: unknown, api: unknown) => run(params, api) as unknown;
     });
     const actions = new Map<string, ReturnType<typeof moduleAction>>();
-    for (const [name, ref] of Object.entries(manifest.implementation.actions ?? {})) {
-        if (ref.kind === "component" || ref.kind === "external") continue;
+    for (const [name, ref] of Object.entries(manifest.implementation.actionTypes ?? {})) {
+        if (ref.kind === "program" || ref.kind === "external") continue;
         if (ref.kind === "operation") {
             externalActions.set(
                 name,

@@ -1,6 +1,6 @@
 import {
     analyzeDelivery,
-    validateComponentReceiver,
+    validateActivityReceiver,
     declaredEgress,
     operationEgress,
     exportedOntology,
@@ -29,8 +29,8 @@ import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
     ActionBinding,
-    ComponentEntry,
-    PrivateComponent,
+    ProgramSource,
+    ProgramActivity,
     FunctionEgress,
     FunctionBinding,
     FunctionDef,
@@ -81,7 +81,7 @@ const actions = Schema.Record(
             runAs,
             egress,
         }),
-        Schema.Struct({ artifact: text, component: text, kind: Schema.Literal("component") }),
+        Schema.Struct({ artifact: text, activity: text, kind: Schema.Literal("program") }),
         Schema.Struct({ ...external.fields, kind: Schema.Literal("external") }),
     ])
 );
@@ -157,7 +157,7 @@ const request = Schema.Union([
 ]);
 const entry = Schema.Struct({
     receipt: Schema.optional(text),
-    delivery: Schema.Struct({
+    program: Schema.Struct({
         parameters: Schema.Array(
             Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema })
         ),
@@ -226,7 +226,7 @@ const common = {
         )
     ),
 };
-const component = Schema.Struct({
+const activity = Schema.Struct({
     name: text,
     state: Schema.optional(
         Schema.Struct({
@@ -263,14 +263,14 @@ const moduleSchema = Schema.Struct({
     ...common,
     ontology: OntologyIRSchema,
     revision: Schema.optional(text),
-    actions: Schema.optional(
+    actionTypes: Schema.optional(
         Schema.Record(
             Schema.String,
             Schema.Union([
                 source,
                 external,
                 Schema.Struct({ ...source.fields, mode, runAs, egress }),
-                Schema.Struct({ component, ...entry.fields }),
+                Schema.Struct({ activity, ...entry.fields }),
             ])
         )
     ),
@@ -293,7 +293,7 @@ const releaseSchema = Schema.Struct({
         ),
         ...common,
         ...revision,
-        implementation: Schema.Struct({ id: text, functions, actions: Schema.optional(actions) }),
+        implementation: Schema.Struct({ id: text, functions, actionTypes: Schema.optional(actions) }),
     }),
     artifacts: Schema.Record(Schema.String, text),
 });
@@ -345,10 +345,10 @@ function validateEgress(
 
 /** A private installation is data. A receiver may only update its own
  * ontology through portable actions and publish an explicit read projection. */
-export function readComponent(source: string): PrivateComponent {
-    const definition = Schema.decodeUnknownSync(component, strict)(decodeValue(source)) as PrivateComponent;
+export function readActivity(source: string): ProgramActivity {
+    const definition = Schema.decodeUnknownSync(activity, strict)(decodeValue(source)) as ProgramActivity;
     const { name, state, receive, exports: selection } = definition;
-    if (!name.trim() || name !== name.trim()) throw new TypeError("Invalid component name.");
+    if (!name.trim() || name !== name.trim()) throw new TypeError("Invalid activity name.");
     if (!state) {
         if (selection || receive) throw new TypeError("A private receiver needs an implementation.");
         return definition;
@@ -358,14 +358,14 @@ export function readComponent(source: string): PrivateComponent {
         throw new TypeError("A private receiver must be a closed, transactional ontology.");
     if (selection) exportedOntology(ir, selection);
     for (const [kind, handler] of Object.entries(receive ?? {}))
-        validateComponentReceiver(ir, handler, kind === "batch");
+        validateActivityReceiver(ir, handler, kind === "batch");
     buildModule(state);
     return definition;
 }
-export function readEntry(ir: OntologyIR, name: string, source: string): Omit<ComponentEntry, "component"> {
+export function readEntry(ir: OntologyIR, name: string, source: string): Omit<ProgramSource, "activity"> {
     const parsed = Schema.decodeUnknownSync(entry, strict)(decodeValue(source)) as Omit<
-        ComponentEntry,
-        "component"
+        ProgramSource,
+        "activity"
     >;
     const action = ir.actionTypes.find((a) => a.name === name);
     const result = action?.returnType;
@@ -378,16 +378,16 @@ export function readEntry(ir: OntologyIR, name: string, source: string): Omit<Co
               result.value.fields[0]!.type.kind !== "string"
             : result !== undefined) ||
         fingerprint(action.parameters.map(({ name, displayName, type }) => ({ name, displayName, type }))) !==
-            fingerprint(parsed.delivery.parameters)
+            fingerprint(parsed.program.parameters)
     )
-        throw new TypeError("A component action needs matching parameters and a compatible receipt.");
-    analyzeDelivery(ir, parsed.delivery);
+        throw new TypeError("A program action needs matching parameters and a compatible receipt.");
+    analyzeDelivery(ir, parsed.program);
     return parsed;
 }
 
-// Calls across component boundaries still use ordinary actions. Reject
+// Calls across activity boundaries still use ordinary actions. Reject
 // cycles before any receiver can start submitting new receipts forever.
-function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ComponentEntry>) {
+function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ProgramSource>) {
     const components = new Map<string, string>();
     const outputs = new Set<string>();
     const done = new Set<string>(),
@@ -396,23 +396,22 @@ function checkEntries(ir: OntologyIR, entries: ReadonlyMap<string, ComponentEntr
         const entry = entries.get(name);
         if (!entry || done.has(name)) return;
         if (visiting.has(name)) throw new TypeError("Recursive durable action " + name + ".");
-        const component = entry.component;
-        const key = fingerprint(component);
-        const prior = components.get(component.name);
-        if (prior && prior !== key)
-            throw new TypeError("Ambiguous private component " + component.name + ".");
-        if (!prior && component.exports) {
-            const id = component.state!.ontology.id!;
-            if (outputs.has(id)) throw new TypeError("Duplicate component export.");
+        const activity = entry.activity;
+        const key = fingerprint(activity);
+        const prior = components.get(activity.name);
+        if (prior && prior !== key) throw new TypeError("Ambiguous private activity " + activity.name + ".");
+        if (!prior && activity.exports) {
+            const id = activity.state!.ontology.id!;
+            if (outputs.has(id)) throw new TypeError("Duplicate activity export.");
             outputs.add(id);
         }
-        components.set(component.name, key);
+        components.set(activity.name, key);
         visiting.add(name);
-        for (const { request } of Object.values(entry.delivery.receivers)) {
+        for (const { request } of Object.values(entry.program.receivers)) {
             if ("action" in request) visit(request.action);
             if (request.kind === "stream") {
-                const state = component.state?.ontology;
-                const handler = state?.actionTypes.find((t) => t.name === component.receive?.batch);
+                const state = activity.state?.ontology;
+                const handler = state?.actionTypes.find((t) => t.name === activity.receive?.batch);
                 const target = handler?.parameters.find((p) => p.name === "items")?.type;
                 const result = resolveType(
                     ir,
@@ -443,7 +442,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
     validateEgress(ontology, module.imports, module.egress ?? {});
-    validateEgress(ontology, module.imports, operationEgress(module.actions), true);
+    validateEgress(ontology, module.imports, operationEgress(module.actionTypes), true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, string>();
@@ -478,20 +477,20 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         }
     }
     const functions = Object.fromEntries(bindings);
-    const entries = new Map<string, ComponentEntry>();
+    const entries = new Map<string, ProgramSource>();
     const actions: Record<string, ActionBinding> = Object.fromEntries(
-        Object.entries(module.actions ?? {}).map(([name, handler]) => {
-            if ("delivery" in handler) {
-                const { component: state, ...receiver } = handler;
+        Object.entries(module.actionTypes ?? {}).map(([name, handler]) => {
+            if ("program" in handler) {
+                const { activity: state, ...receiver } = handler;
                 const privateSource = encodeValue(state);
                 const source = encodeValue(receiver);
                 const artifact = addSource(source);
-                const component = addSource(privateSource);
+                const activity = addSource(privateSource);
                 entries.set(name, {
                     ...readEntry(ontology, name, source),
-                    component: readComponent(privateSource),
+                    activity: readActivity(privateSource),
                 });
-                return [name, { artifact, kind: "component" as const, component }];
+                return [name, { artifact, kind: "program" as const, activity }];
             }
             if ("external" in handler)
                 return [
@@ -539,7 +538,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
         ...(objects && { objects }),
         // Preserve release identities for function-only implementations.
         implementation: Object.keys(actions).length
-            ? { id: fingerprint({ functions, actions }), functions, actions }
+            ? { id: fingerprint({ functions, actionTypes: actions }), functions, actionTypes: actions }
             : { id: fingerprint(functions), functions },
     } as ReleaseManifest;
     const plan = compileUpgradePlan(manifest, manifest);
@@ -550,7 +549,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     });
 }
 
-// A deployment, its component preparation and the eventual handler loader
+// A deployment, its activity preparation and the eventual handler loader
 // all verify a release. Reuse only a deeply immutable result we issued.
 // Never index this by caller-supplied digest or remember mutable inputs.
 const verifiedReleases = new WeakSet<ModuleRelease>();
@@ -585,9 +584,9 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
         )
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
-    const actions = manifest.implementation.actions;
+    const actions = manifest.implementation.actionTypes;
     validateEgress(manifest.ontology, manifest.imports, operationEgress(actions), true);
-    const entries = new Map<string, ComponentEntry>();
+    const entries = new Map<string, ProgramSource>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;
         if ("kind" in binding && binding.kind === "operation") operationOwner(manifest, { actionType: name });
@@ -597,22 +596,25 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
                 contentId(artifacts[binding.artifact]!) !== binding.artifact)
         )
             throw new TypeError("Invalid action artifact for " + name + ".");
-        if ("kind" in binding && binding.kind === "component") {
+        if ("kind" in binding && binding.kind === "program") {
             if (
-                !Object.hasOwn(artifacts, binding.component) ||
-                contentId(artifacts[binding.component]!) !== binding.component
+                !Object.hasOwn(artifacts, binding.activity) ||
+                contentId(artifacts[binding.activity]!) !== binding.activity
             )
                 throw new TypeError("Invalid private artifact.");
-            const component = readComponent(artifacts[binding.component]!);
+            const activity = readActivity(artifacts[binding.activity]!);
             const receiver = readEntry(manifest.ontology, name, artifacts[binding.artifact]!);
-            entries.set(name, { component, ...receiver });
-            referenced.add(binding.component);
+            entries.set(name, { activity, ...receiver });
+            referenced.add(binding.activity);
         }
         referenced.add(binding.artifact);
     }
     checkEntries(manifest.ontology, entries);
     if (referenced.size !== Object.keys(artifacts).length) throw new TypeError("Unexpected artifact.");
-    if (manifest.implementation.id !== fingerprint(actions ? { functions: bindings, actions } : bindings))
+    if (
+        manifest.implementation.id !==
+        fingerprint(actions ? { functions: bindings, actionTypes: actions } : bindings)
+    )
         throw new TypeError("Implementation digest mismatch.");
     // The schema checks the expression union. The plan requires a record root and
     // verifies references, target types, determinism, identities and history.

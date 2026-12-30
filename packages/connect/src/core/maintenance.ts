@@ -105,11 +105,10 @@ export function deviceRelease(original: OntologyIR, options: ConnectSchedule, ha
               }));
     const device = module({
         build: () => ({
-            connections: implementation({
-                ontology,
+            connections: implementation(ontology, {
                 indexes: [...inventory.indexes!, ...renewals.indexes!],
                 migrations: [generateMigration(original, ontology)],
-                actions: { ...actions, ...renewals.actions },
+                actionTypes: { ...actions, ...renewals.actionTypes },
                 objects: { ConnectTask: [...deadlines, ...(before === undefined ? [] : [renewalTask])] },
             }),
         }),

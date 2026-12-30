@@ -58,13 +58,12 @@ const directory = s.ontology({
         }),
     }),
 });
-const home = implementation({ ontology: directory });
-const v1 = build(provide(home, { pad: owned(implementation({ ontology: first }), { storage: pooled() }) }));
+const home = implementation(directory);
+const v1 = build(provide(home, { pad: owned(implementation(first), { storage: pooled() }) }));
 const v2 = build(
     provide(home, {
         pad: owned(
-            implementation({
-                ontology: second,
+            implementation(second, {
                 migrations: [generateMigration(first, second)],
                 indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
             }),
@@ -324,9 +323,9 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
             }),
         }),
     });
-    const app = provide(implementation({ ontology: catalog }), {
+    const app = provide(implementation(catalog), {
         directory: provide(owned(home, { storage: isolated() }), {
-            pad: owned(implementation({ ontology: first }), { storage: pooled() }),
+            pad: owned(implementation(first), { storage: pooled() }),
         }),
     });
     await Effect.runPromise(

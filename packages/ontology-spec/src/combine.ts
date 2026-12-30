@@ -120,7 +120,7 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
             throw new TypeError("Ambiguous implementation binding.");
         return entries.length ? Object.fromEntries(entries) : undefined;
     };
-    const actions = map((p) => p.actions);
+    const actionTypes = map((p) => p.actionTypes);
     const functions = map((p) => p.functions);
     const egress = map((p) => p.egress);
     const bindings = map((p) => p.bindings);
@@ -137,7 +137,7 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
     return {
         ontology,
         components,
-        ...(actions && { actions }),
+        ...(actionTypes && { actionTypes }),
         ...(functions && { functions }),
         ...(egress && { egress }),
         ...(bindings && { bindings }),

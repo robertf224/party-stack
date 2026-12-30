@@ -4,7 +4,7 @@ import { createOntology, updateObject, subscribe } from "@party-stack/ontology-s
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
-import { workflowAction, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowRun } from "@party-stack/workflows";
 
 const input = { id: s.string(), text: s.string() };
 const parameters = { ...input, author: s.string() };
@@ -115,21 +115,17 @@ const held = queryBuilder<typeof owned.Type>()
     .where(({ r }) => equal(r.text, "hold"))
     .select(({ r }) => ({ run: r.id }));
 export const release = buildModule(
-    implementation({
-        ontology: owned,
-        actions: {
-            review: {
-                component: workflowAction,
-                run: ({ query, waitFor, applyAction, parameters }) => {
-                    waitFor(
-                        query
-                            .from({ c: "Credit" })
-                            .where(({ c }) => equal(c.id, "approval"))
-                            .select(({ c }) => ({ id: c.id }))
-                    );
-                    applyAction("acknowledge", parameters);
-                },
-            },
+    implementation(owned, {
+        actionTypes: {
+            review: workflow(({ query, waitFor, applyAction, parameters }) => {
+                waitFor(
+                    query
+                        .from({ c: "Credit" })
+                        .where(({ c }) => equal(c.id, "approval"))
+                        .select(({ c }) => ({ id: c.id }))
+                );
+                applyAction("acknowledge", parameters);
+            }),
         },
         objects: {
             Automation: [

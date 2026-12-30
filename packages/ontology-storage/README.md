@@ -219,7 +219,7 @@ import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 
 const { v1, v2 } = notesUpgradeFixture;
 const notes = buildModule(
-    implementation({
+    implementation(v2.ontology, {
         ...v2,
         migrations: [
             {

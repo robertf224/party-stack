@@ -35,9 +35,9 @@ export const migrateNoteDocuments = Effect.fn("Notes.migrateDocuments")(
 
 // The unversioned stamp identifies the physical row format only. We don't
 // serve old actions based on that stamp. Only the server binds handlers.
-export const notesModule = implementation({
+export const notesModule = implementation(notesOntology, {
     revision: "preferences",
-    ontology: notesOntology,
+
     migrations: [
         {
             id: "addPreferences",

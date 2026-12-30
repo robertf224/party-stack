@@ -181,11 +181,11 @@ const workspace = s.ontology({
         ],
     },
 });
-const app = provide(implementation({ ontology: workspace }), ({ self }) => ({
+const app = provide(implementation(workspace), ({ self }) => ({
     editor: provide(editing, {
         document: parentObject(self),
-        writing: owned(implementation({ ontology: writing }), { storage: pooled() }),
-        cursors: owned(implementation({ ontology: cursors }), { storage: memory() }),
+        writing: owned(implementation(writing), { storage: pooled() }),
+        cursors: owned(implementation(cursors), { storage: memory() }),
     }),
 }));
 const session = app.bindings.editor;
@@ -333,7 +333,7 @@ it.live("a handler queries its one document without knowing the referring key", 
             functions: { describe: s.functionSignature({ parameters: {}, returnType: s.string() }) },
         });
         const settings = { ontology: inspector, imports: { document } };
-        const handlers = implementation({
+        const handlers = implementation(settings.ontology, {
             ...settings,
             functions: {
                 describe: async (_, { ontology, env, parentObject }) => {
@@ -363,7 +363,7 @@ it.live("a handler queries its one document without knowing the referring key", 
             decodeGraph(
                 encodeGraph(
                     build(
-                        provide(implementation({ ontology: workspace }), ({ self }) => ({
+                        provide(implementation(workspace), ({ self }) => ({
                             editor: provide(implementation({ release: packaged }), {
                                 document: parentObject(self),
                             }),
@@ -449,8 +449,8 @@ it.live(
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
                         document: session.bindings.document,
-                        writing: owned(implementation({ ontology: writing }), { storage: pooled() }),
-                        cursors: implementation({ ontology: cursors }),
+                        writing: owned(implementation(writing), { storage: pooled() }),
+                        cursors: implementation(cursors),
                     });
                     const result = yield* Effect.flip(
                         host.deploy("docs", build({ ...app, bindings: { editor: persisted } }))
@@ -463,8 +463,8 @@ it.live(
                         }),
                         {
                             document: session.bindings.document,
-                            savedText: implementation({ ontology: writing }),
-                            cursors: owned(implementation({ ontology: cursors }), { storage: memory() }),
+                            savedText: implementation(writing),
+                            cursors: owned(implementation(cursors), { storage: memory() }),
                         }
                     );
                     const moved = yield* Effect.flip(
@@ -507,11 +507,11 @@ it.live(
                     actions: cursors.policy!.actions!.map((a) => ({ ...a, check: literal(false) })),
                 },
             };
-            const restricted = provide(implementation({ ontology: docs }), ({ self }) => ({
+            const restricted = provide(implementation(docs), ({ self }) => ({
                 editor: provide(editing, {
                     document: parentObject(self),
-                    writing: owned(implementation({ ontology: writing }), { storage: pooled() }),
-                    cursors: owned(implementation({ ontology: limited }), { storage: memory() }),
+                    writing: owned(implementation(writing), { storage: pooled() }),
+                    cursors: owned(implementation(limited), { storage: memory() }),
                 }),
             }));
             const host = yield* makeHost();
@@ -631,15 +631,15 @@ it("rejects missing, ambiguous and incompatible composition sources before deplo
         }),
         {
             document: session.bindings.document,
-            first: implementation({ ontology: writing }),
-            second: implementation({ ontology: writing }),
-            cursors: implementation({ ontology: cursors }),
+            first: implementation(writing),
+            second: implementation(writing),
+            cursors: implementation(cursors),
         }
     );
     expect(() => build({ ...app, bindings: { editor: ambiguous } })).toThrow(/Ambiguous/);
     const missing = provide(compose({ ontology: editor, imports: { document, writing } }), {
         document: session.bindings.document,
-        writing: owned(implementation({ ontology: writing }), { storage: pooled() }),
+        writing: owned(implementation(writing), { storage: pooled() }),
     });
     expect(() => build({ ...app, bindings: { editor: missing } })).toThrow(/Missing composed member/);
     const changed = structuredClone(editor);

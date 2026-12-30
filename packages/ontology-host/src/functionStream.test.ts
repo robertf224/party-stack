@@ -39,8 +39,7 @@ const app = s.ontology({
 const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
 const imports = { model: egress("model") };
 const graph = build(
-    implementation({
-        ontology: app,
+    implementation(app, {
         functions: {
             answer: { imports, run: { javascript: "answer" } },
             read: { javascript: "read" },
@@ -55,8 +54,7 @@ it.live(
             const calls: string[] = [];
             const closed: string[] = [];
             let entered = 0;
-            const handlers = implementation({
-                ontology: app,
+            const handlers = implementation(app, {
                 functions: {
                     answer: {
                         imports,
@@ -157,8 +155,7 @@ it.effect("external streams see the bound account, including when consumed from 
         yield* host.deploy(
             "account",
             build(
-                implementation({
-                    ontology: service,
+                implementation(service, {
                     functions: { who: { external: "account", version: "1" } },
                 })
             )

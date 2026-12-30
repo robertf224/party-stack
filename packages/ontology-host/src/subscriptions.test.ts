@@ -22,7 +22,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
-import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -108,28 +108,23 @@ const due = queryBuilder<typeof ontology.Type>()
     .from({ t: "Task" })
     .where(({ t }) => and(eq(t.sent, false), lte(t.at, now())))
     .select(({ t }) => ({ task: t.id }));
-const example = implementation({
-    ontology,
+const example = implementation(ontology, {
     objects: {
         Automation: [{ id: "send", subscription: onEnter(due, { actionType: "finish" }) }],
     },
 });
 const graph = build(example);
-const scheduled = implementation({
-    ontology,
-    actions: {
-        schedule: {
-            component: workflowAction,
-            run: ({ parameters, waitFor, applyAction, query }) => {
-                waitFor(
-                    query
-                        .from({ t: "Task" })
-                        .where(({ t }) => and(eq(t.id, parameters.task), lte(t.at, now())))
-                        .select(({ t }) => ({ id: t.id }))
-                );
-                applyAction("finish", parameters);
-            },
-        },
+const scheduled = implementation(ontology, {
+    actionTypes: {
+        schedule: workflow(({ parameters, waitFor, applyAction, query }) => {
+            waitFor(
+                query
+                    .from({ t: "Task" })
+                    .where(({ t }) => and(eq(t.id, parameters.task), lte(t.at, now())))
+                    .select(({ t }) => ({ id: t.id }))
+            );
+            applyAction("finish", parameters);
+        }),
     },
 });
 const platform = Platform.layer(MemoryRuntime.layer);
@@ -171,7 +166,7 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const host = yield* authenticatedHost();
-            yield* host.deploy("limited", build(implementation({ ontology })), installer);
+            yield* host.deploy("limited", build(implementation(ontology)), installer);
             const binding = yield* host.bind("limited", ontology);
             const robot = yield* binding.get({ user: "robot", invitation: "all" });
             const editor = yield* binding.get({ user: "editor" });
@@ -209,7 +204,7 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const host = yield* authenticatedHost();
-            yield* host.deploy("scoped", build(implementation({ ontology })), installer);
+            yield* host.deploy("scoped", build(implementation(ontology)), installer);
             const binding = yield* host.bind("scoped", ontology);
             const limited = yield* binding.get({ user: "robot", invitation: "hide" });
             const editor = yield* binding.get({ user: "editor" });
@@ -235,7 +230,7 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const host = yield* authenticatedHost();
-            yield* host.deploy("directory", build(implementation({ ontology })), installer);
+            yield* host.deploy("directory", build(implementation(ontology)), installer);
             const binding = yield* host.bind("directory", ontology);
             const { backend } = yield* binding.get({ user: "robot", invitation: "all" });
             const request = {
@@ -259,7 +254,7 @@ it.effect("durable work cannot require inputs from a live session", ({ expect })
                 type: s.struct({ region: s.string(), invitation: s.optional(s.string()) }).ir,
             },
         };
-        const graph = build(implementation({ ontology: contract }));
+        const graph = build(implementation(contract));
         const host = yield* authenticatedHost();
         expect(yield* Effect.flip(host.plan("restricted", graph, installer))).toMatchObject({
             kind: "InvalidConfiguration",
@@ -302,7 +297,7 @@ it.effect("time wakes an idle automation with its own authority and respects a r
         expect(yield* rows(first)).toEqual([]);
         yield* TestClock.adjust(1);
         expect(yield* settled(rows(first), (xs) => xs.length > 0)).toEqual(["a"]);
-        yield* host.deploy("tasks", build(implementation({ ontology })), installer);
+        yield* host.deploy("tasks", build(implementation(ontology)), installer);
         yield* TestClock.adjust(150);
         const after = yield* binding.get({ user: "editor" });
         expect(yield* rows(after)).toEqual(["a"]);
@@ -321,7 +316,7 @@ it.effect(
             yield* host.deploy(
                 "cases",
                 build(
-                    implementation({
+                    implementation(scheduled.ontology, {
                         ...scheduled,
                         objects: {
                             Automation: [
@@ -361,7 +356,7 @@ it.effect(
                     (result) => result.rows[0]?.value.status === "waiting"
                 )).rows
             ).toMatchObject([{ value: { status: "waiting", requestedBy: "robot" } }]);
-            yield* host.deploy("cases", build(implementation({ ontology })), installer);
+            yield* host.deploy("cases", build(implementation(ontology)), installer);
             yield* insert("three", "robot");
             yield* TestClock.adjust(501);
             const { backend } = yield* open;
@@ -434,16 +429,12 @@ const counts = compileQuery({
 }).document;
 const listed = objectSubset("WorkflowRun");
 const delayed = build(
-    implementation({
-        ontology,
-        actions: {
-            schedule: {
-                component: workflowAction,
-                run: ({ applyAction, sleep, parameters }) => {
-                    sleep(100);
-                    applyAction("finish", parameters);
-                },
-            },
+    implementation(ontology, {
+        actionTypes: {
+            schedule: workflow(({ applyAction, sleep, parameters }) => {
+                sleep(100);
+                applyAction("finish", parameters);
+            }),
         },
     })
 );
@@ -560,7 +551,7 @@ it.effect("installation identity cannot replace the caller who submitted the act
         expect((yield* unrelated.backend.query(listed)).rows).toEqual([]);
         expect(yield* Effect.isFailure(dashboard.backend.applyAction(request))).toBe(true);
         expect(yield* Effect.isFailure(dashboard.backend.query(objectSubset("Task")))).toBe(true);
-        yield* host.deploy("accounts", build(implementation({ ontology })), installer);
+        yield* host.deploy("accounts", build(implementation(ontology)), installer);
         expect(yield* Effect.isFailure(dashboard.backend.query(counts))).toBe(true);
         const reopened = yield* (yield* binding.get({ user: "editor" })).openExport(workflowOntology);
         expect(yield* reopened.backend.query(counts)).toEqual({ byStatus: [{ status: "failed", total: 2 }] });
@@ -629,12 +620,10 @@ it.effect(
             yield* host.deploy("borrow", graph, session("editor"));
             const binding = yield* host.bind("borrow", ontology);
             expect(yield* Effect.flip(binding.get({ user: "robot" }))).toMatchObject({ kind: "NotFound" });
-            expect(
-                yield* Effect.flip(host.deploy("borrow", build(implementation({ ontology }))))
-            ).toMatchObject({
+            expect(yield* Effect.flip(host.deploy("borrow", build(implementation(ontology))))).toMatchObject({
                 kind: "Unauthenticated",
             });
-            yield* host.deploy("borrow", build(implementation({ ontology })), session("editor"));
+            yield* host.deploy("borrow", build(implementation(ontology)), session("editor"));
             const current = yield* binding.get({ user: "robot" });
             expect((yield* current.backend.query(objectSubset("Automation"))).rows).toEqual([]);
         }).pipe(Effect.provide(platform))
@@ -677,17 +666,13 @@ it.effect(
                 },
             });
             const graph = build(
-                implementation({
-                    ontology: jobs,
+                implementation(jobs, {
                     functions: { label: { external: "printer", version: "one" } },
-                    actions: {
-                        print: {
-                            component: workflowAction,
-                            run: ({ parameters, call, applyAction }) => {
-                                const label = call("label", parameters);
-                                applyAction("save", { id: parameters.id, label });
-                            },
-                        },
+                    actionTypes: {
+                        print: workflow(({ parameters, call, applyAction }) => {
+                            const label = call("label", parameters);
+                            applyAction("save", { id: parameters.id, label });
+                        }),
                     },
                 })
             );
@@ -763,8 +748,7 @@ const shipping = s.ontology({
 const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/") =>
     build(
         provide(
-            implementation({
-                ontology: shipping,
+            implementation(shipping, {
                 functions: {
                     deliver: {
                         imports: { api: egress(target, { pathPrefix }) },
@@ -772,21 +756,17 @@ const shippingGraph = (target = "tracking", debug = "tracking", pathPrefix = "/"
                     },
                     inspect: { imports: { debug: egress(debug) }, run: { javascript: "inspect" } },
                 },
-                actions: {
-                    send: {
-                        component: workflowAction,
-                        run: ({ sleep, call }) => {
-                            sleep(100);
-                            call("deliver", {});
-                        },
-                    },
+                actionTypes: {
+                    send: workflow(({ sleep, call }) => {
+                        sleep(100);
+                        call("deliver", {});
+                    }),
                 },
             }),
             { contacts: egress("contacts") }
         )
     );
-const shippingHandlers = implementation({
-    ontology: shipping,
+const shippingHandlers = implementation(shipping, {
     functions: {
         inspect: { imports: { debug: egress("tracking") }, run: () => Effect.succeed("debug") },
         deliver: {

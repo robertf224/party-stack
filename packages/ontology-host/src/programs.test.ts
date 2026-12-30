@@ -5,7 +5,7 @@ import {
     implementation,
     recordExpression,
     schema as s,
-    type ComponentEntry,
+    type ProgramSource,
 } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { eq, field, input, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -73,15 +73,15 @@ const reply = (response: string) =>
             parameters: recordExpression({ id: input("id"), response: literal(response) }),
         },
     }) as const;
-const entry: ComponentEntry = {
-    component: {
+const entry: ProgramSource = {
+    activity: {
         name: "audit",
-        state: implementation({ ontology: log }),
+        state: implementation(log),
         exports,
         receive: { accepted: "log", changed: "track" },
     },
     receipt: "ticket",
-    delivery: {
+    program: {
         parameters: tickets.actionTypes
             .find((a) => a.name === "submit")!
             .parameters.map(({ name, displayName, type }) => ({ name, displayName, type })),
@@ -109,12 +109,11 @@ const entry: ComponentEntry = {
         },
     },
 };
-const app = (submit: ComponentEntry = entry) =>
-    build(implementation({ ontology: tickets, actions: { submit } }));
+const app = (submit: ProgramSource = entry) => build(implementation(tickets, { actionTypes: { submit } }));
 const submit = (id: string) => ({ name: "submit", id, parameters: { id } });
 
 it.effect(
-    "an independent component races data and time, drains across deployment, and exports only its own contract",
+    "an independent program races data and time, drains across deployment, and exports only its own contract",
     ({ expect }) =>
         Effect.gen(function* () {
             const host = yield* authenticatedHost();
@@ -140,7 +139,7 @@ it.effect(
             ).toBe(true);
             expect(yield* Effect.isFailure(client.backend.query(objectSubset("Entry")))).toBe(true);
             yield* TestClock.adjust(1);
-            yield* host.deploy("tickets", build(implementation({ ontology: tickets })), issuer);
+            yield* host.deploy("tickets", build(implementation(tickets)), issuer);
             const reopened = yield* open;
             const approve = (id: string) =>
                 reopened.backend.applyAction({ id: "ok-" + id, name: "approve", parameters: { id } });
@@ -178,7 +177,7 @@ it.effect(
 it.effect("a private rejection rolls back receipt, private edits and scheduled work together", ({ expect }) =>
     Effect.gen(function* () {
         const host = yield* authenticatedHost();
-        const refused = app({ ...entry, component: { ...entry.component, receive: { accepted: "reject" } } });
+        const refused = app({ ...entry, activity: { ...entry.activity, receive: { accepted: "reject" } } });
         yield* host.deploy("tickets", refused, issuer);
         const binding = yield* host.bind("tickets", tickets);
         const open = binding.get({ user: "alice" });
@@ -202,8 +201,8 @@ it.effect("a private rejection rolls back receipt, private edits and scheduled w
 it("rejects a handler which asks for a private continuation or a value of the wrong type before installation", ({
     expect,
 }) => {
-    const state = implementation({
-        ontology: s.ontology({
+    const state = implementation(
+        s.ontology({
             id: "audit",
             objectTypes: { Entry: s.objectType({ primaryKey: "id", properties: { id } }) },
             actionTypes: ({ createObject }) => ({
@@ -216,10 +215,10 @@ it("rejects a handler which asks for a private continuation or a value of the wr
                     program: ({ id }) => [createObject("Entry", { id })],
                 }),
             }),
-        }),
-    });
+        })
+    );
     const compile = (accepted: string) =>
-        app({ ...entry, component: { ...entry.component, state, receive: { accepted } } });
+        app({ ...entry, activity: { ...entry.activity, state, receive: { accepted } } });
     expect(() => compile("leak")).toThrow("Unknown event parameter");
     expect(() => compile("invalid")).toThrow("incompatible");
     expect(() => compile("missing")).toThrow("Missing portable receiver");

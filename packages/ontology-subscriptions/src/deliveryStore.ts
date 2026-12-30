@@ -1,4 +1,9 @@
 import {
+    classifyBackendFailure,
+    type BackendError,
+    type BackendErrorKind,
+} from "@party-stack/ontology-backend";
+import {
     deploy,
     type OwnedReadTransaction,
     type OwnedStorageTransaction,
@@ -11,12 +16,19 @@ import { Runtime, RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { fingerprint } from "./identity.js";
-import { records, executionRelease, previousExecution, type Execution, type Source } from "./ledger.js";
+import {
+    records,
+    executionRelease,
+    resumeBinding,
+    previousExecution,
+    type Execution,
+    type Source,
+} from "./ledger.js";
 import { oneShots, type OneShot } from "./oneShot.js";
 import type { Dispatch } from "./delivery.js";
 import type { Submission } from "./events.js";
-import type { BackendError, BackendErrorKind } from "@party-stack/ontology-backend";
 import type { DeliveryPlan, Subscription } from "@party-stack/ontology-spec";
+import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 type Values = Record<string, unknown>;
 
@@ -173,19 +185,50 @@ export type Receive = (
     kind: "accepted" | "changed" | "batch",
     event: Readonly<Record<string, unknown>>
 ) => Effect.Effect<void, BackendError>;
+export type Claim = { readonly run: Run; readonly claimed: QueryWrites | null };
+type Resume = (claim: Claim) => Effect.Effect<unknown, BackendError | RuntimeError | OntologyStorageError>;
 export type DeliveryStore = Effect.Success<ReturnType<typeof deliveryStore>>;
-export const deliveryStore = Effect.fn("Delivery.store")(function* (scope: string, receive?: Receive) {
+export const deliveryStore = Effect.fn("Delivery.store")(function* (
+    scope: string,
+    receive?: Receive,
+    resume?: Resume
+) {
     const { tables, namespace, partition } = yield* address(scope);
-    // Keep the execution component private. Its module has its own schema
+    // Keep the execution ledger private. Its module has its own schema
     // and upgrade fence but enlists in the domain's existing transaction.
     const installation = yield* deploy(executionRelease, {
         namespace,
         adopt: [previousExecution.revision],
         history: { maxCommits: 0 },
+        // This is a regular effectful action. Its receipt never contains
+        // a lease, private arguments or permission to enter a second time.
+        externalActions: {
+            [resumeBinding.external]: {
+                version: resumeBinding.version,
+                run: (_, request): Effect.Effect<void, BackendError> =>
+                    Effect.gen(function* () {
+                        if (!resume) return yield* invalid("The delivery scope is inactive.");
+                        const lease = yield* claim(
+                            {
+                                id: request.parameters.id as string,
+                                version: request.parameters.version as number,
+                            },
+                            request.id
+                        );
+                        // The next wake (lease expiry) is durable before user code runs.
+                        if (lease) yield* resume(lease);
+                    }).pipe(Effect.mapError((error) => classifyBackendFailure("applyAction", error))),
+            },
+        },
     });
     const database = yield* installation.open;
     const { storage } = database;
-    const wakes = yield* oneShots(database, { partition, objectType: records.receipt, property: "wake" });
+    const wakes = yield* oneShots(database, {
+        partition,
+        objectType: records.receipt,
+        property: "wake",
+        actionType: "resume",
+    });
     const initial = yield* storage.read(readSource);
     if (initial && !initial.adopted)
         yield* storage.transaction((tx) =>
@@ -301,12 +344,15 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (scope: strin
             ? storage.inTransaction(write)
             : storage.transaction(write);
     });
-    // A lease is an internal compare-and-set, never an invocable action.
-    // Replaying a claim receipt could otherwise grant the same lease twice.
-    const claim = (row: { id: string; version: number }) =>
+    // Compare the exact handle under the owner lock. In particular, a
+    // lease renewal can replace a handle without changing its version.
+    const claim = (row: { id: string; version: number }, delivery: string) =>
         storage.transaction((tx) =>
             Effect.gen(function* () {
-                const prior = yield* locked(tx, row.id);
+                const current = yield* tx.get(records.receipt, row.id, { forUpdate: true });
+                if (!delivery || (current as Execution | undefined)?.wake?.subscriptionId !== delivery)
+                    return;
+                const prior = yield* retrieve(current, true);
                 if (!prior || prior.version !== row.version) return;
                 const ms = yield* Clock.currentTimeMillis;
                 if (prior.deadline === undefined || prior.deadline > ms) return;

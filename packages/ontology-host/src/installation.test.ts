@@ -10,8 +10,7 @@ const app = s.ontology({
     functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
 });
 const graph = build(
-    implementation({
-        ontology: app,
+    implementation(app, {
         functions: { status: { javascript: "export const status = () => 'ready'" } },
     })
 );

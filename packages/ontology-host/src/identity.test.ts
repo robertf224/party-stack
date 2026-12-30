@@ -7,7 +7,7 @@ import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { workflowAction, workflowOntology, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -98,17 +98,13 @@ const membership = owned(
     compose({
         id: "membership",
         imports: {
-            directory: implementation({ ontology: directory }),
-            tasks: implementation({
-                ontology: tasks,
-                actions: {
-                    schedule: {
-                        component: workflowAction,
-                        run: ({ sleep, applyAction, parameters }) => {
-                            sleep(100);
-                            applyAction("finish", parameters);
-                        },
-                    },
+            directory: implementation(directory),
+            tasks: implementation(tasks, {
+                actionTypes: {
+                    schedule: workflow(({ sleep, applyAction, parameters }) => {
+                        sleep(100);
+                        applyAction("finish", parameters);
+                    }),
                 },
             }),
         },
@@ -198,14 +194,12 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
                 .select(({ t }) => ({ task: t.id })),
             { actionType: "finish" }
         );
-        const install = build(
-            implementation({ ontology: app, objects: { Rule: [{ id: "installed", trigger }] } })
-        );
+        const install = build(implementation(app, { objects: { Rule: [{ id: "installed", trigger }] } }));
         const installer = session("alice");
         yield* host.deploy("tenant", install, installer);
         const binding = yield* host.bind("tenant", app);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
-        yield* host.deploy("tenant", build(implementation({ ontology: app })), installer);
+        yield* host.deploy("tenant", build(implementation(app)), installer);
         const signup = yield* binding.get({});
         yield* signup.backend.applyAction({ id: "signup", name: "signup", parameters: { id: "alice" } });
         yield* host.deploy("tenant", install, installer);

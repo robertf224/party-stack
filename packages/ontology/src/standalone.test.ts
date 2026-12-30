@@ -22,16 +22,12 @@ test("a fresh host with neither application package can run workflow and Connect
             }),
         }),
     });
-    const app = implementation({
-        ontology,
-        actions: {
-            schedule: {
-                component: workflows().action,
-                run: ({ parameters, sleep, applyAction }) => {
-                    sleep(5);
-                    applyAction("remind", parameters);
-                },
-            },
+    const app = implementation(ontology, {
+        actionTypes: {
+            schedule: workflows().workflow(({ parameters, sleep, applyAction }) => {
+                sleep(5);
+                applyAction("remind", parameters);
+            }),
         },
     });
     const { connections } = connectModule({

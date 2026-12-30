@@ -59,9 +59,8 @@ const tags = field("tags");
 const seen = field("seen");
 const suffix = field("suffix");
 const orderBy = [{ field: group }, { field: cost }];
-const queue = implementation({
-    revision: "1",
-    ontology: {
+const queue = implementation(
+    {
         objectTypes: [
             {
                 name: "Job",
@@ -90,37 +89,41 @@ const queue = implementation({
         linkTypes: [],
         functions: [],
     },
-    indexes: [
-        {
-            name: "priority",
-            objectType: "Job",
-            kind: "ordered",
-            expressions: [inputPath("priority"), inputPath("billable")],
-        },
-        { name: "number", objectType: "Job", kind: "ordered", expressions: [inputPath("n")] },
-        {
-            name: "queue",
-            objectType: "Job",
-            kind: "ordered",
-            expressions: [inputPath("group"), inputPath("cost")],
-        },
-        { name: "recent", objectType: "Job", kind: "ordered", expressions: [inputPath("seen")] },
-        { name: "suffix", objectType: "Job", kind: "ordered", expressions: [inputPath("suffix")] },
-        { name: "labels", objectType: "Job", kind: "membership", expression: inputPath("tags") },
-        {
-            name: "score-count",
-            objectType: "Job",
-            kind: "ordered",
-            expressions: [Expression.length(inputPath("scores"))],
-        },
-        {
-            name: "tag-count",
-            objectType: "Job",
-            kind: "ordered",
-            expressions: [Expression.length({ expression: inputPath("tags") })],
-        },
-    ],
-});
+    {
+        revision: "1",
+
+        indexes: [
+            {
+                name: "priority",
+                objectType: "Job",
+                kind: "ordered",
+                expressions: [inputPath("priority"), inputPath("billable")],
+            },
+            { name: "number", objectType: "Job", kind: "ordered", expressions: [inputPath("n")] },
+            {
+                name: "queue",
+                objectType: "Job",
+                kind: "ordered",
+                expressions: [inputPath("group"), inputPath("cost")],
+            },
+            { name: "recent", objectType: "Job", kind: "ordered", expressions: [inputPath("seen")] },
+            { name: "suffix", objectType: "Job", kind: "ordered", expressions: [inputPath("suffix")] },
+            { name: "labels", objectType: "Job", kind: "membership", expression: inputPath("tags") },
+            {
+                name: "score-count",
+                objectType: "Job",
+                kind: "ordered",
+                expressions: [Expression.length(inputPath("scores"))],
+            },
+            {
+                name: "tag-count",
+                objectType: "Job",
+                kind: "ordered",
+                expressions: [Expression.length({ expression: inputPath("tags") })],
+            },
+        ],
+    }
+);
 const rows = Array.from({ length: 32 }, (_, n) => {
     const id = `job-${n}`;
     return {
@@ -342,7 +345,7 @@ const evolve = (dialect: Dialect) =>
             value: { id: String(i), body: `note-${i}` },
         }));
         yield* tables.putMany(previous, data);
-        const first = implementation({
+        const first = implementation(v1.ontology, {
             ...v1,
             indexes: [
                 { kind: "ordered", objectType: "Note", expressions: [inputPath("body")], name: "byBody" },
@@ -398,7 +401,10 @@ const reconcile = (dialect: Dialect) =>
         const active = yield* installModule({ ...base, module: first });
         const table = compiledModel(active.model).stores.get(active.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
-        const indexed = implementation({ ...queue, migrations: [{ from: first, id: "add-indexes" }] });
+        const indexed = implementation(queue.ontology, {
+            ...queue,
+            migrations: [{ from: first, id: "add-indexes" }],
+        });
         const installed = yield* installModule({ ...base, module: indexed });
         const current = compileColumns(prefix, columnLayouts(installed)[0]!, dialect);
         expect(table.name).toBe(current.spec.table);
@@ -406,9 +412,9 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         const sql = yield* SqlClient.SqlClient;
         expect(yield* sql`SELECT row_key FROM ${sql(current.member(tags)!)}`).toHaveLength(32);
-        const remove = implementation({
+        const remove = implementation(queue.ontology, {
             revision: "removed",
-            ontology: queue.ontology,
+
             migrations: [
                 { from: { revision: queue.revision, ontology: queue.ontology }, id: "remove-indexes" },
             ],
@@ -424,7 +430,7 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         yield* installModule(request);
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
-        const newer = implementation({
+        const newer = implementation(queue.ontology, {
             ...queue,
             revision: "again",
             migrations: [{ from: { revision: "removed", ontology: queue.ontology }, id: "readd-indexes" }],

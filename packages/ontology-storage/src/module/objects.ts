@@ -160,13 +160,13 @@ export function planObjectAction(
     const matches: { name: string; parameters: Record<string, unknown> }[] = [];
     for (const action of manifest.ontology.actionTypes) {
         if (declared && action.name !== declared) continue;
-        const handlers = manifest.implementation?.actions;
+        const handlers = manifest.implementation?.actionTypes;
         const implementation =
             handlers && Object.hasOwn(handlers, action.name) ? handlers[action.name] : undefined;
         if (implementation || action.logic.length !== 1) {
             if (
                 !declared ||
-                implementation?.kind === "component" ||
+                implementation?.kind === "program" ||
                 implementation?.kind === "external" ||
                 implementation?.kind === "operation"
             )

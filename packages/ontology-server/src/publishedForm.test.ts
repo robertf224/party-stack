@@ -41,8 +41,7 @@ const catalog = s.ontology({
 const published = { objectTypes: { Listing: ["id", "title"] } } as const;
 const view = exportedOntology(catalog, published);
 const remote = adapter(
-    implementation({
-        ontology: catalog,
+    implementation(catalog, {
         exports: published,
     }),
     "catalog"
@@ -85,7 +84,7 @@ const forms = s.ontology({
         actions: ["publish", "withdraw"].map((actionType) => ({ actionType, check: authorOnly })),
     },
 });
-const app = provide(implementation({ ontology: forms }), { catalog: form });
+const app = provide(implementation(forms), { catalog: form });
 const query = {
     select: [
         sub("data", {

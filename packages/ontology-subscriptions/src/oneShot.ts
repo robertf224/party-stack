@@ -5,6 +5,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Clock } from "effect";
 import { deadlineQueue } from "./deadlines.js";
+import { deliverPrivate } from "./delivery.js";
 import { interestsIndex, observeInterests } from "./interests.js";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { Subscription } from "@party-stack/ontology-spec";
@@ -52,7 +53,7 @@ const invalid = () =>
  * source writer never takes a lock on the continuation or decodes its data. */
 export const oneShots = Effect.fnUntraced(function* (
     owner: OwnedBackendService,
-    config: { partition: string; objectType: string; property: string }
+    config: { partition: string; objectType: string; property: string; actionType: string }
 ) {
     const { tables, scheduler } = yield* Runtime;
     const { partition, objectType, property } = config;
@@ -246,7 +247,16 @@ export const oneShots = Effect.fnUntraced(function* (
                 rows.map((r) => ({ id: String(r.key), version: r.value.version }))
             )
         ),
-        activate: (run: (item: { id: string; version: number }) => Effect.Effect<unknown, unknown>) =>
-            queue.attach((id, signal) => run({ id, version: signal.version }), true),
+        // Only the handle and owner address cross the action boundary. A
+        // stale scan cannot consume the handle installed by its replacement.
+        activate: queue.attach(
+            (id, signal) =>
+                deliverPrivate(owner, {
+                    id: signal.subscriptionId,
+                    name: config.actionType,
+                    parameters: { id, version: signal.version },
+                }),
+            true
+        ),
     };
 });

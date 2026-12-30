@@ -94,7 +94,7 @@ export const previousExecution = revisionOf(legacyExecution);
 // Old executions embedded the lease, interests and incoming writes in
 // the continuation. Keep them through the schema switch until the adoption
 // transaction can issue real handles. New executions never write this field.
-export const executionOntology = s.ontology({
+const layout = {
     ...contract,
     objectTypes: {
         ...related,
@@ -122,7 +122,15 @@ export const executionOntology = s.ontology({
         }),
     },
     policy,
+} as const;
+export const handleExecution = s.ontology(layout);
+// A private action consumes one wake and advances one instruction. Keep the
+// prior contract so switching a live installation never changes pending handles.
+export const executionOntology = s.ontology({
+    ...layout,
+    actionTypes: { resume: s.actionType({ parameters: { id: s.string(), version: s.double() } }) },
 });
+export const resumeBinding = { external: "resume", version: "1" } as const;
 const migrations = [
     generateMigration(legacyExecution, embeddedExecution, {
         objects: {
@@ -135,7 +143,7 @@ const migrations = [
             }),
         },
     }),
-    generateMigration(embeddedExecution, executionOntology, {
+    generateMigration(embeddedExecution, handleExecution, {
         objects: {
             WorkflowRun: ({ readyAt, interests, dirty, ...row }) => ({
                 ...row,
@@ -143,6 +151,7 @@ const migrations = [
             }),
         },
     }),
+    generateMigration(handleExecution, executionOntology),
 ];
 
 export type Execution = ObjectOf<typeof executionOntology.Type, "WorkflowRun">;
@@ -151,8 +160,8 @@ export type Source = ObjectOf<typeof executionOntology.Type, "WorkflowSource">;
 // This receipt ledger is inaccessible to user code. A component that
 // needs an activity view maintains its own ordinary objects via actions.
 export const executionRelease = buildModule(
-    implementation({
-        ontology: executionOntology,
+    implementation(executionOntology, {
+        actionTypes: { resume: resumeBinding },
         migrations,
         indexes: ({ ordered }) => ({ byUser: ordered("WorkflowRun", (r) => [r.requestedBy]) }),
     })

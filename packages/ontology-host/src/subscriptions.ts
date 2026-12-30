@@ -16,8 +16,8 @@ import {
 import { resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { contractId, moduleObjects } from "@party-stack/ontology-storage/module";
 import {
-    hasComponentActions,
-    prepareComponents,
+    hasPrograms,
+    preparePrograms,
     manageSubscriptions,
 } from "@party-stack/ontology-subscriptions/hosting";
 import { Effect, Stream } from "effect";
@@ -33,14 +33,14 @@ import type { backgroundEgress, SignRequest } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 export const requiresPersistence = (manifest: ReleaseManifest) =>
-    subscriptionFields(manifest.ontology).size > 0 || hasComponentActions(manifest);
+    subscriptionFields(manifest.ontology).size > 0 || hasPrograms(manifest);
 
 export const checkInstallation = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
     installedBy?: Deployment["installedBy"]
 ) {
     if (installedBy !== undefined) yield* attempt(() => userId(installedBy), "Invalid installer.");
-    for (const entry of Object.values(manifest.implementation?.actions ?? {})) {
+    for (const entry of Object.values(manifest.implementation?.actionTypes ?? {})) {
         if (entry.kind !== "operation" || entry.runAs === undefined) continue;
         if (!manifest.ontology.policy || !manifest.ontology.user)
             return yield* failure(
@@ -113,7 +113,7 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
     const { installation, guard, ...bindings } = options;
     yield* checkInstallation(release.manifest, installation.installedBy);
     const programs = yield* attempt(
-        () => prepareComponents(release, guard?.destinations),
+        () => preparePrograms(release, guard?.destinations),
         "Invalid module actions."
     );
     const installed = yield* deploy(release, { ...bindings, mutators: programs.mutators });
@@ -127,7 +127,7 @@ export const activateModule = Effect.fn("Host.activateModule")(function* (
 const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     manifest: ReleaseManifest,
     owner: OwnedBackendService,
-    programs: ReturnType<typeof prepareComponents>,
+    programs: ReturnType<typeof preparePrograms>,
     installation: Installation,
     guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
 ) {
@@ -244,7 +244,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         return source;
     };
     const sign: SignRequest = (actionType, params) => {
-        const handler = manifest.implementation?.actions?.[actionType];
+        const handler = manifest.implementation?.actionTypes?.[actionType];
         if (handler?.kind !== "operation" || handler.mode !== "effect" || handler.runAs === undefined)
             return Effect.fail(failure("Forbidden", "Invalid credential action."));
         return outsideSession(

@@ -22,7 +22,7 @@ const editHandler = {
     javascript:
         'export function edit({task,priority}){return {edits:[{kind:"update",objectType:"Task", key:task,changes:{priority:"verified:"+priority}}]}}',
 };
-const release = buildModule(implementation({ ontology: original, actions: { edit: editHandler } }));
+const release = buildModule(implementation(original, { actionTypes: { edit: editHandler } }));
 const server = () => makeTestRuntime(memoryRuntimeFixture("host", "module-actions"));
 
 it.live(
@@ -96,7 +96,7 @@ const query = queryBuilder<typeof ir.Type>().from({ n: "Note" });
 const make = (text: string) =>
     buildModule({
         ontology: ir,
-        actions: {
+        actionTypes: {
             create: { javascript: text },
             remove: {
                 javascript:
@@ -158,7 +158,7 @@ test("action identities cover artifacts, exports and handler names", async () =>
     const other = make("export const create=()=>null");
     expect(normal.id).not.toBe(other.id);
     expect(normal.manifest.revision).toBe(other.manifest.revision);
-    expect(() => buildModule({ ontology: ir, actions: { absent: editHandler } })).toThrow(
+    expect(() => buildModule({ ontology: ir, actionTypes: { absent: editHandler } })).toThrow(
         "Unknown or invalid action"
     );
     expect(() =>
@@ -173,9 +173,8 @@ test("action identities cover artifacts, exports and handler names", async () =>
 });
 
 test("typed actions receive a read-only local view and return typed object edits", () => {
-    const app = implementation({
-        ontology: ir,
-        actions: {
+    const app = implementation(ir, {
+        actionTypes: {
             create: async ({ id, text }, { ontology }) => {
                 expectTypeOf(text).toEqualTypeOf<string>();
                 const notes = await ontology.query(query);
@@ -186,7 +185,7 @@ test("typed actions receive a read-only local view and return typed object edits
             },
         },
     });
-    expect(typeof app.actions.create).toBe("function");
+    expect(typeof app.actionTypes.create).toBe("function");
 });
 
 it.effect("a private implementation cannot invent a child in its return value", () =>
@@ -199,7 +198,7 @@ it.effect("a private implementation cannot invent a child in its return value", 
         });
         const release = buildModule({
             ontology,
-            actions: {
+            actionTypes: {
                 find: {
                     javascript:
                         'export const find=()=>({edits:[],result:{ontology:"notes",id:"somebody-else"}})',
@@ -223,5 +222,5 @@ it.effect("a private implementation cannot invent a child in its return value", 
 test("a typed module rejects misspelled action names even alongside a valid action", () => {
     const create = { javascript: "export const create=()=>null" };
     // @ts-expect-error edits must implement a declared action
-    implementation({ ontology: ir, actions: { create, creat: create } });
+    implementation(ir, { actionTypes: { create, creat: create } });
 });

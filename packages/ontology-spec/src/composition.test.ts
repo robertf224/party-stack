@@ -21,20 +21,20 @@ const home = s.ontology({
     context: { type: s.struct({ tenant: s.string() }) },
 });
 const contract = { ontology: board, range: "^1.0.0" };
-const game = implementation({ ontology: home, imports: { score: board, play: contract } });
+const game = implementation(home, { imports: { score: board, play: contract } });
 
 it("retains outstanding imports through nested and partial provision", () => {
     const cache = cachedProxy(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
-    const scoreboard = implementation({ ontology: board });
+    const scoreboard = implementation(board);
     // Both property-selected slots are implicit, even behind a private export.
     expect(requirements(provide(partial, { score: scoreboard }))).toEqual([
         ["play", "upstream"],
         ["score", "directory"],
         ["score", "editor"],
     ]);
-    const editor = implementation({ ontology: s.ontology({ id: "editor" }) });
+    const editor = implementation(s.ontology({ id: "editor" }));
     const directory = egress("public");
     // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
@@ -49,24 +49,21 @@ it("retains outstanding imports through nested and partial provision", () => {
     // @ts-expect-error A resolved requirement cannot be provided twice.
     expect(() => provide(partial, { play: score })).toThrow(/Already provided/);
     // @ts-expect-error Instance identity comes from the contract, never a second module key.
-    implementation({ ontology: home, key: ["group"] });
+    implementation(home, { key: ["group"] });
     // @ts-expect-error Unknown member.
-    implementation({ ontology: board, exports: { objectTypes: { Task: ["secret"] } } });
+    implementation(board, { exports: { objectTypes: { Task: ["secret"] } } });
     // @ts-expect-error Physical providers belong to the host.
-    implementation({ ontology: home, provider: { name: "gateway" } });
+    implementation(home, { provider: { name: "gateway" } });
     // @ts-expect-error Only an owned implementation can manage local indexes.
-    implementation({ ontology: home, external: true, indexes: [] });
+    implementation(home, { external: true, indexes: [] });
     // @ts-expect-error Unknown call.
-    implementation({ ontology: board, exports: { actionTypes: ["publish"] } });
+    implementation(board, { exports: { actionTypes: ["publish"] } });
 });
 
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
     const selection = { objectTypes: { Task: ["id", "address"] } } as const;
     // Narrowing the public API cannot change how the implementation is linked.
-    expect(requirements(implementation({ ontology: board, exports: selection }))).toEqual([
-        ["directory"],
-        ["editor"],
-    ]);
+    expect(requirements(implementation(board, { exports: selection }))).toEqual([["directory"], ["editor"]]);
     const api = exportedOntology(board, selection);
     expect(api.types.map((t) => t.name)).toEqual(["Address"]);
     expect(api.objectTypes.map((t) => t.name)).toEqual(["Task"]);
@@ -109,8 +106,7 @@ it("types a closed app projection with the original values and key", () => {
 it("only a function's own fixed egress names enter its typed environment", () => {
     const signature = s.functionSignature({ parameters: {}, returnType: s.string() });
     const ontology = s.ontology({ id: "example", functions: { clock: signature, offline: signature } });
-    const example = implementation({
-        ontology,
+    const example = implementation(ontology, {
         imports: { home },
         functions: {
             clock: {
@@ -130,7 +126,7 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     });
     expect(requirements(example)).toEqual([["home"]]);
     // @ts-expect-error A separate permissions map cannot grant access.
-    expect(() => implementation({ ontology, egress: { typo: ["time"] } })).toThrow(/imports/);
+    expect(() => implementation(ontology, { egress: { typo: ["time"] } })).toThrow(/imports/);
 });
 
 it("infers the public surface of a disjoint composition without copying action implementations", () => {

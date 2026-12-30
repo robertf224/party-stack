@@ -31,17 +31,16 @@ const ranked = s.ontology({
         Score: s.objectType({ primaryKey: "id", properties: { id: s.string(), points: s.integer() } }),
     },
 });
-const levels = implementation({
-    ontology: s.ontology({
+const levels = implementation(
+    s.ontology({
         id: "levels",
         objectTypes: {
             Level: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
         },
-    }),
-});
-const first = implementation({ ontology: scores });
-const updated = implementation({
-    ontology: ranked,
+    })
+);
+const first = implementation(scores);
+const updated = implementation(ranked, {
     migrations: [
         generateMigration(first, ranked, {
             objects: { Score: (r) => ({ ...r, points: cast(r.points, "integer") }) },
@@ -76,7 +75,7 @@ it.effect(
         }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
-const configured = implementation({ ontology: scores, objects: { Score: [{ id: "one", points: "31" }] } });
+const configured = implementation(scores, { objects: { Score: [{ id: "one", points: "31" }] } });
 const nextScore = s.ontology({
     id: "game",
     objectTypes: {
@@ -98,8 +97,7 @@ const nextScore = s.ontology({
     }),
 });
 const scoreRelease = (points?: number) =>
-    implementation({
-        ontology: nextScore,
+    implementation(nextScore, {
         migrations: [
             generateMigration(first, nextScore, {
                 objects: { Score: (r) => ({ ...r, points: cast(r.points, "integer") }) },

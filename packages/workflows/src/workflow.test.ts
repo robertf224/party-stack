@@ -1,6 +1,6 @@
 import { implementation, schema as s } from "@party-stack/ontology-spec";
 import {
-    readComponent,
+    readActivity,
     buildModule,
     decodeRelease,
     encodeRelease,
@@ -18,23 +18,27 @@ test("workflow authoring compiles to portable data without runtime registrations
             notify: s.actionType({ parameters: { ticket: s.string() } }),
         }),
     });
-    const pkg = implementation({
-        ontology,
-        actions: {
-            start: {
-                component: library.action,
-                run: ({ parameters, sleep, applyAction }) => {
-                    sleep(25);
-                    applyAction("notify", parameters);
-                },
-            },
+    const pkg = implementation(ontology, {
+        actionTypes: {
+            start: library.workflow(({ parameters, sleep, applyAction }) => {
+                if (false) {
+                    // @ts-expect-error the action type determines the inputs
+                    void parameters.missing;
+                    // @ts-expect-error calls use the enclosing ontology
+                    applyAction("missing", {});
+                    // @ts-expect-error ticket is a string
+                    applyAction("notify", { ticket: 7 });
+                }
+                sleep(25);
+                applyAction("notify", parameters);
+            }),
         },
     });
     const release = decodeRelease(encodeRelease(buildModule(pkg)));
-    const ref = release.manifest.implementation.actions?.start;
-    expect(ref?.kind).toBe("component");
-    if (ref?.kind !== "component") throw new Error("missing component");
-    expect(readComponent(release.artifacts[ref.component]!)).toMatchObject({
+    const ref = release.manifest.implementation.actionTypes?.start;
+    expect(ref?.kind).toBe("program");
+    if (ref?.kind !== "program") throw new Error("missing program");
+    expect(readActivity(release.artifacts[ref.activity]!)).toMatchObject({
         name: "workflows",
         receive: { accepted: "accept", changed: "progress" },
         state: { ontology: { actionTypes: [{ name: "accept" }, { name: "progress" }] } },

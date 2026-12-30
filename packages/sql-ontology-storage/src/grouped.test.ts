@@ -309,9 +309,9 @@ test.each(["sqlite", "pg"] as const)(
     async (dialect) => {
         const program = Effect.gen(function* () {
             const tables = yield* make();
-            const module = makeImplementation({
+            const module = makeImplementation(ir, {
                 revision: "1",
-                ontology: ir,
+
                 indexes: [
                     { name: "rank", kind: "ordered", objectType: "Issue", expressions: [inputPath("rank")] },
                     {

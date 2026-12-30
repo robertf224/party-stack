@@ -60,8 +60,7 @@ const definition = onSchedule(
 const title = "Cleanup";
 const request = { id: "call", name: "createAutomation", parameters: { title, definition } };
 const release = buildModule(
-    implementation({
-        ontology: app,
+    implementation(app, {
         objects: [
             {
                 ontology: foundryAutomateOntology,

@@ -34,7 +34,7 @@ export function parameterEncryption(manifest: ReleaseManifest, scope: Encryption
                 retryable: false,
                 message: "Sign in to encrypt an action input.",
             });
-        if (manifest.implementation?.actions?.[actionType]?.kind !== "operation") return yield* invalid();
+        if (manifest.implementation?.actionTypes?.[actionType]?.kind !== "operation") return yield* invalid();
         const { encoded, owner } = yield* Effect.try({
             try: () => ({
                 encoded: encryptedParameterCodec(manifest.ontology, { actionType, parameter }).encode(value),

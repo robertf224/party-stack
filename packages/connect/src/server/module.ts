@@ -530,12 +530,11 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
     );
     return module({
         build() {
-            const connections = implementation({
-                ontology,
+            const connections = implementation(ontology, {
                 indexes: ({ ordered }) => ({
                     byOwner: ordered("OAuthConnection", (c) => [c.owner]),
                 }),
-                actions: { ...actions, ...renewals.actions },
+                actionTypes: { ...actions, ...renewals.actionTypes },
                 objects: {
                     ServiceInstance: services,
                     OAuthApplication: applications,

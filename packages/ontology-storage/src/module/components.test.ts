@@ -43,11 +43,10 @@ const measured = s.ontology({
         Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), size: s.integer() } }),
     },
 });
-const oldTasks = implementation({ ontology: tasks, revision: "v1" });
-const oldNotes = implementation({ ontology: notes, revision: "v1" });
+const oldTasks = implementation(tasks, { revision: "v1" });
+const oldNotes = implementation(notes, { revision: "v1" });
 // Local operation IDs, just like revision names, may coincide.
-const newTasks = implementation({
-    ontology: ranked,
+const newTasks = implementation(ranked, {
     revision: "v2",
     migrations: [
         {
@@ -59,8 +58,7 @@ const newTasks = implementation({
         },
     ],
 });
-const newNotes = implementation({
-    ontology: measured,
+const newNotes = implementation(measured, {
     revision: "v2",
     migrations: [
         {

@@ -70,8 +70,7 @@ const notesQuery = queryBuilder<typeof notes.Type>().from({ n: "Note" });
 const imports = { pinned: notes, notes: { ontology: notes, range: "^1.0.0" } } as const;
 const release = build(
     provide(
-        makeImplementation({
-            ontology: workspace,
+        makeImplementation(workspace, {
             imports,
             functions: {
                 summary: { javascript: "summary", export: "default" },
@@ -79,8 +78,8 @@ const release = build(
             },
         }),
         {
-            pinned: makeImplementation({ ontology: notes }),
-            notes: makeImplementation({ ontology: notes, version: "1.2.0" }),
+            pinned: makeImplementation(notes),
+            notes: makeImplementation(notes, { version: "1.2.0" }),
         }
     )
 );
@@ -93,8 +92,7 @@ it.live(
             let stored: OntologyReference<"notes", typeof notes.Type> | undefined;
             let rejected = false;
             const granted: number[] = [];
-            const module = makeImplementation({
-                ontology: workspace,
+            const module = makeImplementation(workspace, {
                 imports,
                 functions: {
                     summary: async (_, { context, env, ontology }) => {

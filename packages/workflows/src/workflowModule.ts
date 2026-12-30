@@ -1,9 +1,6 @@
 import {
     deliveryFields as properties,
-    componentAction,
-    buildProgram,
-    lowerProgram,
-    type PrivateComponent,
+    programAction,
     implementation,
     schema as s,
 } from "@party-stack/ontology-spec";
@@ -11,14 +8,6 @@ import { updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { contract, workflowActivity } from "./workflowOntology.js";
-
-export function bindWorkflow(component: PrivateComponent) {
-    return componentAction(
-        component,
-        (ir, parameters, run) => lowerProgram(ir, buildProgram(ir, parameters, run)),
-        { receipt: "runId" }
-    );
-}
 
 /** A committed start. Query the activity export for the outcome. */
 export const workflowRun = () => s.struct({ runId: s.string() });
@@ -52,22 +41,24 @@ const ontology = s.ontology({
     },
 });
 
-/** The workflow component is a library. It exports a compiler for durable
+/** The workflow library exports a typed builder for durable
  * actions and a read contract. Only their data is shipped with a release. */
 export const workflows = module({
     build() {
-        const state = implementation({
-            ontology,
+        const state = implementation(ontology, {
             indexes: ({ ordered }) => ({ byUser: ordered("WorkflowRun", (r) => [r.requestedBy]) }),
         });
-        const action = bindWorkflow({
-            name: "workflows",
-            state,
-            exports: { objectTypes: { WorkflowRun: fields } },
-            receive: { accepted: "accept", changed: "progress" },
-        });
-        return { action, activity: workflowActivity };
+        const workflow = programAction(
+            {
+                name: "workflows",
+                state,
+                exports: { objectTypes: { WorkflowRun: fields } },
+                receive: { accepted: "accept", changed: "progress" },
+            },
+            { receipt: "runId" }
+        );
+        return { workflow, activity: workflowActivity };
     },
 });
 
-export const workflowAction = workflows().action;
+export const workflow = workflows().workflow;

@@ -61,8 +61,7 @@ const ontology = s.ontology({
 });
 const configuration = (label: string, minutes = 10) =>
     build(
-        implementation({
-            ontology,
+        implementation(ontology, {
             objects: {
                 Preference: [{ id: "config", label }],
                 Job: [
@@ -78,7 +77,7 @@ const configuration = (label: string, minutes = 10) =>
             },
         })
     );
-const empty = build(implementation({ ontology }));
+const empty = build(implementation(ontology));
 const platform = Platform.layer(MemoryRuntime.layer);
 const installer = session("publisher");
 const host = authenticatedHost();
@@ -216,7 +215,7 @@ it.effect(
             });
             yield* site.deploy(
                 "timers",
-                build(implementation({ ontology: after, migrations: [migration] })),
+                build(implementation(after, { migrations: [migration] })),
                 installer
             );
             const second = yield* (yield* site.bind("timers", after)).get({ user: "publisher" });
@@ -255,8 +254,7 @@ const directory = s.ontology({
 });
 const employees = (cycle: boolean) =>
     build(
-        implementation({
-            ontology: directory,
+        implementation(directory, {
             objects: {
                 Employee: [
                     { id: "a", managers: [{ account: "b" }, { account: "c" }] },
@@ -291,8 +289,7 @@ it.effect(
     "managed declarations return typed keys, reject abandoned targets, and release the graph",
     ({ expect }) =>
         Effect.gen(function* () {
-            const staff = implementation({
-                ontology: directory,
+            const staff = implementation(directory, {
                 objects(object) {
                     const manager = object("Employee", { id: "a", managers: [] });
                     object("Employee", { id: "z", managers: [{ account: manager }] });
@@ -312,15 +309,14 @@ it.effect(
             const open = (yield* site.bind("staff", directory)).get({ user: "publisher" });
             const query = Effect.flatMap(open, ({ backend }) => backend.query(objectSubset("Employee")));
             expect((yield* query).rows).toHaveLength(2);
-            const dangling = implementation({
-                ontology: directory,
+            const dangling = implementation(directory, {
                 objects: { Employee: [{ id: "z", managers: [{ account: "a" }] }] },
             });
             yield* site.deploy("staff", build(dangling), installer);
             expect((yield* Effect.flip(open)).message).toContain("dangling");
             yield* site.deploy("staff", build(staff), installer);
             expect((yield* query).rows).toHaveLength(2);
-            yield* site.deploy("staff", build(implementation({ ontology: directory })), installer);
+            yield* site.deploy("staff", build(implementation(directory)), installer);
             expect((yield* query).rows).toHaveLength(0);
         }).pipe(Effect.provide(platform))
 );
@@ -363,8 +359,7 @@ it.effect(
             yield* site.deploy(
                 "jobs",
                 build(
-                    implementation({
-                        ontology: after,
+                    implementation(after, {
                         migrations: [migration],
                         objects: {
                             Preference: [{ id: "config", label: "first" }],

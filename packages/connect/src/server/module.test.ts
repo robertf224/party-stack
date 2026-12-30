@@ -323,8 +323,8 @@ test("an install cannot carry a client secret even from an untyped caller", () =
     expect(() => connectModule({ ...options, applications: [unsafe] })).toThrow(/public registration/);
 });
 
-const people = implementation({
-    ontology: s.ontology({
+const people = implementation(
+    s.ontology({
         id: "people",
         user: s.optional(s.objectReference("Account")),
         objectTypes: { Account: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
@@ -353,8 +353,8 @@ const people = implementation({
                 { actionType: "closeAccount", check: eq(user(), literal("admin")) },
             ],
         },
-    }),
-});
+    })
+);
 for (const remove of [true, false])
     testHosted(
         "a directory and Connect share an authority and check the installer on wake " +
@@ -540,8 +540,8 @@ test("a slot has a single destination, including after combination and release e
     const { connections } = declaration;
     const graph = decodeGraph(encodeGraph(build(connections)));
     expect(graph.nodes[graph.root]!.egress?.crm).toMatchObject({ pathPrefix: "/api", methods: ["GET"] });
-    const another = implementation({
-        ontology: s.ontology({
+    const another = implementation(
+        s.ontology({
             id: "another",
             objectTypes: {
                 Office: s.objectType({
@@ -549,8 +549,8 @@ test("a slot has a single destination, including after combination and release e
                     properties: { id: s.string(), other: s.egressReference("crm") },
                 }),
             },
-        }),
-    });
+        })
+    );
     expect(() => owned(compose({ id: "directory", imports: { connections, another } }))).toThrow(
         /Ambiguous component egress/
     );
@@ -566,14 +566,14 @@ const accessDeployment = Effect.fnUntraced(function* () {
             id: "directory",
             imports: {
                 connections,
-                info: implementation({
-                    ontology: s.ontology({
+                info: implementation(
+                    s.ontology({
                         id: "info",
                         objectTypes: {
                             Office: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
                         },
-                    }),
-                }),
+                    })
+                ),
             },
         })
     );

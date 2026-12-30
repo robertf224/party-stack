@@ -20,7 +20,7 @@ function literal(source: SourceFile, node: Node | undefined) {
             Node.isCallExpression(node) &&
             ["implementation", "owned", "provide"].includes(node.getExpression().getText())
         )
-            node = node.getArguments()[0];
+            node = node.getArguments()[node.getExpression().getText() === "implementation" ? 1 : 0];
         else if (
             Node.isSatisfiesExpression(node) ||
             Node.isAsExpression(node) ||
@@ -112,7 +112,8 @@ function entries(path: string, route: readonly string[]) {
                     continue;
                 }
             }
-            if (["implementation", "owned", "provide"].includes(callee)) node = args[0];
+            if (["implementation", "owned", "provide"].includes(callee))
+                node = args[callee === "implementation" ? 1 : 0];
             else break;
         } else if (
             Node.isParenthesizedExpression(node) ||
@@ -132,11 +133,14 @@ function entries(path: string, route: readonly string[]) {
             : undefined;
     const module = adapter ? undefined : literal(source, node);
     path = source.getFilePath();
-    const records = { functions: module?.getProperty("functions"), actions: module?.getProperty("actions") };
+    const records = {
+        functions: module?.getProperty("functions"),
+        actionTypes: module?.getProperty("actionTypes"),
+    };
     const handlers = (key: keyof typeof records) =>
         records[key] && literal(source, initializer(records[key]));
     const functions = handlers("functions"),
-        actions = handlers("actions");
+        actionTypes = handlers("actionTypes");
     const validateRecord = (record: NonNullable<typeof functions>) => {
         const names = new Set<string>();
         for (const property of record.getProperties()) {
@@ -150,9 +154,9 @@ function entries(path: string, route: readonly string[]) {
             names.add(name);
         }
     };
-    for (const record of [module, functions, actions]) if (record) validateRecord(record);
-    const render = (name?: string, kind: "functions" | "actions" = "functions") => {
-        const property = (kind === "functions" ? functions : actions)?.getProperties().find((p) => {
+    for (const record of [module, functions, actionTypes]) if (record) validateRecord(record);
+    const render = (name?: string, kind: "functions" | "actionTypes" = "functions") => {
+        const property = (kind === "functions" ? functions : actionTypes)?.getProperties().find((p) => {
             if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
@@ -268,7 +272,7 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
 });
 
 type Compiled = ModuleNode & {
-    readonly actions?: Readonly<Record<string, ActionSource>>;
+    readonly actionTypes?: Readonly<Record<string, ActionSource>>;
     readonly functions?: Readonly<Record<string, FunctionSource>>;
 };
 const packageNode = Effect.fnUntraced(function* (
@@ -296,7 +300,7 @@ const packageNode = Effect.fnUntraced(function* (
         input = { ...input, bindings };
     }
     let select: ReturnType<typeof entries> | undefined;
-    const bundle = (name?: string, kind?: "functions" | "actions") =>
+    const bundle = (name?: string, kind?: "functions" | "actionTypes") =>
         Effect.tryPromise({
             catch: buildError,
             try: async () => {
@@ -331,9 +335,9 @@ const packageNode = Effect.fnUntraced(function* (
         });
     if ("adapter" in input && typeof input.adapter === "function")
         return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
-    if (!("functions" in input || "actions" in input)) return input as Compiled;
+    if (!("functions" in input || "actionTypes" in input)) return input as Compiled;
     const compiled: Record<string, Record<string, FunctionSource | ActionSource>> = Object.create(null);
-    for (const kind of ["functions", "actions"] as const) {
+    for (const kind of ["functions", "actionTypes"] as const) {
         const entries = input[kind];
         if (!entries) continue;
         const sources: Record<string, FunctionSource | ActionSource> = Object.create(null);

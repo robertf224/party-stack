@@ -225,7 +225,7 @@ follows a readable pad reference. The host computes the partition and calls
 the same object. Another document or tenant gets a different object.
 
 1. Build the owned release with `buildModule`. Declare the public leaf with
-   `adapter(implementation({ ontology: pad, imports }), "pad")` and supply its
+   `adapter(implementation(pad, { imports }), "pad")` and supply its
    dependencies with `provide`. For a contract with ID `"pad"`, register
    `adapters: { pad: durableObjectProvider(env.PADS, release.id) }` on the host.
    The deployment pins the physical worker version. An object handler can call

@@ -37,16 +37,18 @@ for (const [types, fields] of [
     });
     const source = adapter(ontology, "catalog");
     const release = build(source);
-    const app = implementation({
-        ontology: s.ontology({
+    const app = implementation(
+        s.ontology({
             id: "app",
             user: s.string(),
             context,
             functions: { inspect: s.functionSignature({ parameters: {}, returnType: s.string() }) },
         }),
-        imports: { catalog: ontology },
-        functions: { inspect: { external: "inspect", version: "1" } },
-    });
+        {
+            imports: { catalog: ontology },
+            functions: { inspect: { external: "inspect", version: "1" } },
+        }
+    );
     const lookups: number[] = [];
     const inspect = () =>
         Effect.gen(function* () {

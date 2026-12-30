@@ -90,9 +90,9 @@ const catalog = s.ontology({
     },
 });
 const release = build(
-    provide(implementation({ ontology: catalog }), {
-        workspace: provide(implementation({ ontology: workspace }), {
-            editor: implementation({ ontology: editor }),
+    provide(implementation(catalog), {
+        workspace: provide(implementation(workspace), {
+            editor: implementation(editor),
         }),
     })
 );

@@ -77,8 +77,7 @@ const tickets = queryBuilder<typeof ontology.Type>()
 const release = decodeRelease(
     encodeRelease(
         buildModule(
-            implementation({
-                ontology,
+            implementation(ontology, {
                 objects: {
                     Automation: [{ id: "notices", subscription: onEnter(tickets, { actionType: "notify" }) }],
                 },
@@ -224,8 +223,7 @@ it.effect(
                 .groupBy(({ t }) => ({ name: t.author }))
                 .select(({ name }) => ({ author: name }));
             const grouped = buildModule(
-                implementation({
-                    ontology,
+                implementation(ontology, {
                     objects: {
                         Automation: [
                             { id: "byAuthor", subscription: onEnter(teams, { actionType: "mark" }) },
@@ -323,8 +321,7 @@ it.effect("the provider batches independent calls and only retries the throttled
             })
         );
         const packaged = buildModule(
-            implementation({
-                ontology,
+            implementation(ontology, {
                 objects: {
                     Automation: [
                         {
@@ -376,8 +373,7 @@ it.effect(
             const calls: ActionRequest[] = [];
             const install = (window: number, concurrency: number) => {
                 const manifest = buildModule(
-                    implementation({
-                        ontology,
+                    implementation(ontology, {
                         objects: {
                             Automation: [
                                 {
@@ -443,8 +439,7 @@ it.effect("an interruption can only replay the unconfirmed member of a concurren
                 }),
         };
         const { manifest } = buildModule(
-            implementation({
-                ontology,
+            implementation(ontology, {
                 objects: {
                     Automation: [
                         {

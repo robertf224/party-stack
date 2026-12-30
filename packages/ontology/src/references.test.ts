@@ -40,8 +40,8 @@ const workspace = s.ontology({
         }),
     }),
 });
-const app = provide(implementation({ ontology: workspace }), {
-    editor: implementation({ ontology: editor }),
+const app = provide(implementation(workspace), {
+    editor: implementation(editor),
 });
 const documents = queryBuilder<typeof workspace.Type>()
     .from({ d: "Document" })

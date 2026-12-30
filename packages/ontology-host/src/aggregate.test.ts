@@ -50,7 +50,7 @@ test.each(["none", "child", "composition"])(
                 ? { ...ui, policy: { objects: { select: [tasks, visibleEvents] } } }
                 : ui;
         const app = provide(compose({ ontology: surface, imports: { saved, events } }), {
-            saved: implementation({ ontology: saved }),
+            saved: implementation(saved),
             events: adapter(source, "events"),
         });
         let scans = 0,
@@ -217,7 +217,7 @@ test("forward a native group through a nested composition, proxy, and cache with
     const cached = provide(cachedProxy(events), { upstream: source });
     const inner = provide(compose({ id: "inner", imports: { events } }), { events: cached });
     const root = provide(compose({ id: "root", imports: { saved, inner: inner.ontology } }), {
-        saved: implementation({ ontology: saved }),
+        saved: implementation(saved),
         inner,
     });
     const result = await Effect.runPromise(

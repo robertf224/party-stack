@@ -69,7 +69,7 @@ export interface ProgramScope<O extends OntologyDefinition, P> {
         name: F,
         parameters: Args<Functions<O>[NoInfer<F>]["parameters"]>
     ): Ref<Functions<O>[F]["returnType"]>;
-    /** Forward validated function items to the component's private batch
+    /** Forward validated function items to the program's private batch
      * action. Only completed batches survive. The stream itself is never
      * reopened after an ambiguous invocation. */
     stream<F extends Streaming<O>>(

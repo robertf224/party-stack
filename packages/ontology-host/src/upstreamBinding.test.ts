@@ -55,15 +55,14 @@ const workspace = s.ontology({
 
 // A document is private to the editor. It inherits the instance address, so
 // no code needs to name the current document or construct its storage key.
-const cached = provide(cachedProxy(document), { upstream: implementation({ ontology: document }) });
+const cached = provide(cachedProxy(document), { upstream: implementation(document) });
 const editing = adapter(
-    implementation({
-        ontology: editor,
+    implementation(editor, {
         imports: { upstream: document },
     }),
     "editor"
 );
-const app = provide(implementation({ ontology: workspace }), {
+const app = provide(implementation(workspace), {
     editor: provide(editing, { upstream: cached }),
 });
 const lines = (backend: OntologyBackendService) =>
@@ -98,14 +97,14 @@ const provider: BackendAdapter = {
 };
 
 it("checks instance binding contracts and dependency closure at build time", () => {
-    const partial = provide(implementation({ ontology: workspace }), {
+    const partial = provide(implementation(workspace), {
         editor: provide(editing, { upstream: cachedProxy(document) }),
     });
     expect(requirements(partial)).toEqual([["editor", "upstream", "upstream"]]);
     expect(requirements(app)).toEqual([]);
-    expect(() =>
-        build(provide(editing, { upstream: implementation({ ontology: s.ontology({ id: "other" }) }) }))
-    ).toThrow(/Incompatible/);
+    expect(() => build(provide(editing, { upstream: implementation(s.ontology({ id: "other" })) }))).toThrow(
+        /Incompatible/
+    );
 });
 
 it.live(

@@ -38,8 +38,8 @@ const grant = (where: Expression, columns = names, name = "tickets") =>
     });
 const release = (select: QuerySelection[], objectRid = rid) =>
     buildModule(
-        implementation({
-            ontology: s.ontology({
+        implementation(
+            s.ontology({
                 id: ontologyRid,
                 user: s.string(),
                 objectTypes: {
@@ -55,8 +55,8 @@ const release = (select: QuerySelection[], objectRid = rid) =>
                     }),
                 },
                 policy: { objects: { select } },
-            }),
-        })
+            })
+        )
     );
 const target = foundryTarget({
     baseUrl: "https://foundry.example",

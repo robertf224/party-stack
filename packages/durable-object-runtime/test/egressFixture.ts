@@ -57,8 +57,7 @@ export const reader = s.ontology({
 export const api = { ...reader, policy: undefined };
 const query = queryBuilder<typeof reader.Type>().from({ c: "Account" });
 const external = queryBuilder<typeof inventory.Type>().from({ c: "Account" });
-export const handler = implementation({
-    ontology: reader,
+export const handler = implementation(reader, {
     imports,
     functions: {
         request: {

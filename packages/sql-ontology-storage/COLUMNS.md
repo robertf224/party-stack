@@ -6,9 +6,8 @@ both installation and subsequent calls.
 
 ```ts
 Effect.gen(function* () {
-    const tasks = implementation({
+    const tasks = implementation(tasksIR, {
         revision: "2026-12",
-        ontology: tasksIR,
         indexes: [
             {
                 name: "queue",

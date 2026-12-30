@@ -74,8 +74,7 @@ const rows = queryBuilder<typeof inventory.Type>()
     .from({ c: "ExternalSessionConnection" })
     .select(({ c }) => ({ id: c.id, egress: c.egress }));
 const imports = { connect: inventory };
-const handlers = implementation({
-    ontology: app,
+const handlers = implementation(app, {
     imports,
     functions: {
         lookup: async (_, { ontology, env }) => {
@@ -120,8 +119,7 @@ const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
         })
     )
 );
-const application = implementation({
-    ontology: app,
+const application = implementation(app, {
     imports,
     functions: { lookup: { javascript: "lookup" } },
 });
@@ -265,8 +263,7 @@ for (const kind of ["function", "adapter"] as const)
                     // Bind a metadata-only view alongside a complete one. Access to
                     // the complete sibling must not widen the projected view.
                     const fields = { objectTypes: { ExternalSessionConnection: ["id"] } } as const;
-                    const other = implementation({
-                        ontology: app,
+                    const other = implementation(app, {
                         imports: { connect: projected(inventory, fields), mirror: inventory },
                         functions: application.functions,
                     });

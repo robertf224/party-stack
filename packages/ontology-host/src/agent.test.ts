@@ -15,7 +15,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
-import { workflowAction, workflowActivity, workflowOntology, workflowRun } from "@party-stack/workflows";
+import { workflow, workflowActivity, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { egressProvider } from "./index.js";
@@ -60,25 +60,20 @@ const chat = s.ontology({
 const agent = module({
     imports: { model: egress({ methods: ["POST"] }) },
     build({ model }) {
-        const messages = implementation({
-            ontology: chat,
+        const messages = implementation(chat, {
             functions: { respond: { imports: { model }, run: { javascript: "respond" } } },
-            actions: {
-                ask: {
-                    component: workflowAction,
-                    run: ({ parameters, call, applyAction }) => {
-                        const text = call("respond", { prompt: parameters.prompt });
-                        applyAction("save", { id: parameters.id, text });
-                    },
-                },
+            actionTypes: {
+                ask: workflow(({ parameters, call, applyAction }) => {
+                    const text = call("respond", { prompt: parameters.prompt });
+                    applyAction("save", { id: parameters.id, text });
+                }),
             },
         });
         return { messages, activity: workflowActivity(messages) };
     },
 });
 const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding) =>
-    implementation({
-        ontology: chat,
+    implementation(chat, {
         functions: {
             respond: {
                 imports: { model },

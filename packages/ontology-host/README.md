@@ -49,8 +49,8 @@ const library = s.ontology({
     }),
 });
 
-const app = provide(implementation({ ontology: library }), {
-    editor: implementation({ ontology: editor, version: "1.0.0" }),
+const app = provide(implementation(library), {
+    editor: implementation(editor, { version: "1.0.0" }),
 });
 const graph = build(app);
 
@@ -182,24 +182,20 @@ import { and, eq } from "@party-stack/ontology-spec/query";
 import { workflows } from "@party-stack/workflows";
 
 const jobs = workflows();
-const support = implementation({
-    ontology,
-    actions: {
-        process: {
-            component: jobs.action,
-            run: ({ query, parameters, applyAction, waitFor, sleep }) => {
-                applyAction("assign", parameters);
-                sleep(60_000);
-                waitFor(
-                    query
-                        .from({ t: "Ticket" })
-                        .where(({ t }) => and(eq(t.id, parameters.ticket), eq(t.ready, true)))
-                        .select(({ t }) => ({ id: t.id })),
-                    { timeoutMs: 86_400_000 }
-                );
-                applyAction("archive", parameters);
-            },
-        },
+const support = implementation(ontology, {
+    actionTypes: {
+        process: jobs.workflow(({ query, parameters, applyAction, waitFor, sleep }) => {
+            applyAction("assign", parameters);
+            sleep(60_000);
+            waitFor(
+                query
+                    .from({ t: "Ticket" })
+                    .where(({ t }) => and(eq(t.id, parameters.ticket), eq(t.ready, true)))
+                    .select(({ t }) => ({ id: t.id })),
+                { timeoutMs: 86_400_000 }
+            );
+            applyAction("archive", parameters);
+        }),
     },
 });
 
@@ -207,7 +203,7 @@ const { result } = await app.actions.process({ ticket: "123" });
 ```
 
 The module compiles the callback into portable delivery requests. Its own
-actions maintain a private activity log. A release pins the component and
+actions maintain a private activity log. A release pins the activity projection and
 the requested deliveries separately. The host lists the actions in
 `plan.nodes[i].deferredActions`. Normal policy checks control who may
 start one. Each step uses the submitter’s current authority. A service account
@@ -229,7 +225,7 @@ stops the run at that call. Results already saved can still feed subsequent
 actions. Use an encrypted handle for any credential a step must retain.
 
 Use `stream("respond", parameters, { batchSize: 8, flushMs: 30 })` when
-the component has a private `batch` action. Its `items` parameter must be
+the program defines a private `batch` action. Its `items` parameter must be
 a list of the stream's element type. Each batch has a stable `batchId`,
 its run `id` and a zero-based item `offset`. The receiver chooses what
 to persist and what to expose. The [assistant example](../ontology/src/examples/assistant.ts)
@@ -302,20 +298,22 @@ For example, a publishing module can read the same catalog for every book.
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 
 const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
-const publishing = implementation({
-    ontology: s.ontology({
+const publishing = implementation(
+    s.ontology({
         id: "publishing",
         user: s.string(),
         functions: { entryIds: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }) },
     }),
-    imports: { catalog: { ontology: library, range: "^1.0.0" } },
-    functions: {
-        entryIds: async (_, { ontology, env }) => {
-            const library = await ontology.open(env.catalog);
-            return (await library.query(entries)).map((row) => row.id);
+    {
+        imports: { catalog: { ontology: library, range: "^1.0.0" } },
+        functions: {
+            entryIds: async (_, { ontology, env }) => {
+                const library = await ontology.open(env.catalog);
+                return (await library.query(entries)).map((row) => row.id);
+            },
         },
-    },
-});
+    }
+);
 export default provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 ```
 
@@ -433,8 +431,7 @@ const reader = module({
     imports: { service: egress({ methods: ["GET"], pathPrefix: "/api/status" }) },
     build({ service }) {
         return {
-            reader: implementation({
-                ontology: statusContract,
+            reader: implementation(statusContract, {
                 functions: {
                     status: {
                         imports: { service },
@@ -485,8 +482,7 @@ The consuming module imports the inventory. Only fixed destinations need
 entries in the function's `egress` list.
 
 ```ts
-const definition = implementation({
-    ontology,
+const definition = implementation(ontology, {
     imports: { inventory },
     functions: { lookup },
 });
@@ -575,7 +571,7 @@ const tracker = module({
     },
 });
 
-const installed = tracker({ source: implementation({ ontology: tasks }) });
+const installed = tracker({ source: implementation(tasks) });
 const graph = build(installed.preview);
 ```
 
@@ -590,8 +586,7 @@ pass it to the specific implementations or adapters that use it.
 A managed declaration can refer to previously declared objects by key.
 
 ```ts
-const team = implementation({
-    ontology: directory,
+const team = implementation(directory, {
     objects(object) {
         const manager = object("Employee", { id: "lead", managers: [] });
         object("Employee", { id: "dev", managers: [{ account: manager }] });

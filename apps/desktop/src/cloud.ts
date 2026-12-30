@@ -185,16 +185,16 @@ const seed = Effect.fn("Desktop.seed")(function* (
 
 export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string) {
     const host = yield* makeHost();
-    yield* host.deploy("store", build(implementation({ ontology: catalog })));
+    yield* host.deploy("store", build(implementation(catalog)));
     yield* host.deploy(
         "workspace",
         build(
-            provide(implementation({ ontology: workspace }), {
-                discussion: implementation({ ontology: discussion }),
+            provide(implementation(workspace), {
+                discussion: implementation(discussion),
             })
         )
     );
-    yield* host.deploy("journal", build(implementation({ ontology: journal })));
+    yield* host.deploy("journal", build(implementation(journal)));
     const logs = yield* host.bind("journal", journal);
     const store = yield* host.bind("store", catalog);
     const work = yield* host.bind("workspace", workspace);

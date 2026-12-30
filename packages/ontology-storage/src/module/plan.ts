@@ -66,7 +66,7 @@ function checkRequirements(module: ReleaseManifest) {
         const bindings = implementation.functions ?? {};
         requireKeys(functions.names, Object.keys(bindings), "function");
         const specified = (value: unknown) => typeof value === "string" && !!value.trim();
-        for (const [name, binding] of Object.entries(implementation.actions ?? {})) {
+        for (const [name, binding] of Object.entries(implementation.actionTypes ?? {})) {
             if (
                 !ir.actionTypes.some((action) => action.name === name) ||
                 !binding ||
@@ -76,7 +76,7 @@ function checkRequirements(module: ReleaseManifest) {
                       "artifact" in binding ||
                       "export" in binding
                     : !specified(binding.artifact) ||
-                      (binding.kind !== "component" && !specified(binding.export)))
+                      (binding.kind !== "program" && !specified(binding.export)))
             )
                 throw new Error("Unknown or invalid action implementation " + name + ".");
         }

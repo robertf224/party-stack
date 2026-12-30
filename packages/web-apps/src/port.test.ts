@@ -23,7 +23,7 @@ type Journal = typeof ir.Type;
 const notes = queryBuilder<Journal>().from({ note: "Note" });
 const open = Effect.fnUntraced(function* () {
     const host = yield* makeHost();
-    const graph = build(provide(replica(ir), { upstream: implementation({ ontology: ir }) }));
+    const graph = build(provide(replica(ir), { upstream: implementation(ir) }));
     const view = Effect.fnUntraced(function* (name: string) {
         yield* host.deploy(name, graph);
         const binding = yield* host.bind(name, ir);

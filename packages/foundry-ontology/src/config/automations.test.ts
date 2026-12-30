@@ -39,8 +39,7 @@ const ontology = s.ontology({
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const ready = tickets.where(({ t }) => eq(t.stage, "READY")).select(({ t }) => ({ ticket: t.id }));
-const batch = implementation({
-    ontology,
+const batch = implementation(ontology, {
     objects: [
         {
             ontology: foundryAutomateOntology,
@@ -206,8 +205,7 @@ test("the native account may supply user, but a saved set cannot depend on the o
         .where(({ t, $context }) => eq(t.expected, $context.user))
         .select(({ t }) => ({ ticket: t.id }));
     const contextRule = buildModule(
-        implementation({
-            ontology,
+        implementation(ontology, {
             objects: [
                 {
                     ontology: foundryAutomateOntology,
@@ -235,7 +233,7 @@ test("a local service context or a JS override cannot silently become a native a
     expect(local.every((p) => p.kind === "unsupported" && p.reason === "policy")).toBe(true);
     const override = buildModule({
         ...batch,
-        actions: { assign: { javascript: "export function assign(){return { edits: [] }}" } },
+        actionTypes: { assign: { javascript: "export function assign(){return { edits: [] }}" } },
     });
     const plans = (await Effect.runPromise(target.plan(override))).automations;
     expect(plans.find((p) => p.name === "dispatch")).toMatchObject({ kind: "unsupported", reason: "action" });
@@ -274,7 +272,7 @@ test("object-owned subscriptions cannot be lowered to one static Foundry monitor
             }),
         },
     });
-    const dynamic = buildModule(implementation({ ontology: settings }));
+    const dynamic = buildModule(implementation(settings));
     const plan = await Effect.runPromise(target.plan(dynamic));
     expect(plan.blockers.join(" ")).toMatch(/subscription/i);
 });
@@ -301,8 +299,7 @@ test("only an explicit system Automation can be a UTC time condition, but only f
     });
     const sweep = { actionType: "sweep" as const, parameters: { stage: "READY" } };
     const release = buildModule(
-        implementation({
-            ontology: settings,
+        implementation(settings, {
             objects: [
                 {
                     ontology: foundryAutomateOntology,

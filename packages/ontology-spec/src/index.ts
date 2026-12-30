@@ -6,7 +6,7 @@ export * from "./module.js";
 export * from "./router.js";
 export * from "./deliveryProgram.js";
 export * from "./delivery.js";
-export * from "./component.js";
+export * from "./programAction.js";
 export {
     onSchedule,
     onEnter,

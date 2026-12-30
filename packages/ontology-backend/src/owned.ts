@@ -1829,12 +1829,12 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
             !isExternalAction(options.externalActions![name]!) ||
             Object.hasOwn(options.mutators ?? {}, name) ||
             (module &&
-                module.implementation?.actions?.[name]?.kind !== "external" &&
-                module.implementation?.actions?.[name]?.kind !== "operation")
+                module.implementation?.actionTypes?.[name]?.kind !== "external" &&
+                module.implementation?.actionTypes?.[name]?.kind !== "operation")
         )
             return yield* fault("module", "InvalidConfiguration", "Unexpected external action " + name + ".");
     }
-    for (const [name, binding] of Object.entries(module?.implementation?.actions ?? {})) {
+    for (const [name, binding] of Object.entries(module?.implementation?.actionTypes ?? {})) {
         const bound = binding.kind === "external" || binding.kind === "operation";
         const handlers = bound ? options.externalActions : options.mutators;
         if (!handlers || !Object.hasOwn(handlers, name) || (!bound && typeof handlers[name] !== "function"))

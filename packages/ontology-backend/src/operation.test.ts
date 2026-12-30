@@ -24,9 +24,8 @@ it.effect(
                 },
             });
             const graph = build(
-                implementation({
-                    ontology: ir,
-                    actions: {
+                implementation(ir, {
+                    actionTypes: {
                         deliver: operation({
                             javascript: "entry",
                             mode: "effect",

@@ -15,7 +15,7 @@ import type { HostedEgress } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egress("saved", { pathPrefix: "/api", webSocket: true });
 const module = provide(
-    adapter(makeImplementation({ ontology: api, imports }), "reader", {
+    adapter(makeImplementation(api, { imports }), "reader", {
         imports: { directory: egress("directory", { pathPrefix: "/api", methods: ["POST"] }) },
     }),
     {

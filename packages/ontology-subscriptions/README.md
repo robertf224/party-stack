@@ -41,8 +41,7 @@ const tasks = s.ontology({
 });
 
 const timer = onSchedule({ every: { minutes: 10 } }, { actionType: "sweep" });
-const app = implementation({
-    ontology: tasks,
+const app = implementation(tasks, {
     objects: { Job: [{ id: "cleanup", timer }] },
 });
 ```
@@ -143,17 +142,17 @@ query, sleep, call a function or apply more actions. Its durable run belongs
 to the submitting user. The read-only `workflowOntology` exposes that user's
 own progress.
 
-The [workflows package](../workflows/README.md) uses the same component interface as the
-[approval example](../ontology-host/src/components.test.ts). Each component
+The [workflows package](../workflows/README.md) uses the same `programAction` builder as the
+[approval example](../ontology-host/src/programs.test.ts). Each program
 selects an acceptance action, an optional progress action and a read projection.
 A private action edits only its own state. Admission, the receipt and the first
 wake commit together. Replacing the public action stops new submissions without
-losing the component's pending deliveries.
+losing its pending deliveries.
 
 Each live run owns one private `wake` subscription. Replacing the continuation
 replaces its wake in the same transaction. Completion retires the handle.
 Timers and query dependencies share an indexed queue for all runs in the
-component. A matching write records the changed keys on the subscription
+installation. A matching write records the changed keys on the subscription
 without loading the workflow's arguments. A write during a claim stays pending
 until the reader checkpoints or its lease expires. A restart fences outstanding
 reads immediately. A delivery that might have left the process retains its lease.
