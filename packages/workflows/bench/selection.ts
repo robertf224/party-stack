@@ -1,6 +1,6 @@
 /// <reference types="node" />
-// From packages/workflows, run vp pack, then
-// node bench/selection.ts [items=10000] [concurrency=16] [mock latency ms=0] [trials=3]
+// From packages/workflows with workspace dependencies built, run
+// vpx bench/selection.ts [items=10000] [concurrency=16] [mock latency ms=0] [trials=3]
 // Storage experiment only. Real compiled private actions, SQLite WAL and
 // JSON payloads. The sender is a deterministic local test double. No runtime
 // privilege, network provider, query planning, or host lifecycle is simulated.
@@ -16,8 +16,8 @@ import {
     schema as s,
     type PrivateMessage,
 } from "@party-stack/ontology-spec";
-import { prepareFanout } from "../lib/fanout.js";
-import { compileWorkflow, program } from "../lib/index.js";
+import { prepareFanout } from "../src/fanout.js";
+import { compileWorkflow, program } from "../src/index.js";
 
 const count = Number(process.argv[2] ?? 10_000);
 const limit = Number(process.argv[3] ?? 16);
