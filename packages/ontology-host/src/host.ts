@@ -42,7 +42,7 @@ import {
     functionDestinations,
     approveEgress,
     platformEgress,
-    type SignRequest,
+    type DispatchHttp,
     type EgressCheck,
 } from "./egress.js";
 import { makeInstances } from "./instances.js";
@@ -520,14 +520,15 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const request: InstanceRequest = Object.freeze({ ...invocation, partition });
         // A callback can outlive the initial lookup. Run the complete
         // grant again for every dispatch, including through parent references.
-        let sign: SignRequest | undefined;
+        let dispatchHttp: DispatchHttp | undefined;
         let upstreamEgress: BoundOntology["egress"];
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
         const egress = bindEgress(
             node,
             deployment,
             network,
-            () => sign,
+            () => dispatchHttp,
+            () => user,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
             (ref, snapshot) => egressGrant(ref, snapshot),
             (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
@@ -640,7 +641,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     }).pipe(Effect.provideService(Runtime, runtime)),
                 impl.storage
             );
-            sign = instance.sign;
+            dispatchHttp = instance.dispatchHttp;
             const outputs = instance.outputs;
             if (!node.exports && outputs?.size && user !== undefined)
                 openExport = (contract) => openModuleOutput(outputs, contract, user, guard);

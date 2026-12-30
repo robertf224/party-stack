@@ -28,6 +28,13 @@ export * from "./composition.js";
 export { componentSchema } from "./combine.js";
 export {
     egress,
+    http,
+    type HttpExchange,
+    type HttpEvent,
+    type HttpRequest,
+    type HttpForward,
+    type HttpUpgrade,
+    type HttpHandler,
     egressMethods,
     actionEgress,
     declaredEgress,

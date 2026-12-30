@@ -5,7 +5,7 @@ import { resolveType } from "@party-stack/ontology-spec/utils";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, type Scope } from "effect";
 import type { BoundOntology, Host } from "@party-stack/ontology-host";
-import type { HttpEndpoint, HttpRouter } from "@party-stack/ontology-spec";
+import type { HttpInput, HttpEndpoint, HttpRouter } from "@party-stack/ontology-spec";
 
 const headers = {
     "Cache-Control": "no-store",
@@ -61,7 +61,7 @@ const readJson = (body: Uint8Array) =>
 
 type Result = Effect.Effect<Response, Response | BackendError, Scope.Scope>;
 interface Route {
-    readonly method: "GET" | "POST";
+    readonly method: NonNullable<HttpEndpoint["method"]>;
     readonly path: string;
     readonly run: (request: Request, body: Uint8Array) => Result;
 }
@@ -87,7 +87,7 @@ export function mount(router: HttpRouter, open: Admit): Mount {
     return {
         endpoints: routes.map(([path, spec]) => ({
             path,
-            method: spec.callback ? "GET" : "POST",
+            method: spec.method ?? "POST",
             run: (request, body) =>
                 Effect.gen(function* () {
                     const view = yield* open({ request, body });
@@ -109,17 +109,50 @@ const dispatch = (view: BoundOntology, spec: HttpEndpoint, request: Request, bod
         if (!Object.hasOwn(params, name)) return error(403);
         const fn = !action && view.ir.functions.find((f) => f.name === name);
         if (fn && resolveType(view.ir, fn.returnType).kind === "stream") return error(409);
-        const value = spec.callback ? { [spec.callback.url]: request.url } : yield* readJson(body);
+        const url = new URL(request.url);
+        const payload = body.length ? yield* readJson(body) : undefined;
+        const select = (field: HttpInput): unknown => {
+            if (field === "url") return request.url;
+            if ("header" in field) return request.headers.get(field.header) ?? undefined;
+            if ("query" in field) {
+                const values = url.searchParams.getAll(field.query);
+                if (values.length > 1) throw new TypeError();
+                return values[0];
+            }
+            let data: unknown = payload;
+            for (const part of field.body) {
+                if (!data || typeof data !== "object" || !Object.hasOwn(data, part)) return undefined;
+                data = (data as Record<string, unknown>)[part];
+            }
+            return data;
+        };
+        const value = yield* Effect.try({
+            try: () =>
+                spec.parameters
+                    ? Object.fromEntries(
+                          Object.entries(spec.parameters).flatMap(([name, field]) => {
+                              const selected = select(field);
+                              return selected === undefined ? [] : [[name, selected]];
+                          })
+                      )
+                    : payload,
+            catch: () => error(400),
+        });
         const input = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(Schema.toEncoded(params[name]!)), {
             onExcessProperty: "error",
         })(value).pipe(Effect.mapError(() => error(400)));
         let result: unknown;
         if (action) {
-            // A callback is a one-use URL, never persist it as a receipt ID.
-            const key = spec.callback ? request.url : request.headers.get("idempotency-key");
-            if (!key || (!spec.callback && (!/^[!-~]{1,256}$/u.test(key) || key.includes(","))))
+            const source = spec.idempotencyKey ?? { header: "idempotency-key" };
+            const key = yield* Effect.try({ try: () => select(source), catch: () => error(400) });
+            if (
+                typeof key !== "string" ||
+                !key ||
+                (source !== "url" && (!/^[!-~]{1,256}$/u.test(key) || key.includes(",")))
+            )
                 return error(400);
-            const id = moduleFingerprint(["http", view.ir.id, new URL(request.url).pathname, name, key]);
+            // No raw callback URL, token or webhook payload survives in the receipt ID.
+            const id = moduleFingerprint(["http", view.ir.id, url.pathname, name, key]);
             result = (yield* view.backend.applyAction({ name, id, parameters: input })).result;
         } else {
             result = yield* view.backend.executeFunction(name, input);
@@ -195,7 +228,7 @@ export function serve(origin: string, site: Site) {
                 if (!route) return error(404);
                 if (route.method !== request.method) return error(405);
                 let bytes: Uint8Array = new Uint8Array();
-                if (route.method === "POST") {
+                if (route.method !== "GET") {
                     const source = request.headers.get("origin");
                     if (source !== null && source !== origin) return error(403);
                     if (!/^application\/json(?:\s*;|$)/iu.test(request.headers.get("content-type") ?? ""))

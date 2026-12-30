@@ -1,4 +1,4 @@
-import type { EgressMethod } from "./egress.js";
+import type { EgressMethod, HttpExchange } from "./egress.js";
 import type { Expression } from "./ir/index.js";
 import type { ObjectOf, OntologyDefinition, PrimaryKeyOf } from "./model.js";
 import type { Encrypted } from "./utils/values.js";
@@ -65,6 +65,8 @@ export interface StateActionContext<
     readonly id: string;
     readonly user?: string | number;
     readonly caller?: string | number;
+    /** Only available for a request dispatched to this action by its HTTP binding. */
+    readonly http?: HttpExchange;
     readonly now: () => Promise<number>;
     readonly transaction: <A>(body: (state: ActionTransaction<O>) => Promise<A>) => Promise<A>;
     /** Wait during an effect action for a condition on its authorized

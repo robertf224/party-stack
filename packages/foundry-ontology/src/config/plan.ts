@@ -131,7 +131,8 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
                     !edge ||
                     edge.webSocket ||
                     ("reference" in edge && edge.reference) ||
-                    edge.authorization ||
+                    edge.handler ||
+                    edge.requestHeaders?.length ||
                     edge.origin !== binding.origin
                 )
                     throw new TypeError(

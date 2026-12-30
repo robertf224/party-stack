@@ -3,6 +3,7 @@ import {
     deploy,
     type DeployOptions,
     subscriptionFields,
+    CurrentHttp,
     type OwnedBackendService,
     type QueryMaintenance,
     type Projection,
@@ -30,7 +31,7 @@ import {
 import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
-import type { backgroundEgress, SignRequest } from "./egress.js";
+import type { backgroundEgress, DispatchHttp } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 export const requiresPersistence = (manifest: ReleaseManifest) =>
@@ -173,7 +174,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                 },
                 "owned"
             );
-            const outbound = guard?.egress?.(verifyEgress, sign);
+            const outbound = guard?.egress?.(verifyEgress, dispatchHttp, user);
             if (outbound)
                 invocation = Object.freeze({
                     user,
@@ -244,21 +245,22 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         sources.set(user, source);
         return source;
     };
-    const sign: SignRequest = (actionType, params) => {
+    const dispatchHttp: DispatchHttp = (actionType, exchange, caller) => {
         const handler = manifest.implementation?.actionTypes?.[actionType];
-        if (!usesActionState(handler) || handler.mode !== "effect" || handler.runAs === undefined)
-            return Effect.fail(failure("Forbidden", "Invalid credential action."));
+        if (!usesActionState(handler) || handler.mode !== "effect")
+            return Effect.fail(failure("Forbidden", "Invalid HTTP implementation."));
+        const principal = handler.runAs ?? caller;
+        if (principal === undefined)
+            return Effect.fail(failure("Unauthenticated", "An HTTP handler requires a principal."));
+        const id = crypto.randomUUID();
         return outsideSession(
-            sourceFor(handler.runAs).backend.applyAction({
-                id: crypto.randomUUID(),
-                name: actionType,
-                parameters: params,
-            })
+            sourceFor(principal).backend.applyAction({ id, name: actionType, parameters: {} })
         ).pipe(
+            Effect.provideService(CurrentHttp, { ...exchange, id, actionType }),
             Effect.flatMap((receipt) =>
                 receipt.outcome === "committed"
-                    ? Effect.succeed(receipt.result)
-                    : Effect.fail(failure("Unavailable", "Credential action unavailable."))
+                    ? Effect.void
+                    : Effect.fail(failure("Unavailable", "HTTP handler did not complete."))
             )
         );
     };
@@ -283,7 +285,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             return yield* failure("InvalidConfiguration", "Missing or duplicate module export.");
         resources.set(id, output);
     }
-    return { outputs: resources, sign };
+    return { outputs: resources, dispatchHttp };
 }, outsideSession);
 
 interface InstalledExport {

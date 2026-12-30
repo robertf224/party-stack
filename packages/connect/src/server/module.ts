@@ -1,6 +1,7 @@
 import {
     implementation,
     router,
+    http,
     egress as route,
     onSchedule,
     projected,
@@ -64,7 +65,7 @@ type Destinations = Readonly<
             readonly objectType: Account;
             /** ID of a ServiceInstance declared by this module. Its approved URL is pinned by the release. */
             readonly serviceInstance: string;
-        } & Omit<NonNullable<Parameters<typeof route>[1]>, "origin" | "authorization">
+        } & Omit<NonNullable<Parameters<typeof route>[1]>, "origin" | "handler" | "requestHeaders">
     >
 >;
 function accessField<E extends Destinations, T extends Account>(egress: E | undefined, type: T) {
@@ -196,7 +197,7 @@ function definition<const E extends Destinations>({
     // Keep ciphertext and private attempts out of every regular query,
     // including a service user's own reads. The additional projection is
     // available only during a credential operation while acting as that user.
-    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "authorizeEgress"]);
+    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "forwardRequest"]);
     const privateObjects = {
         select: [
             q.selectCase({
@@ -245,19 +246,7 @@ function definition<const E extends Destinations>({
             }),
             ...(Object.keys(egress ?? {}).length
                 ? {
-                      authorizeEgress: s.actionType({
-                          parameters: {
-                              slot: s.string(),
-                              key: s.string(),
-                              mode: s.oneOf(["sign", "refresh", "check"]),
-                              version: s.optional(s.string()),
-                          },
-                          returnType: s.struct({
-                              authorization: s.string(),
-                              version: s.string(),
-                              protocols: s.optional(s.list(s.string())),
-                          }),
-                      }),
+                      forwardRequest: s.actionType({ parameters: {} }),
                   }
                 : {}),
             ...(oauth && {
@@ -324,7 +313,7 @@ function definition<const E extends Destinations>({
             },
             actions: [
                 ...(Object.keys(egress ?? {}).length
-                    ? [{ actionType: "authorizeEgress", check: service }]
+                    ? [{ actionType: "forwardRequest", check: service }]
                     : []),
                 ...[
                     "configureOAuthSecret",
@@ -403,7 +392,7 @@ type DestinationsOf<Options> = Options extends { readonly egress: infer Slots ex
       ? Destinations
       : {};
 type Contract<E extends Destinations> = ReturnType<typeof definition<E>>;
-type Slots<K, Action, E> = K extends "authorizeEgress"
+type Slots<K, Action, E> = K extends "forwardRequest"
     ? keyof E
     : Action extends { parameters: { allow: (infer Name)[] } }
       ? Name
@@ -441,7 +430,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
             return [
                 slot,
                 route(instance.instanceUrl, {
-                    authorization: "provided",
+                    requestHeaders: ["authorization"],
                     methods: ["GET", "POST"],
                 }),
             ];
@@ -462,13 +451,9 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                 throw new TypeError("Missing protocol for egress " + name + ".");
             return [
                 name,
-                route(instance.instanceUrl, {
-                    ...grant,
-                    authorization: {
-                        actionType: "authorizeEgress",
-                        objectType: grant.objectType,
-                        property: "access",
-                    },
+                http(route(instance.instanceUrl, { ...grant, requestHeaders: ["authorization"] }), {
+                    actionType: "forwardRequest",
+                    source: { objectType: grant.objectType, property: "access" },
                 }),
             ];
         })
@@ -498,7 +483,7 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
             return { ...row };
         }) ?? [];
     const actions = Object.fromEntries(
-        [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["authorizeEgress"] : [])].map(
+        [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["forwardRequest"] : [])].map(
             (name) => [
                 name,
                 {
@@ -549,7 +534,12 @@ export function connectModule<const Options extends ConnectModuleOptions>(option
                 // A stored attempt binds the registered URL and user. No
                 // handle to the unprojected credential inventory crosses HTTP.
                 http: router(ontology, {
-                    "/callback": { actionType: "completeAuthorization", callback: { url: "callbackUrl" } },
+                    "/callback": {
+                        method: "GET",
+                        actionType: "completeAuthorization",
+                        parameters: { callbackUrl: "url" },
+                        idempotencyKey: "url",
+                    },
                 }),
                 activity: workflowActivity(state),
                 accounts: projected(state, {

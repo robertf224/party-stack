@@ -107,11 +107,12 @@ const instance = Schema.Struct({
             text,
             Schema.Struct({
                 origin: text,
-                authorization: Schema.optionalKey(
-                    Schema.Union([
-                        Schema.Literal("provided"),
-                        Schema.Struct({ objectType: text, property: text, actionType: text }),
-                    ])
+                requestHeaders: Schema.optionalKey(names),
+                handler: Schema.optionalKey(
+                    Schema.Struct({
+                        actionType: text,
+                        source: Schema.optionalKey(Schema.Struct({ objectType: text, property: text })),
+                    })
                 ),
                 pathPrefix: text,
                 methods: Schema.Array(Schema.Literals(egressMethods)),
@@ -309,17 +310,24 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
             const checked = egress(binding.origin, binding);
-            if (typeof binding.authorization === "object") {
-                const handler = manifest?.implementation.actionTypes?.[binding.authorization.actionType];
+            if (binding.handler) {
+                const name = binding.handler.actionType;
+                const action = manifest?.implementation.actionTypes?.[name];
+                const def = ir.actionTypes.find((a) => a.name === name);
                 if (
-                    !byRow ||
-                    !usesActionState(handler) ||
-                    handler.mode !== "effect" ||
-                    handler.runAs === undefined
+                    byRow !== !!binding.handler.source ||
+                    !usesActionState(action) ||
+                    action.mode !== "effect" ||
+                    !def ||
+                    def.parameters.length ||
+                    def.returnType ||
+                    action.egress?.includes(slot)
                 )
-                    throw new TypeError("A credential action must be a service operation on a stored grant.");
-            } else if (binding.authorization && byRow)
-                throw new TypeError("A stored grant cannot accept caller credentials.");
+                    throw new TypeError(
+                        "An HTTP binding needs a parameterless effect action with no return value."
+                    );
+            } else if (binding.requestHeaders?.length && byRow)
+                throw new TypeError("A stored raw grant cannot accept custom request headers.");
             if (
                 (impl.kind !== "owned" && impl.kind !== "adapter") ||
                 Object.hasOwn(node.imports, slot) ||

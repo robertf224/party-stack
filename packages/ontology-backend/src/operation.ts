@@ -11,7 +11,7 @@ import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
-import { CurrentInvocation } from "./invocation.js";
+import { CurrentInvocation, CurrentHttp } from "./invocation.js";
 import {
     CurrentUser,
     CurrentExecutionContext,
@@ -33,7 +33,21 @@ const key = Schema.Union([Schema.String, Schema.Finite]);
 const type = Schema.NonEmptyString;
 const read = Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, query: QuerySchema })]);
 const readSet = Schema.Array(Schema.Struct({ request: read, version: Schema.String }));
+const forward = {
+    path: Schema.optional(Schema.String),
+    headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+};
+const protocol = Schema.NonEmptyString.check(Schema.isPattern(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/));
 const message = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("forward"), options: Schema.Struct(forward) }),
+    Schema.Struct({
+        kind: Schema.Literal("upgrade"),
+        options: Schema.Struct({
+            ...forward,
+            protocols: Schema.optional(Schema.NonEmptyArray(protocol)),
+            state: Schema.optional(Schema.NonEmptyString),
+        }),
+    }),
     Schema.Struct({ kind: Schema.Literal("now") }),
     Schema.Struct({ kind: Schema.Literal("read"), request: read }),
     Schema.Struct({ kind: Schema.Literal("changed"), reads: readSet, until: Schema.Finite }),
@@ -214,6 +228,11 @@ export function statefulAction(
             return false;
         });
         const invocation = yield* CurrentInvocation;
+        const exchange = yield* CurrentHttp;
+        const http =
+            phase === "effect" && exchange?.id === request.id && exchange.actionType === name
+                ? exchange
+                : undefined;
         const issued = phase === "atomic" ? [] : (binding.egress ?? []);
         const scope = yield* Effect.scope;
         yield* inspect(() => Effect.void);
@@ -286,6 +305,16 @@ export function statefulAction(
                     return yield* send(
                         yield* crypto.decrypt(Schema.Unknown, handle).pipe(Effect.mapError(denied))
                     );
+                }
+                case "forward":
+                case "upgrade": {
+                    if (!http) return yield* denied();
+                    yield* inspect(() => Effect.void);
+                    if (command.kind === "forward" && http.forward)
+                        return yield* send(yield* http.forward(command.options));
+                    if (command.kind === "upgrade" && http.upgrade)
+                        return yield* send(yield* http.upgrade(command.options));
+                    return yield* denied();
                 }
                 case "fetch": {
                     const slot = command.slot;
@@ -364,6 +393,7 @@ export function statefulAction(
             caller,
             parameters: request.parameters,
             imports: issued,
+            http: http?.event,
             phase,
         } satisfies ActionExecutionInput);
         const execute = Effect.runPromiseWith(yield* Effect.context<never>());

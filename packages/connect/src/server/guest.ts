@@ -208,9 +208,45 @@ async function execute(parameters: Record<string, unknown>, ctx: StateActionCont
         const shared =
             name === "connectClientCredentials" || (name === "connectApiKey" && parameters.shared === true);
         const ops = yield* logic.open(store, values, shared ? ctx.user : caller);
-        return name === "authorizeEgress"
-            ? yield* authorize(runtime, ops.connect, parameters)
-            : yield* ops.apply(request);
+        if (name !== "forwardRequest") return yield* ops.apply(request);
+        const http = ctx.http;
+        if (!http?.source || http.source.property !== "access") return yield* denied();
+        const { slot, source } = http;
+        if (__partyConnectConfig.grants[slot]?.objectType !== source.objectType) return yield* denied();
+        const key = source.primaryKey;
+        if (http.kind === "check") {
+            yield* authorize(runtime, ops.connect, { slot, key, mode: "check", version: http.state });
+            return;
+        }
+        const current = yield* authorize(runtime, ops.connect, { slot, key, mode: "sign" });
+        if (http.kind === "webSocket") {
+            return yield* Effect.tryPromise({
+                try: () =>
+                    http.upgrade({
+                        state: current.version,
+                        ...(current.protocols
+                            ? { protocols: current.protocols }
+                            : { headers: { authorization: current.authorization } }),
+                    }),
+                catch: unavailable,
+            });
+        }
+        const send = (authorization: string) =>
+            Effect.tryPromise({
+                try: () => http.forward({ headers: { authorization } }),
+                catch: unavailable,
+            });
+        const response = yield* send(current.authorization);
+        if (response.status !== 401) return;
+        // Renew on a failed write, but never replay it or a consumed body.
+        const fresh = yield* authorize(runtime, ops.connect, {
+            slot,
+            key,
+            mode: "refresh",
+            version: current.version,
+        });
+        if (http.method !== "GET" && http.method !== "HEAD") return yield* expired();
+        yield* send(fresh.authorization);
     });
     const result = await Effect.runPromise(Effect.result(task));
     if (Result.isFailure(result)) throw failure(ctx.name, result.failure);

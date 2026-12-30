@@ -48,17 +48,16 @@ export type EgressMethod = (typeof egressMethods)[number];
 
 /** A package describes the destination and permitted operations. Credentials
  * stay with the authority that issues the handle. */
-interface Credentials {
-    /** Only the signer's own protected records can supply credentials. */
-    readonly authorization?:
-        | "provided"
-        | {
-              readonly actionType: string;
-              readonly objectType: string;
-              readonly property: string;
-          };
+export interface HttpHandler {
+    /** The action runs in the issuer. Its HTTP exchange only lives for one invocation. */
+    readonly actionType: string;
+    readonly source?: { readonly objectType: string; readonly property: string };
 }
-export interface EgressBinding extends Credentials {
+export interface EgressBinding {
+    readonly handler?: HttpHandler;
+    /** Additional headers the issuer may send to this approved destination.
+     * Downstream callers cannot supply any of these headers to a handler. */
+    readonly requestHeaders?: readonly string[];
     readonly origin: string;
     readonly methods: readonly EgressMethod[];
     readonly pathPrefix: string;
@@ -69,7 +68,7 @@ type Limits = {
     readonly pathPrefix?: string;
     readonly webSocket?: boolean;
 };
-export type EgressOptions = Limits & Credentials;
+export type EgressOptions = Limits & Pick<EgressBinding, "requestHeaders">;
 export interface EgressRequirement {
     readonly kind: "egress";
     readonly limits: Limits;
@@ -129,28 +128,33 @@ export function egress(
         ("origin" in options && options.origin !== url.origin)
     )
         throw new TypeError("Expected a canonical HTTPS destination.");
-    const { authorization, pathPrefix = url.pathname } = options;
+    const { pathPrefix = url.pathname } = options;
     if (!withinPrefix(url.pathname, pathPrefix))
         throw new TypeError("The path prefix exceeds the destination grant.");
+    if ("authorization" in options) throw new TypeError("Bind an HTTP implementation to the destination.");
+    const { requestHeaders, handler } = options as EgressBinding;
     if (
-        authorization !== undefined &&
-        authorization !== "provided" &&
-        (!authorization?.objectType?.trim() ||
-            !authorization.property?.trim() ||
-            !authorization.actionType?.trim())
+        requestHeaders &&
+        (!Array.isArray(requestHeaders) ||
+            requestHeaders.some(
+                (name) => typeof name !== "string" || !/^(?:authorization|x-[a-z0-9_-]+|api-key)$/.test(name)
+            ))
     )
-        throw new TypeError("An authorized request needs a complete signer.");
+        throw new TypeError("Expected explicit lowercase application request headers.");
+    if (
+        handler &&
+        (!handler.actionType?.trim() ||
+            (handler.source && (!handler.source.objectType?.trim() || !handler.source.property?.trim())))
+    )
+        throw new TypeError("Expected an HTTP handler.");
     return Object.freeze({
         origin: url.origin,
-        ...(authorization !== undefined && {
-            authorization:
-                authorization === "provided"
-                    ? authorization
-                    : Object.freeze({
-                          objectType: authorization.objectType,
-                          property: authorization.property,
-                          actionType: authorization.actionType,
-                      }),
+        ...(requestHeaders?.length && { requestHeaders: Object.freeze([...new Set(requestHeaders)].sort()) }),
+        ...(handler && {
+            handler: Object.freeze({
+                actionType: handler.actionType,
+                ...(handler.source && { source: Object.freeze({ ...handler.source }) }),
+            }),
         }),
         ...permissions({ ...options, pathPrefix }),
     });
@@ -178,10 +182,50 @@ export function restrictEgress(input: EgressBinding, limits: Limits) {
         ...limits,
         webSocket: limits.webSocket ?? (Object.keys(limits).length === 0 && !!grant.webSocket),
     });
-    if (
-        !permitsEgress(grant, bound) ||
-        JSON.stringify(bound.authorization) !== JSON.stringify(grant.authorization)
-    )
+    if (!permitsEgress(grant, bound) || JSON.stringify(bound.handler) !== JSON.stringify(grant.handler))
         throw new TypeError("Required egress exceeds the supplied grant.");
     return bound;
 }
+
+/** Implement a destination in the issuing module. A caller gets the same
+ * scoped HTTP client whether forwarding is direct or handled by code. */
+export function http(destination: EgressBinding, handler: HttpHandler): EgressBinding {
+    if (destination.handler) throw new TypeError("An HTTP implementation is already bound.");
+    return egress(destination.origin, { ...destination, handler } as EgressBinding);
+}
+
+/** Metadata crosses the isolate boundary. Request and response body streams
+ * remain on the transport. Only the response from the last forward is returned. */
+export interface HttpRequest {
+    readonly slot: string;
+    readonly source?: {
+        readonly objectType: string;
+        readonly property: string;
+        readonly primaryKey: string | number;
+    };
+    readonly path: string;
+    readonly method: EgressMethod;
+    readonly headers: Readonly<Record<string, string>>;
+}
+export interface HttpForward {
+    readonly path?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+}
+export interface HttpUpgrade extends HttpForward {
+    readonly protocols?: readonly string[];
+    /** Optional handler-owned marker. Its presence requests a check before use. */
+    readonly state?: string;
+}
+export type HttpEvent = HttpRequest &
+    ({ readonly kind: "fetch" | "webSocket" } | { readonly kind: "check"; readonly state: string });
+export type HttpExchange = HttpRequest &
+    (
+        | {
+              readonly kind: "fetch";
+              forward(
+                  options?: HttpForward
+              ): Promise<{ status: number; headers: Readonly<Record<string, string>> }>;
+          }
+        | { readonly kind: "webSocket"; upgrade(options?: HttpUpgrade): Promise<void> }
+        | { readonly kind: "check"; readonly state: string }
+    );

@@ -128,6 +128,8 @@ import type { Scope } from "effect";
 export {
     bindInvocation,
     CurrentInvocation,
+    CurrentHttp,
+    type HttpDispatch,
     type OntologyView,
     type ReferenceSnapshot,
     type InvocationImport,

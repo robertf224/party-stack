@@ -41,7 +41,7 @@ export function egressRequest(
     const url = egressUrl(origin, edge, path);
     const headers = new Headers(init?.headers);
     headers.forEach((_, key) => {
-        if (!requestHeaders.has(key) && !(key === "authorization" && edge.authorization === "provided"))
+        if (!requestHeaders.has(key) && !(edge.requestHeaders?.includes(key) && !edge.handler))
             throw invalid();
     });
     return new Request(url, {

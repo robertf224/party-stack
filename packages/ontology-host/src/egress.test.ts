@@ -11,7 +11,9 @@ import {
     requirements,
     parentObject,
     type OntologyReference,
+    type HttpForward,
     egress as destination,
+    http,
     schema as s,
     type EgressClient,
     type EgressReference,
@@ -654,124 +656,145 @@ it.live("a provider evaluates an outer host policy in its current read transacti
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live(
-    "a signing action reads the right instance across eviction. Transport has no backend privileges",
-    () =>
-        Effect.gen(function* () {
-            const { options, network } = fixture();
-            const platform = yield* Platform;
-            const disk = yield* Effect.scope;
-            const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
-            const service = session("bot");
-            const signature = s.ontology({
-                user: s.string(),
-                objectTypes: {},
-                actionTypes: {
-                    sign: s.actionType({
-                        parameters: {
-                            slot: s.string(),
-                            key: s.string(),
-                            mode: s.string(),
-                            version: s.optional(s.string()),
-                        },
-                        returnType: s.struct({ authorization: s.string(), version: s.string() }),
-                    }),
-                },
-            });
-            const ir = {
-                ...app,
-                actionTypes: [...app.actionTypes, ...signature.actionTypes],
-                policy: {
-                    ...app.policy!,
-                    actions: [
-                        ...app.policy!.actions!,
-                        {
-                            actionType: "sign",
-                            check: eq(user(), literal("bot")),
-                            additionalObjects: { select: [sub("all", all)] },
-                        },
-                    ],
-                },
-            };
-            const graph = build({
-                ...module,
-                ontology: ir,
-                actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
-                bindings: {
-                    ...module.bindings,
-                    saved: destination("https://api.example", {
-                        ...bounds,
-                        authorization: { ...source, actionType: "sign" },
-                    }),
-                },
-            });
-            const calls: string[] = [];
-            const host = yield* authenticatedHost({
-                loadJavaScript: ({ kind }) =>
-                    kind === "actionType"
-                        ? Effect.succeed({
-                              sign: guestAction(async ({ key }, ctx) => {
-                                  const row = await ctx.transaction((tx) =>
-                                      tx.get("Connection", String(key))
-                                  );
-                                  if (!row) throw new Error();
-                                  return { authorization: "Bearer " + String(row.id), version: "v" };
-                              }),
-                          })
-                        : options.loadJavaScript(),
-                idleRetentionMs: 0,
-            }).pipe(
-                Effect.provideService(Platform, {
-                    ...retained,
-                    egress: {
-                        ...network,
-                        fetch: (request, ...extra: unknown[]) =>
-                            Effect.sync(() => {
-                                expect(extra).toEqual([]);
-                                calls.push(request.headers.get("authorization") ?? "");
-                                return new Response("ok");
-                            }),
+it.live("HTTP implementations transform requests under the original grant across instance eviction", () =>
+    Effect.gen(function* () {
+        const { options, network } = fixture();
+        const platform = yield* Platform;
+        const disk = yield* Effect.scope;
+        const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
+        const service = session("bot");
+        const signature = s.ontology({
+            user: s.string(),
+            objectTypes: {},
+            actionTypes: {
+                sign: s.actionType({ parameters: {} }),
+            },
+        });
+        const ir = {
+            ...app,
+            actionTypes: [...app.actionTypes, ...signature.actionTypes],
+            policy: {
+                ...app.policy!,
+                actions: [
+                    ...app.policy!.actions!,
+                    {
+                        actionType: "sign",
+                        check: eq(user(), literal("bot")),
+                        additionalObjects: { select: [sub("all", all)] },
                     },
-                })
-            );
-            for (const name of ["west", "east"]) {
-                const plan = yield* host.plan(name, graph, service);
-                expect(plan.nodes[0]?.egress?.saved?.authorization).toMatchObject({
-                    ...source,
-                    actionType: "sign",
+                ],
+            },
+        };
+        const graph = build({
+            ...module,
+            ontology: ir,
+            actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
+            bindings: {
+                ...module.bindings,
+                saved: http(
+                    destination("https://api.example", {
+                        ...bounds,
+                        requestHeaders: ["authorization"],
+                    }),
+                    { source, actionType: "sign" }
+                ),
+            },
+        });
+        const calls: string[] = [];
+        const host = yield* authenticatedHost({
+            loadJavaScript: ({ kind }) =>
+                kind === "actionType"
+                    ? Effect.succeed({
+                          sign: guestAction(async (_, ctx) => {
+                              if (ctx.http?.kind !== "fetch" || !ctx.http.source) throw new Error();
+                              const key = ctx.http.source.primaryKey;
+                              const row = await ctx.transaction((tx) => tx.get("Connection", String(key)));
+                              if (!row) throw new Error();
+                              const { path } = ctx.http;
+                              const options: HttpForward = {
+                                  path: path === "/api/escape" ? "/other" : path.replace("/api/", "/api/v2/"),
+                                  headers:
+                                      path === "/api/disallowed"
+                                          ? { "x-unapproved": "no" }
+                                          : { authorization: "Bearer " + String(row.id) },
+                              };
+                              await ctx.http.forward(options);
+                              if (path === "/api/replay") await ctx.http.forward(options);
+                          }),
+                      })
+                    : options.loadJavaScript(),
+            idleRetentionMs: 0,
+        }).pipe(
+            Effect.provideService(Platform, {
+                ...retained,
+                egress: {
+                    ...network,
+                    fetch: (request, ...extra: unknown[]) =>
+                        Effect.sync(() => {
+                            expect(extra).toEqual([]);
+                            expect(request.url).toMatch(/^https:\/\/api\.example\/api\/v2\//);
+                            calls.push(request.headers.get("authorization") ?? "");
+                            return new Response(request.body ?? "ok");
+                        }),
+                },
+            })
+        );
+        for (const name of ["west", "east"]) {
+            const plan = yield* host.plan(name, graph, service);
+            expect(plan.nodes[0]?.egress?.saved?.handler).toMatchObject({
+                source,
+                actionType: "sign",
+            });
+            yield* host.deploy(plan, service);
+        }
+        expect(calls).toEqual([]);
+        const who = { user: "alice" };
+        const east = yield* host.bind("east", ir);
+        yield* Effect.scoped(
+            Effect.gen(function* () {
+                const a = yield* east.get(who),
+                    again = yield* east.get(who),
+                    b = yield* (yield* host.bind("west", ir)).get(who);
+                yield* a.backend.applyAction(create);
+                yield* b.backend.applyAction({
+                    ...create,
+                    parameters: { ...create.parameters, id: "two" },
                 });
-                yield* host.deploy(plan, service);
-            }
-            expect(calls).toEqual([]);
-            const who = { user: "alice" };
-            const east = yield* host.bind("east", ir);
-            yield* Effect.scoped(
-                Effect.gen(function* () {
-                    const a = yield* east.get(who),
-                        again = yield* east.get(who),
-                        b = yield* (yield* host.bind("west", ir)).get(who);
-                    yield* a.backend.applyAction(create);
-                    yield* b.backend.applyAction({
-                        ...create,
-                        parameters: { ...create.parameters, id: "two" },
-                    });
-                    expect(
-                        yield* Effect.isFailure(
-                            a.backend.applyAction({
-                                id: "attempt",
-                                name: "sign",
-                                parameters: { slot: "saved", mode: "sign", key: "one" },
-                            })
-                        )
-                    ).toBe(true);
-                    for (const handle of [a, again, b])
-                        expect(yield* handle.backend.executeFunction("viaRecord", {})).toBe("ok");
-                })
-            );
-            const reopened = yield* east.get(who);
-            expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
-            expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
-        }).pipe(Effect.scoped, Effect.provide(environment))
+                expect(
+                    yield* Effect.isFailure(
+                        a.backend.applyAction({
+                            id: "attempt",
+                            name: "sign",
+                            parameters: {},
+                        })
+                    )
+                ).toBe(true);
+                const remote = yield* a.egress!.open(handle);
+                expect(
+                    yield* Effect.isFailure(
+                        remote.fetch("/api/info", { headers: { authorization: "forged" } })
+                    )
+                ).toBe(true);
+                expect(yield* Effect.isFailure(remote.fetch("/api/escape"))).toBe(true);
+                expect(yield* Effect.isFailure(remote.fetch("/api/disallowed"))).toBe(true);
+                expect(calls).toEqual([]);
+                const reply = yield* remote.fetch("/api/stream", {
+                    method: "POST",
+                    body: new Response("payload").body!,
+                });
+                expect(yield* Effect.promise(() => reply.text())).toBe("payload");
+                expect(
+                    yield* Effect.isFailure(remote.fetch("/api/replay", { method: "POST", body: "once" }))
+                ).toBe(true);
+                expect(calls.splice(0)).toEqual(["Bearer one", "Bearer one"]);
+                for (const client of [a, again, b])
+                    expect(yield* client.backend.executeFunction("viaRecord", {})).toBe("ok");
+            })
+        );
+        const reopened = yield* east.get(who);
+        expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
+        expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
+    }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
 it("pins canonical HTTPS destinations and never widens a path grant", () => {

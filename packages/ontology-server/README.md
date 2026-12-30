@@ -46,7 +46,11 @@ import { mount, serve, installations } from "@party-stack/ontology-server/http";
 import { router } from "@party-stack/ontology-spec";
 
 const hooks = router(orders, {
-    "/paid": { actionType: "recordPayment" },
+    "/paid": {
+        actionType: "recordPayment",
+        parameters: { order: { body: ["data", "orderId"] }, event: { header: "x-event" } },
+        idempotencyKey: { header: "x-delivery-id" },
+    },
     "/quote": { function: "quote" },
 });
 
@@ -67,9 +71,13 @@ const handle = serve("https://shop.example", {
 Mount paths are exact. A POST accepts up to 1 MiB of JSON matching the
 declared parameters. Authenticate with the headers and the original bytes
 in `body`. For webhooks, verify the provider's signature, freshness and
-delivery identity before opening a view. Actions require an
-`Idempotency-Key` identifying the delivery. Retries use ordinary action
-receipt semantics. Use the RPC transport for streams and file uploads.
+delivery identity before opening a view. Omit `parameters` to forward
+the whole JSON body. To map fields, select a header, JSON path, query
+parameter (`{ query: "state" }`) or the full URL (`"url"`). GET handlers
+must specify their parameters and GET actions require an explicit
+`idempotencyKey`. Other actions default to the `Idempotency-Key` header.
+Only a fingerprint of the key is used as the action ID. Retries use ordinary
+action receipt semantics. Use the RPC transport for streams and file uploads.
 
 Hosted Connect exposes a GET at `/callback`. Register the complete
 `https://shop.example/v1/account/callback` on the OAuth application.

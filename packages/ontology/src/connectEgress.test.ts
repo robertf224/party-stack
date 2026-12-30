@@ -278,7 +278,7 @@ for (const change of [
                         }),
                     createWebSocket: (url, handshake) =>
                         Effect.gen(function* () {
-                            opened.push([url, handshake.authorization]);
+                            opened.push([url, handshake.headers?.authorization]);
                             yield* changeDuringHandshake;
                             return peer as unknown as WebSocket;
                         }),

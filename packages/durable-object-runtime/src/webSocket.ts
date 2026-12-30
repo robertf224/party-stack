@@ -20,7 +20,8 @@ export const workerWebSocket =
                         throw failed();
                     target.protocol = "https:";
                     const headers = new Headers({ Upgrade: "websocket" });
-                    if (handshake.authorization) headers.set("authorization", handshake.authorization);
+                    for (const [key, value] of Object.entries(handshake.headers ?? {}))
+                        headers.set(key, value);
                     if (handshake.protocols?.length)
                         headers.set("sec-websocket-protocol", handshake.protocols.join(", "));
                     const response = await fetcher(

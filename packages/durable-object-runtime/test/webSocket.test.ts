@@ -15,7 +15,7 @@ it("the Workers upgrade pins the URL and handshake and releases on interruption"
     const peers = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const bearer = yield* dial(url, { authorization: "Bearer synthetic-key" });
+                const bearer = yield* dial(url, { headers: { authorization: "Bearer synthetic-key" } });
                 const protocols = yield* dial(url, { protocols: ["Bearer-example", "format"] });
                 expect(yield* Effect.isFailure(dial("ws://api.example/stream", {}))).toBe(true);
                 expect(requests).toHaveLength(2);
@@ -44,9 +44,9 @@ it("declines redirects and closes a peer arriving after cancellation", async () 
         Effect.scoped(
             Effect.gen(function* () {
                 const rejected = workerWebSocket(async () => Response.redirect("https://other.example"));
-                expect(yield* Effect.isFailure(rejected(url, { authorization: "Bearer synthetic" }))).toBe(
-                    true
-                );
+                expect(
+                    yield* Effect.isFailure(rejected(url, { headers: { authorization: "Bearer synthetic" } }))
+                ).toBe(true);
                 const started = yield* Deferred.make<void>();
                 let resolve!: (response: Response) => void;
                 const promise = new Promise<Response>((complete) => {

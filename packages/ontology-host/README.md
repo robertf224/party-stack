@@ -523,13 +523,27 @@ A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation
 A property such as `egress: s.egressReference("saved")` declares a row-selected
 slot. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.
-A module can attach `authorization: { actionType, objectType, property }` to
-a stored grant. The action belongs to the implementation owning the protected
-record. It checks the current credential as the installation's service user.
-[Hosted Connect](../connect/README.md#hosted-connect) uses this mechanism. Its
-transport receives an ordinary signed request. For a fixed token-exchange
-endpoint, `authorization: "provided"` permits a handler-supplied authorization
-header on that pinned import only.
+To customize forwarding, bind an HTTP handler in the same implementation.
+
+```ts
+const saved = http(egress(origin + "/api", { methods: ["GET", "POST"], requestHeaders: ["x-api-key"] }), {
+    actionType: "forwardRequest",
+    source: { objectType: "Connection", property: "access" },
+});
+```
+
+Declare `forwardRequest` as a parameterless, void effect action. It receives
+an invocation-scoped `ctx.http`. A normal action submission cannot supply it.
+For a fetch, read `ctx.http.source`, then await `ctx.http.forward({ headers })`
+with the approved headers. The handler sees the status and public response
+headers. The caller receives the last forwarded response including its stream.
+Only bodyless GET and HEAD requests can be sent again. A WebSocket handler
+uses `ctx.http.upgrade` and can supply opaque state to request a fresh
+`check` on each use. Each rewrite still has to match the approved destination.
+[Hosted Connect](../connect/README.md#hosted-connect) implements credential
+renewal and socket invalidation this way. To let a fixed token-exchange
+import send an authorization header, set `requestHeaders: ["authorization"]`
+on that specific destination.
 
 The issuing ontology attaches the row key when projecting the property.
 Control access with the inventory's policy. For example, let a user read an

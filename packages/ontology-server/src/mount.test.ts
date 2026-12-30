@@ -148,6 +148,70 @@ test("a nested webhook keeps the original bytes for verification and invokes onl
             );
         })
     ));
+test("routers map query, headers, nested JSON and delivery keys to ordinary typed parameters", () =>
+    run(
+        Effect.gen(function* () {
+            const host = yield* makeHost();
+            yield* host.deploy("events", graph);
+            const binding = yield* host.bind("events", events);
+            const routes = router(events, {
+                "/hook": {
+                    actionType: "record",
+                    method: "PATCH",
+                    parameters: { id: { header: "x-event-id" }, text: { body: ["details", "message"] } },
+                    idempotencyKey: { body: ["delivery"] },
+                },
+                "/send": {
+                    actionType: "record",
+                    method: "GET",
+                    parameters: { id: { query: "key" }, text: { query: "message" } },
+                    idempotencyKey: { query: "key" },
+                },
+            });
+            const open = () => binding.get({ user: "source" });
+            const http = serve(origin, { "/": mount(routes, open) });
+            const hook = (body: unknown) =>
+                http(
+                    new Request(origin + "/hook", {
+                        method: "PATCH",
+                        headers: { "content-type": "application/json", "x-event-id": "event" },
+                        body: JSON.stringify(body),
+                    })
+                );
+            const payload = {
+                delivery: "abc",
+                details: { message: "event text" },
+                actionType: "not-trusted",
+            };
+            expect((yield* hook(payload)).status).toBe(204);
+            expect((yield* hook(payload)).status).toBe(204);
+            expect((yield* hook({ details: payload.details })).status).toBe(400);
+            expect((yield* hook({ ...payload, details: { message: 10 } })).status).toBe(400);
+            const get = (query: string) => http(new Request(origin + "/send?key=q&" + query));
+            expect((yield* get("message=hello+world")).status).toBe(204);
+            expect((yield* get("message=a&message=b")).status).toBe(400);
+            expect((yield* get("another=field")).status).toBe(400);
+            expect(
+                (yield* (yield* open()).backend.query(objectSubset("Event"))).rows.map((r) => r.value)
+            ).toEqual([
+                { id: "event", text: "event text" },
+                { id: "q", text: "hello world" },
+            ]);
+            expect(() =>
+                router(events, { "/": { method: "GET", actionType: "record", parameters: {} } })
+            ).toThrow(/idempotency/);
+            expect(() =>
+                router(events, {
+                    "/": {
+                        method: "GET",
+                        actionType: "record",
+                        parameters: { text: { body: ["field"] } },
+                        idempotencyKey: "url",
+                    },
+                })
+            ).toThrow(/HTTP input/);
+        })
+    ));
 test("a mounted OAuth callback uses the signed-in owner's ordinary Connect action exactly once", () =>
     run(
         Effect.gen(function* () {
@@ -306,7 +370,7 @@ test("function routes validate against the current bound projection and encode a
                 })
             ).toThrow(/single-result/);
             expect(() =>
-                router(events, { "/": { actionType: "record", callback: { url: "unknown" } } })
-            ).toThrow(/string parameter/);
+                router(events, { "/": { actionType: "record", parameters: { unknown: "url" } } })
+            ).toThrow(/parameter/);
         })
     ));

@@ -35,7 +35,7 @@ export interface PlatformEgress {
     readonly createWebSocket?: (
         url: string,
         handshake: {
-            readonly authorization?: string;
+            readonly headers?: Readonly<Record<string, string>>;
             readonly protocols?: readonly string[];
         }
     ) => Effect.Effect<WebSocket, unknown, Scope.Scope>;

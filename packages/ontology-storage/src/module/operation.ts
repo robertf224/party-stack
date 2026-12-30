@@ -3,6 +3,8 @@ import {
     type ActionTransaction,
     type StateActionContext,
     type ActionFailure,
+    type HttpEvent,
+    type HttpExchange,
     type ReleaseManifest,
 } from "@party-stack/ontology-spec";
 import { Effect, type Scope } from "effect";
@@ -37,6 +39,7 @@ export interface ActionExecutionInput {
     readonly user?: string | number;
     readonly caller?: string | number;
     readonly imports: readonly string[];
+    readonly http?: HttpEvent;
     readonly phase: "effect" | "atomic" | "cleanup";
 }
 type Handler = (parameters: Fields, ctx: StateActionContext) => unknown;
@@ -46,7 +49,7 @@ const wire = Table.make<unknown>({ name: "actionType" });
  * identity, JS object, transaction, key or callback crosses this boundary. */
 export function guestAction(run: Handler) {
     return async (input: string, send: Send) => {
-        const { parameters, imports, phase, ...details } = wire.decode(input) as ActionExecutionInput;
+        const { parameters, imports, phase, http, ...details } = wire.decode(input) as ActionExecutionInput;
         const call = async <A>(command: Fields) => {
             const reply = await send(wire.encode(command));
             if (typeof reply !== "string") throw new Error("Invalid operation response.");
@@ -95,7 +98,19 @@ export function guestAction(run: Handler) {
             }
         };
         let pending: { cleanup: unknown } | undefined;
+        const exchange: HttpExchange | undefined = !http
+            ? undefined
+            : http.kind === "check"
+              ? http
+              : http.kind === "fetch"
+                ? { ...http, kind: "fetch", forward: (options = {}) => call({ kind: "forward", options }) }
+                : {
+                      ...http,
+                      kind: "webSocket",
+                      upgrade: (options = {}) => call({ kind: "upgrade", options }),
+                  };
         const api: StateActionContext = {
+            ...(exchange && { http: exchange }),
             ...details,
             transaction: async (body) => {
                 const { result, reads, writes } = await decide(body);

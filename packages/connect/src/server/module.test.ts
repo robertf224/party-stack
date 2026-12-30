@@ -83,7 +83,7 @@ test("only configured account types expose approval actions with their own slot 
 
     const noSlots = connectModule(options).connections.ontology;
     expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("setOAuthAccess");
-    expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("authorizeEgress");
+    expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("forwardRequest");
     const names = (ir: OntologyIR) =>
         ir.actionTypes
             .map((action) => action.name)
@@ -868,9 +868,9 @@ testHosted(
         expect(
             yield* Effect.isFailure(
                 forms.backend.applyAction({
-                    name: "authorizeEgress",
+                    name: "forwardRequest",
                     id: "attack",
-                    parameters: { mode: "sign", key: id, slot: "crm" },
+                    parameters: {},
                 })
             )
         ).toBe(true);

@@ -8,10 +8,18 @@ import { failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
 import type { InstanceRequest } from "./binding.js";
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { OpenEgress, OpenedEgress, ReferenceSnapshot } from "@party-stack/ontology-backend/owned";
+import type {
+    HttpDispatch,
+    OpenEgress,
+    OpenedEgress,
+    ReferenceSnapshot,
+} from "@party-stack/ontology-backend/owned";
 import type {
     ReleaseManifest,
     EgressRequest,
+    HttpForward,
+    HttpUpgrade,
+    HttpRequest,
     EgressReference,
     EgressBinding,
     EgressMethod,
@@ -19,11 +27,13 @@ import type {
 import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/module";
 import type { PlatformEgress } from "@party-stack/runtime";
 
-/** An ordinary policy-authorized action. No transport receives backend access. */
-export type SignRequest = (
+/** The exchange is an unforgeable, invocation-scoped input to a normal
+ * authorized action. No transport ever receives backend access. */
+export type DispatchHttp = (
     name: string,
-    parameters: Record<string, unknown>
-) => Effect.Effect<unknown, BackendError>;
+    exchange: HttpDispatch,
+    caller?: string | number
+) => Effect.Effect<void, BackendError>;
 /** Capture the operator's approval once. The application can name only a
  * concrete HTTPS endpoint. Signing and user checks stay above the transport. */
 export function platformEgress(network?: PlatformEgress) {
@@ -55,15 +65,6 @@ export function platformEgress(network?: PlatformEgress) {
 }
 type Transport = ReturnType<typeof platformEgress>;
 
-// Applications never see the handshake. Some services authenticate via
-// Sec-WebSocket-Protocol instead of an Authorization request header.
-const protocol = Schema.NonEmptyString.check(Schema.isPattern(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/));
-const signed = Schema.Struct({
-    authorization: Schema.NonEmptyString,
-    version: Schema.NonEmptyString,
-    protocols: Schema.optional(Schema.NonEmptyArray(protocol)),
-});
-
 export function approveEgress(graph: ReleaseGraph, network: Transport) {
     let used = false;
     for (const node of Object.values(graph.nodes))
@@ -71,20 +72,14 @@ export function approveEgress(graph: ReleaseGraph, network: Transport) {
             if (!network.permits(edge))
                 throw new TypeError("Platform has not approved egress for " + slot + ".");
             used = true;
-            const signer = typeof edge.authorization === "object" ? edge.authorization : undefined;
-            if (signer) {
+            if (edge.handler?.source) {
+                const { source, actionType } = edge.handler;
                 const impl = node.implementation;
-                if (impl.kind !== "owned") throw new TypeError("Signing requires an owned action.");
+                if (impl.kind !== "owned" || !edge.reference)
+                    throw new TypeError("HTTP handlers require a local owner.");
                 const { manifest } = graph.releases[impl.release]!;
-                if (
-                    actionOwner(manifest, signer).id !==
-                    actionOwner(manifest, { objectType: signer.objectType }).id
-                )
-                    throw new TypeError("The signing action must belong to the source implementation.");
-            }
-            if (signer) {
-                if (!edge.reference) throw new TypeError("A signer needs a sourced grant.");
-                const source = signer;
+                if (actionOwner(manifest, { actionType }).id !== actionOwner(manifest, source).id)
+                    throw new TypeError("The HTTP handler must belong to the source implementation.");
                 const ir = nodeOntology(graph, node);
                 const property = ir.objectTypes
                     .find((t) => t.name === source.objectType)
@@ -121,7 +116,7 @@ export type EgressCheck = (
 ) => Effect.Effect<void, BackendError>;
 
 /** A wake carries no connection to the opening caller. Its authority is
- * checked by the hosted projection and the signer's own action policy. */
+ * checked by the hosted projection and the handler's action policy. */
 export function backgroundEgress(
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
@@ -129,12 +124,13 @@ export function backgroundEgress(
     admit: Admission
 ) {
     if (!node.egress) return;
-    return (verify: EgressCheck, sign: SignRequest) =>
+    return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) =>
         bindEgress(
             node,
             deployment,
             network,
-            () => sign,
+            () => dispatch,
+            () => user,
             admit,
             verify,
             () => Effect.fail(denied())
@@ -167,12 +163,14 @@ export function bindEgress(
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
     network: Transport,
-    signer: () => SignRequest | undefined,
+    dispatch: () => DispatchHttp | undefined,
+    caller: () => string | number | undefined,
     admit: Admission,
     verify: EgressCheck,
     forward: (ref: EgressReference) => ReturnType<OpenEgress>
 ) {
     const open = Effect.fnUntraced(function* (
+        slot: string,
         edge: EgressBinding,
         ref?: EgressReference,
         snapshot?: ReferenceSnapshot
@@ -180,9 +178,17 @@ export function bindEgress(
         if (deployment.egress !== network.version || !network.permits(edge))
             return yield* failure("InvalidConfiguration", "Egress approval changed. Redeploy before use.");
         const { origin } = edge;
-        const auth = typeof edge.authorization === "object" ? edge.authorization : undefined;
-        if (auth && (auth.objectType !== ref?.source?.objectType || auth.property !== ref?.source?.property))
+        const { handler } = edge;
+        const source = handler?.source;
+        if (
+            source &&
+            (source.objectType !== ref?.source?.objectType || source.property !== ref?.source?.property)
+        )
             return yield* denied();
+        const invoke = (exchange: HttpDispatch) => {
+            const apply = dispatch();
+            return handler && apply ? apply(handler.actionType, exchange, caller()) : Effect.fail(denied());
+        };
         const check = ref ? verify(ref, snapshot) : Effect.void;
         yield* admit(check);
         const scope = yield* Effect.scope;
@@ -193,31 +199,18 @@ export function bindEgress(
                 ? Effect.fail(failure("SessionExpired", "The egress handle expired."))
                 : check
         );
-        const credential = Effect.fnUntraced(function* (
-            mode: "sign" | "refresh" | "check",
-            version?: string
-        ) {
-            const apply = signer();
-            if (!auth || !apply || !ref?.source) return yield* denied();
-            const value = yield* apply(auth.actionType, {
-                slot: ref.egress,
-                key: ref.source.primaryKey,
-                mode,
-                ...(version !== undefined && { version }),
-            }).pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(signed, { onExcessProperty: "error" })),
-                Effect.mapError(() => failure("Unauthenticated", "Connection authentication required."))
-            );
-            // A refresh may have suspended while the caller lost access.
-            yield* active;
-            if (mode === "check" && value.version !== version) return yield* denied();
-            return value;
+        const describe = (path: string, method: EgressMethod, headers: Headers): HttpRequest => ({
+            slot,
+            source: ref?.source,
+            path,
+            method,
+            headers: Object.fromEntries(headers),
         });
         const fetch: OpenedEgress["fetch"] = (path, options) =>
             admit(
                 Effect.gen(function* () {
                     const abort = new AbortController();
-                    const outgoing = yield* Effect.try({
+                    const incoming = yield* Effect.try({
                         try: () =>
                             egressRequest(
                                 origin,
@@ -228,67 +221,123 @@ export function bindEgress(
                             ),
                         catch: invalid,
                     });
-                    yield* active;
-                    if (outgoing.signal.aborted) return yield* unreachable();
-                    const send = Effect.fnUntraced(function* (header?: string) {
-                        if (header)
-                            yield* Effect.try({
-                                try: () => outgoing.headers.set("authorization", header),
-                                catch: invalid,
-                            });
+                    const discard = Effect.fnUntraced(function* (result: Response) {
+                        yield* Effect.promise(async () => {
+                            await result.body?.cancel().catch(() => {});
+                        });
+                    });
+                    let latest: Response | undefined;
+                    let attempts = 0;
+                    const forward = Effect.fnUntraced(function* (init: HttpForward) {
+                        if (
+                            attempts++ &&
+                            (attempts > 4 || incoming.body || !["GET", "HEAD"].includes(incoming.method))
+                        )
+                            return yield* invalid();
+                        if (latest) {
+                            yield* discard(latest);
+                            latest = undefined;
+                        }
+                        const outgoing = yield* Effect.try({
+                            try: () => {
+                                if (!handler) return incoming;
+                                const headers = new Headers(incoming.headers);
+                                for (const [key, value] of Object.entries(init.headers ?? {}))
+                                    headers.set(key, value);
+                                return egressRequest(
+                                    origin,
+                                    { ...edge, handler: undefined },
+                                    incoming.signal,
+                                    init.path ?? path,
+                                    { method: options?.method, body: incoming.body, headers }
+                                );
+                            },
+                            catch: invalid,
+                        });
+                        // Handler code can await arbitrary work. Validate again at the actual handoff.
+                        yield* active;
                         if (outgoing.signal.aborted) return yield* unreachable();
-                        return yield* Effect.suspend(() => network.fetch(outgoing)).pipe(
+                        latest = yield* Effect.suspend(() => network.fetch(outgoing)).pipe(
                             Scope.provide(scope),
                             Effect.flatMap(response),
                             Effect.mapError(unreachable),
                             Effect.catchDefect(() => Effect.fail(unreachable())),
                             Effect.onInterrupt(() => Effect.sync(() => abort.abort()))
                         );
+                        return { status: latest.status, headers: Object.fromEntries(latest.headers) };
                     });
-                    if (!auth) return yield* send();
-                    const first = yield* credential("sign");
-                    const result = yield* send(first.authorization);
-                    if (result.status !== 401) return result;
-                    yield* Effect.promise(async () => {
-                        await result.body?.cancel().catch(() => {});
-                    });
-                    const fresh = yield* credential("refresh", first.version);
-                    // Never replay mutations or an already consumed body.
-                    if (outgoing.method !== "GET" && outgoing.method !== "HEAD")
-                        return yield* failure("Unauthenticated", "Renewed credentials. Retry the request.");
-                    return yield* send(fresh.authorization);
+                    const run = handler
+                        ? invoke({
+                              event: {
+                                  ...describe(path, options?.method ?? "GET", incoming.headers),
+                                  kind: "fetch",
+                              },
+                              forward,
+                          })
+                        : Effect.asVoid(forward({}));
+                    const result = () => latest;
+                    yield* run.pipe(
+                        Effect.andThen(active),
+                        Effect.onError(() => Effect.suspend(() => (latest ? discard(latest) : Effect.void)))
+                    );
+                    return result() ?? (yield* denied());
                 })
             );
         const webSocket: OpenedEgress["webSocket"] = (path) =>
             Effect.gen(function* () {
                 const connect = network.createWebSocket;
                 if (!edge.webSocket || !connect) return yield* invalid();
-                const url = yield* Effect.try({
-                    try: () => {
-                        const url = egressUrl(origin, edge, path);
-                        url.protocol = "wss:";
-                        return url.href;
-                    },
+                const address = (value: string) =>
+                    Effect.try({
+                        try: () => {
+                            const url = egressUrl(origin, edge, value);
+                            url.protocol = "wss:";
+                            return url.href;
+                        },
+                        catch: invalid,
+                    });
+                yield* address(path);
+                const request = describe(path, "GET", new Headers());
+                let upgrade: HttpUpgrade | undefined;
+                const handshake = () => upgrade;
+                if (handler) {
+                    yield* admit(
+                        active.pipe(
+                            Effect.andThen(
+                                invoke({
+                                    event: { ...request, kind: "webSocket" },
+                                    upgrade: (input) =>
+                                        Effect.suspend(() => {
+                                            if (upgrade) return Effect.fail(invalid());
+                                            upgrade = input;
+                                            return Effect.void;
+                                        }),
+                                })
+                            )
+                        )
+                    );
+                    if (!handshake()) return yield* denied();
+                }
+                const selected = handshake() ?? {};
+                const url = yield* address(selected.path ?? path);
+                const headers = yield* Effect.try({
+                    try: () => new Headers(selected.headers),
                     catch: invalid,
                 });
-                const handshake = auth
-                    ? yield* admit(active.pipe(Effect.andThen(credential("sign"))))
-                    : undefined;
+                for (const key of headers.keys())
+                    if (!edge.requestHeaders?.includes(key)) return yield* invalid();
+                const { state, protocols } = selected;
                 const remote = yield* admit(
                     active.pipe(
                         Effect.andThen(() =>
-                            // Register ownership inside the admission lock. An interruption
-                            // before the channel installs its listeners must still close it.
                             Effect.acquireRelease(
                                 Effect.suspend(() =>
-                                    connect(
-                                        url,
-                                        handshake?.protocols
-                                            ? { protocols: handshake.protocols }
-                                            : handshake
-                                              ? { authorization: handshake.authorization }
-                                              : {}
-                                    )
+                                    connect(url, {
+                                        ...(protocols && { protocols }),
+                                        ...(!headers.keys().next().done && {
+                                            headers: Object.fromEntries(headers),
+                                        }),
+                                    })
                                 ).pipe(
                                     Effect.mapError(unreachable),
                                     Effect.catchDefect(() => Effect.fail(unreachable()))
@@ -300,9 +349,23 @@ export function bindEgress(
                     )
                 );
                 const channel = yield* socketChannel(remote, lifetime.signal);
-                const allowed = handshake
-                    ? active.pipe(Effect.andThen(credential("check", handshake.version)), Effect.asVoid)
-                    : active;
+                const allowed =
+                    state === undefined
+                        ? active
+                        : active.pipe(
+                              Effect.andThen(() =>
+                                  invoke({
+                                      event: { ...request, kind: "check", state },
+                                      // The handler has to affirm the handshake's continued validity.
+                                      // Don't expose any reason from its private authority to the client.
+                                  }).pipe(
+                                      Effect.mapError(() =>
+                                          failure("Unauthenticated", "The socket is no longer authorized.")
+                                      )
+                                  )
+                              ),
+                              Effect.andThen(active)
+                          );
                 yield* admit(allowed).pipe(Effect.onError(() => Effect.ignore(channel.close())));
                 return guardSocket(channel, (work) => admit(allowed.pipe(Effect.andThen(work))));
             });
@@ -310,14 +373,14 @@ export function bindEgress(
     });
     const fixed: Record<string, ReturnType<OpenEgress>> = Object.create(null);
     const bindings = node.egress ?? {};
-    for (const [slot, edge] of Object.entries(bindings)) if (!edge.reference) fixed[slot] = open(edge);
+    for (const [slot, edge] of Object.entries(bindings)) if (!edge.reference) fixed[slot] = open(slot, edge);
     const sourced: OpenEgress = (value, snapshot) =>
         Schema.decodeUnknownEffect(SourcedEgressReference)(value).pipe(
             Effect.mapError(denied),
             Effect.flatMap(({ egress, source }) => {
                 const edge = Object.hasOwn(bindings, egress) && bindings[egress];
                 const ref = Object.freeze({ egress, source: Object.freeze(source) });
-                if (edge) return edge.reference ? open(edge, ref, snapshot) : Effect.fail(denied());
+                if (edge) return edge.reference ? open(egress, edge, ref, snapshot) : Effect.fail(denied());
                 // A composition or cache may narrow its upstream's policy. Each layer
                 // must still grant the property at dispatch, including the authority.
                 const check = verify(ref, snapshot);
