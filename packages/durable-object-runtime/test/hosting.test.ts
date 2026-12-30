@@ -211,9 +211,17 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 expect(yield* Effect.promise(() => stub.workflowStatuses("bob"))).toEqual([]);
                 yield* append("approval", "accept");
                 yield* coldWake;
-                expect(yield* third).toEqual("acknowledged");
+                // The approval action and a durable checkpoint must survive
+                // independent of the request, the watcher and the JS heap.
+                expect(yield* third).toEqual("acknowledged!");
+                const reviews = Effect.map(again.backend.query(objectSubset("Credit")), ({ rows }) =>
+                    rows.filter((r) => r.key === "review/3").map((r) => r.value.author)
+                );
+                expect(yield* reviews).toEqual(["service"]);
                 yield* Effect.promise(() => evictDurableObject(stub));
                 expect(yield* Effect.promise(() => stub.workflowStatuses("service"))).toEqual(["completed"]);
+                expect(yield* third).toEqual("acknowledged!");
+                expect(yield* reviews).toEqual(["service"]);
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );

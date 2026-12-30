@@ -1,7 +1,7 @@
 import { onEnter } from "@party-stack/ontology-spec";
 import { implementation, schema as s } from "@party-stack/ontology-spec";
-import { createOntology, updateObject, subscribe } from "@party-stack/ontology-spec/program";
-import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
+import { createOntology, updateObject, subscribe, lookup } from "@party-stack/ontology-spec/program";
+import { concat, eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { workflow, workflowRun } from "@party-stack/workflows";
@@ -117,7 +117,7 @@ const held = queryBuilder<typeof owned.Type>()
 export const release = buildModule(
     implementation(owned, {
         actionTypes: {
-            review: workflow(({ query, waitFor, applyAction, parameters }) => {
+            review: workflow(({ query, waitFor, applyAction, parameters, atomic }) => {
                 waitFor(
                     query
                         .from({ c: "Credit" })
@@ -125,6 +125,13 @@ export const release = buildModule(
                         .select(({ c }) => ({ id: c.id }))
                 );
                 applyAction("acknowledge", parameters);
+                atomic(({ updateObject, createObject }) => [
+                    updateObject(parameters.run, { text: concat(lookup(parameters.run).text, "!") }),
+                    createObject("Credit", {
+                        id: concat("review/", parameters.run),
+                        author: "service",
+                    }),
+                ]);
             }),
         },
         objects: {

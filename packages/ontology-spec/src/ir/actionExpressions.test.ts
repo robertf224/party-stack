@@ -94,3 +94,40 @@ test("action clocks and UUIDs remain unavailable to query plans", () => {
         );
     }
 });
+
+test.each([
+    [q.concat(q.literal("review/"), q.input("ref")), true],
+    [q.length(q.input("ref")), true],
+    [q.like(q.input("ref"), q.literal("a%")), true],
+    [q.add(q.input("ref"), q.literal(1)), false],
+] as const)("scalar expressions use the referenced type's primary key %#", (expression, stringKey) => {
+    const ref = parameter("ref", Type.objectReference("Item"));
+    for (const string of [true, false]) {
+        const ir: OntologyIR = {
+            ...definition(expression),
+            objectTypes: [
+                {
+                    name: "Item",
+                    displayName: "Item",
+                    pluralDisplayName: "Items",
+                    primaryKey: "id",
+                    properties: [parameter("id", string ? Type.string() : Type.integer())],
+                },
+            ],
+            actionTypes: [
+                {
+                    name: "save",
+                    displayName: "Save",
+                    logic: [],
+                    parameters: [ref, { ...parameter("result", Type.unknown()), defaultValue: expression }],
+                },
+            ],
+        };
+        expect(validate(ir).kind).toBe(string === stringKey ? "ok" : "err");
+        const issues = q.validateQueryDocument(ir, {
+            inputs: [ref],
+            select: [q.selectField("result", expression)],
+        });
+        expect(issues.length === 0).toBe(string === stringKey);
+    }
+});

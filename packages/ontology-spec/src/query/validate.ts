@@ -130,8 +130,8 @@ export function analyzeQueryDocument(
         }
         return value;
     };
-    const isNumeric = (type: TypeDef) =>
-        ["integer", "float", "double", "unknown"].includes(resolve(type).kind);
+    // Scalar operators see a reference's encoded primary key. Keep the
+    // target itself for lookup, edits and comparisons between references.
     const identity = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         const resolved = resolve(type);
         if (resolved.kind !== "objectReference") return resolved;
@@ -140,6 +140,8 @@ export function analyzeQueryDocument(
         const key = object?.properties.find((p) => p.name === object.primaryKey)?.type;
         return key ? identity(key, new Set([...seen, resolved.value.objectType])) : unknown;
     };
+    const isNumeric = (type: TypeDef) =>
+        ["integer", "float", "double", "unknown"].includes(identity(type).kind);
     const same = (a: TypeDef, b: TypeDef): boolean => {
         const left = resolve(a),
             right = resolve(b);
@@ -149,15 +151,10 @@ export function analyzeQueryDocument(
             return same(left.value.elementType, right.value.elementType);
         const x = identity(a).kind,
             y = identity(b).kind;
-        return (
-            x === "unknown" ||
-            y === "unknown" ||
-            x === y ||
-            (isNumeric(identity(a)) && isNumeric(identity(b)))
-        );
+        return x === "unknown" || y === "unknown" || x === y || (isNumeric(a) && isNumeric(b));
     };
     const expect = (type: TypeDef, kind: string, path: Path) => {
-        if (![kind, "unknown"].includes(resolve(type).kind)) issue(`Expected a ${kind} expression.`, path);
+        if (![kind, "unknown"].includes(identity(type).kind)) issue(`Expected a ${kind} expression.`, path);
     };
     const orderedKinds = ["string", "boolean", "integer", "float", "double", "date", "timestamp", "unknown"];
     /** While validating a grouped query's select and orderBy: the scope its aggregates read rows in. */
@@ -326,7 +323,7 @@ export function analyzeQueryDocument(
                 return source.kind === "optional" ? Type.optional(type) : type;
             }
             case "length": {
-                const value = resolve(child(e.value.expression, "expression"));
+                const value = identity(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))
                     issue("LENGTH requires a list or string operand.", path);
                 return Type.integer({});
