@@ -2,6 +2,7 @@ import { makeOntologyBackend, objectRead } from "@party-stack/ontology-backend";
 import { queryObjectTypes, retainQueryDemand } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Stream } from "effect";
+import { guardBackend } from "./guardBackend.js";
 import type { ReplicaService } from "./engine.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -41,7 +42,7 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         watch,
         check,
         ...upstream
-    } = options.backend;
+    } = guardBackend(options.backend);
     // Upstream can wake a reader before its edit reaches this replica. Keep
     // that wake for cold queries, and wake again after the local commit. A
     // proxy watch is an invalidation hint, never an out-of-order upstream delta.

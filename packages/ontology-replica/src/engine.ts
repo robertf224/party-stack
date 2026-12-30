@@ -3748,7 +3748,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const result = yield* Effect.result(
             adapter.applyAction(head.invocation).pipe(
                 withTimeout(head.invocation),
-                requests.run,
+                requests.dispatch,
                 Effect.flatMap((receipt) =>
                     Schema.decodeUnknownEffect(ActionReceiptSchema)(receipt).pipe(
                         Effect.mapError(
@@ -7712,7 +7712,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 optimistic: entry.optimistic,
                                 view: clientView(yield* requestedView()),
                             };
-                            yield* requests.run(Effect.suspend(() => source.submit(submission)));
+                            yield* requests.dispatch(Effect.suspend(() => source.submit(submission)));
                         })
                     );
                     if (result._tag === "Failure") {

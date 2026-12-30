@@ -512,6 +512,9 @@ const project = Effect.fnUntraced(function* (
         // inherit the underlying watcher's exactness.
         supports: supports && ((fragment) => ({ ...supports(fragment), watch: "unsupported" })),
         networks: backend.networks,
+        // Projecting an account changes the data a caller sees, not the
+        // number of simultaneous requests its connection can handle.
+        requestBudget: backend.requestBudget,
         supportsIdempotency: backend.supportsIdempotency,
         readLimits: backend.readLimits,
         // A view can introduce authorization reads outside the underlying

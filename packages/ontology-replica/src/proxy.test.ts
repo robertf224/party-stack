@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { queryHandler, requestBudget } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
@@ -572,6 +572,50 @@ test("version checks cover the cache commit even when the upstream token already
                 expect(yield* version).toEqual(installed);
                 token = undefined;
                 expect(yield* version).toBeUndefined();
+            })
+        )
+    );
+});
+
+test("a cold read through stacked cache replicas completes with one upstream request slot", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let reads = 0;
+                const origin = makeOntologyBackend({
+                    ir,
+                    name: "single-slot",
+                    sourceId: "single-slot",
+                    requestBudget: requestBudget(1),
+                    supportsIdempotency: false,
+                    scan: () =>
+                        Effect.sync(() => {
+                            reads++;
+                            return { rows: [{ key: "a", value: { id: "a", count: 1 } }], complete: true };
+                        }),
+                    applyAction: () => Effect.die("unexpected write"),
+                    executeFunction: () => Effect.void,
+                });
+                const layer = Effect.fnUntraced(function* (
+                    namespace: string,
+                    backend: OntologyBackendService
+                ) {
+                    const replica = yield* makeReplica({
+                        namespace,
+                        ir,
+                        backend,
+                        tables: yield* Memory.make(),
+                        startSync: false,
+                        objectCacheGc: false,
+                        execute: () => Effect.void,
+                    });
+                    return yield* makeCachedProxy({ replica, backend });
+                });
+                const parent = yield* layer("parent", origin);
+                const child = yield* layer("child", parent);
+                const result = yield* child.query(subsetFor("a")).pipe(Effect.timeout(1500));
+                expect(result.rows).toEqual([{ key: "a", value: { id: "a", count: 1 } }]);
+                expect(reads).toBe(1);
             })
         )
     );

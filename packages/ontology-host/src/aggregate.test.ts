@@ -180,6 +180,8 @@ test("delegated fragments preserve the narrower limits of the caller and provide
     const { backend: projection } = await Effect.runPromise(
         projectOntologyBackend({ ir: events, surface: events, context: {}, backend })
     );
+    expect(projection.requestBudget).toBeDefined();
+    expect(projection.requestBudget).toBe(backend.requestBudget);
     const result = await Effect.runPromise(
         projection.query(
             { select: [summary] },

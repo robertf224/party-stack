@@ -15,7 +15,7 @@ import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { independentActions, objectAccess, type ObjectAccess, recordKey } from "./actionPlan.js";
-import { makeReplica } from "./testing.js";
+import { makeCachedProxy, makeReplica } from "./testing.js";
 import type { ReplicaOutboxPolicy } from "./policies.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
 
@@ -39,6 +39,7 @@ const problem = (retryable: boolean, unknown = false) =>
 
 const setup = Effect.fnUntraced(function* (options?: {
     readonly budget?: RequestBudget;
+    readonly throughCache?: boolean;
     readonly onRead?: Effect.Effect<void>;
     readonly idempotent?: boolean;
     readonly certified?: boolean;
@@ -102,11 +103,25 @@ const setup = Effect.fnUntraced(function* (options?: {
     const open = (outbox: ReplicaOutboxPolicy = { concurrency: 2, retryDelayMs: 0 }, startSync = false) =>
         Effect.gen(function* () {
             let current: Effect.Success<ReturnType<typeof makeReplica>> | undefined;
+            const server = options?.throughCache
+                ? yield* makeCachedProxy({
+                      backend,
+                      replica: yield* makeReplica({
+                          namespace: "counters-cache",
+                          ir,
+                          backend,
+                          tables: yield* Memory.make(),
+                          execute: () => Effect.void,
+                          startSync: false,
+                          objectCacheGc: false,
+                      }),
+                  })
+                : backend;
             const replica = yield* makeReplica({
                 namespace: "counters",
                 ir,
                 tables,
-                backend,
+                backend: server,
                 startSync,
                 outbox,
                 execute: (tx, invocation) =>
@@ -536,7 +551,7 @@ it.effect(
 );
 
 it.effect(
-    "one finite request budget covers separate queues, cold reads, and receipt reads without charging queue time as an uncertain submission",
+    "direct and cached outboxes wait behind cold reads without charging queue time as an uncertain submission",
     () =>
         Effect.gen(function* () {
             const budget = requestBudget(1);
@@ -547,7 +562,7 @@ it.effect(
                 onRead: Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
             });
             const writer = yield* setup({ budget });
-            const other = yield* setup({ budget });
+            const other = yield* setup({ budget, throughCache: true });
             const r = yield* reader.open();
             const w = yield* writer.open({ concurrency: 4, timeoutMs: 10 });
             const v = yield* other.open({ concurrency: 2, timeoutMs: 10 });

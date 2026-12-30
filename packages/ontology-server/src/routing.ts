@@ -2,7 +2,7 @@ import { BackendError, projectBackendError } from "@party-stack/ontology-backend
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { isBoundOntology } from "@party-stack/ontology-host/projection";
 import { makeAddressMatcher, type AddressParams, type ReplicaHost } from "@party-stack/ontology-host/replica";
-import { replicaBackend } from "@party-stack/ontology-replica/infrastructure";
+import { replicaUpstream } from "@party-stack/ontology-replica/infrastructure";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect, Equal, Hash, Layer, RcMap, Schema, Scope, Stream } from "effect";
 import { Rpc, RpcGroup, RpcSchema } from "effect/rpc";
@@ -79,7 +79,7 @@ export function ontologyUrl(url: string, ontology?: string): string {
 const replicaGeneration = <R>(target: OntologyBindingOptions<R>): OntologyBindingOptions<R> => {
     if (target.kind !== "replica") return target;
     const ir = target.replica.ir;
-    const backend = replicaBackend(target.replica) ?? target.backend;
+    const backend = replicaUpstream(target.replica) ?? target.backend;
     return ir === target.ir && backend === target.backend
         ? target
         : ({ ...target, ir, backend } as OntologyBindingOptions<R>);

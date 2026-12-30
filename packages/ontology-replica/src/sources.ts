@@ -8,7 +8,7 @@ import {
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect } from "effect";
 import { loadContent, type ContentCache, type Request } from "./attachments/content.js";
-import { replicaBackend, replicaContent, replicaController } from "./internal.js";
+import { replicaUpstream, replicaContent, replicaController } from "./internal.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 
@@ -32,7 +32,7 @@ export function querySources(
         const current = readers.get(service);
         if (current) return current;
         const root = service === replica;
-        const remote = root ? backend : service && replicaBackend(service);
+        const remote = root ? backend : service && replicaUpstream(service);
         if (!remote || (!root && !replicaController(service)))
             throw invalid("Pass an open replica as the query source.");
         const value = {

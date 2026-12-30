@@ -7,7 +7,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Platform } from "@party-stack/runtime";
 import { makeTraceCapture } from "@party-stack/runtime/tracing";
 import { Effect, Exit, Scope, Schema, Semaphore, Tracer } from "effect";
-import { replicaBackend } from "./internal.js";
+import { replicaUpstream } from "./internal.js";
 import { makeReplica } from "./make.js";
 import type { ReplicaBackendFactory } from "./make.js";
 import type { ReplicaConfiguration, ReplicaDefinition, ReplicaService } from "./service.js";
@@ -319,7 +319,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                     replica,
                     // A followed definition may build its backend per definition; servers read
                     // the current one from the replica.
-                    backend: replicaBackend(replica) ?? (configuration.backend as OntologyBackendService),
+                    backend: replicaUpstream(replica) ?? (configuration.backend as OntologyBackendService),
                     runtime,
                     traces,
                 };

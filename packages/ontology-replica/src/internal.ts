@@ -16,7 +16,7 @@ export const replicaController = (replica: PublicReplica): ReplicaService =>
 
 /** The backend the replica's current engine syncs with, when it has one. A replica that
  * follows its definition may build a new backend for each definition. */
-export const replicaBackend = (replica: PublicReplica) =>
+export const replicaUpstream = (replica: PublicReplica) =>
     (
         replica as unknown as {
             readonly [upstream]?: import("@party-stack/ontology-backend").OntologyBackendService;

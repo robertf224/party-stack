@@ -1,5 +1,6 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, requestBudget, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { makeReplica } from "@party-stack/ontology-replica";
 import { makeReplicaPartitionCatalog } from "@party-stack/ontology-replica/registry";
 import { schema as s } from "@party-stack/ontology-spec";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
@@ -18,6 +19,7 @@ import {
 import { Effect, Layer, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplicaHost } from "./managed.js";
+import { replicaBackend } from "./replica.js";
 import type { StoredReplicaPartition } from "@party-stack/ontology-replica/registry";
 
 const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
@@ -324,5 +326,39 @@ test("a guest requires a contract verified for this account and loses old sessio
             yield* fresh.backend.speculative!.openClient();
             expect(yield* Effect.isFailure(open)).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)), Effect.timeout(5000))
+    );
+});
+
+test("a child can call a function through a local replica on a single-slot connection", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const definition = s.ontology({
+                    functions: { greeting: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+                });
+                const origin = {
+                    ...(yield* ownedFixture({
+                        ir: definition,
+                        tables: yield* Memory.make(),
+                        namespace: "function-origin",
+                        mutators: {},
+                    })),
+                    executeFunction: () => Effect.succeed("hello"),
+                    requestBudget: requestBudget(1),
+                };
+                const device = (namespace: string, backend: OntologyBackendService) =>
+                    makeReplica({
+                        definition: { kind: "static", ir: definition },
+                        context: {},
+                        backend,
+                    }).pipe(
+                        Effect.provide(MemoryRuntime.layer),
+                        Effect.provideService(RuntimePartition, { owner: "alice", namespace })
+                    );
+                const parent = yield* device("parent", origin);
+                const child = yield* device("child", replicaBackend(parent, origin));
+                expect(yield* child.executeFunction("greeting", {}).pipe(Effect.timeout(1500))).toBe("hello");
+            })
+        )
     );
 });

@@ -50,7 +50,10 @@ export function guardBackend(
         requests.run(guard(operation, request));
     return {
         ...backend,
-        requestBudget: requests,
+        // These reads already enter the upstream queue. A child must have
+        // independent capacity while waiting on a cache miss, including the
+        // background limiter. Writes still go straight to the upstream queue.
+        requestBudget: { ...requestBudget(requests.concurrency), dispatch: requests.dispatch },
         ...(backend.check && {
             check: (document) => {
                 const check = backend.check!(document);
