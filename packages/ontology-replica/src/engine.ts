@@ -150,7 +150,7 @@ import {
     type DefinitionResetPlan,
 } from "./reset.js";
 import { adaptRow, type RowReader, type RowRewrite } from "./rowRewrite.js";
-import { superviseWatch } from "./watch.js";
+import { superviseWatch, whileOnline } from "./watch.js";
 import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
 import { compareCursors } from "@party-stack/ontology-storage/query";
@@ -672,7 +672,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             scopeTypes.some((name) => !options.ir.objectTypes.some((type) => type.name === name)))
     )
         return yield* fault("InvalidConfiguration", "A scoped journal must declare known object types.");
-    const connectivity = options.connectivity ?? alwaysOnlineConnectivity;
+    const network = options.connectivity ?? alwaysOnlineConnectivity;
+    // Connectivity describes the monitored link. A direct local owner has
+    // no network dependency even if that link is down. A remote parent
+    // obeys the same reachability and reconnection rules as an authority.
+    const connectivity = adapter.networks?.length === 0 ? alwaysOnlineConnectivity : network;
     const connection = options.connection;
     const canSync = Effect.gen(function* () {
         return (yield* connectivity.online) && (!connection || connection.state.status === "active");
@@ -1954,8 +1958,30 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* clearActionRoots(tx, id);
         if (options.blobs) yield* options.blobs.in(tx).release(blobOwner(id));
     });
+    // Roots are keyed by [invocation, row identity or canonical query]. Read
+    // them once per rebase, then diff within this same transaction. Never
+    // retain this index across transactions, restarts or schema migrations.
+    type ActionRoots = { rows: Set<Key>; queries: Set<Key> };
+    const readActionRoots = Effect.fnUntraced(function* (tx: Transaction, entries: readonly PendingAction[]) {
+        const byAction = new Map<string, ActionRoots>();
+        for (const entry of entries) {
+            if (entry.state === "blocked") break;
+            byAction.set(entry.invocation.id, { rows: new Set(), queries: new Set() });
+        }
+        const filter =
+            byAction.size === entries.length ? {} : { where: inArray(field("action"), [...byAction.keys()]) };
+        for (const { key, value } of yield* tx.query(actionRows, filter))
+            byAction.get(value.action)?.rows.add(key);
+        for (const { key, value } of yield* tx.query(actionQueries, filter))
+            byAction.get(value.action)?.queries.add(key);
+        return byAction;
+    });
     // One action stages its changes in memory. A rejected action cannot leave partial overrides.
-    const replay = Effect.fn("Replica.replay")(function* (tx: Transaction, entry: PendingAction) {
+    const replay = Effect.fn("Replica.replay")(function* (
+        tx: Transaction,
+        entry: PendingAction,
+        previousRoots?: ActionRoots
+    ) {
         const staged = new Map<string, { type: string; key: Key; value?: ObjectValue }>();
         const keys = new Map<string, { objectType: string; key: Key }>();
         const queries = new Map<string, CompiledSubset>();
@@ -2052,20 +2078,24 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             .pipe(
                 Effect.onExit((exit) =>
                     Effect.gen(function* () {
-                        // Failure keeps previous dependencies and partial reads. A
-                        // successful rebase atomically replaces its roots with the new set.
-                        if (Exit.isSuccess(exit)) yield* clearActionRoots(tx, entry.invocation.id);
-                        for (const [id, row] of keys)
-                            yield* tx.put(actionRows, JSON.stringify([entry.invocation.id, id]), {
-                                action: entry.invocation.id,
-                                ...row,
-                                identity: id,
-                            });
-                        for (const [id, subset] of queries)
-                            yield* tx.put(actionQueries, JSON.stringify([entry.invocation.id, id]), {
-                                action: entry.invocation.id,
-                                subset,
-                            });
+                        // A failed prediction retains both old and newly read
+                        // dependencies. Only successful replay can release old ones.
+                        const action = entry.invocation.id;
+                        if (!previousRoots && Exit.isSuccess(exit)) yield* clearActionRoots(tx, action);
+                        for (const [id, row] of keys) {
+                            const key = JSON.stringify([action, id]);
+                            if (!previousRoots?.rows.delete(key))
+                                yield* tx.put(actionRows, key, { action, ...row, identity: id });
+                        }
+                        for (const [id, subset] of queries) {
+                            const key = JSON.stringify([action, id]);
+                            if (!previousRoots?.queries.delete(key))
+                                yield* tx.put(actionQueries, key, { action, subset });
+                        }
+                        if (previousRoots && Exit.isSuccess(exit)) {
+                            for (const key of previousRoots.rows) yield* tx.delete(actionRows, key);
+                            for (const key of previousRoots.queries) yield* tx.delete(actionQueries, key);
+                        }
                     })
                 ),
                 Effect.ensuring(
@@ -2085,15 +2115,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const invocation = resolved ? { ...entry.invocation, parameters: resolved } : entry.invocation;
         if (options.blobs)
             yield* options.blobs.in(tx).retain(blobOwner(invocation.id), attachmentIds(invocation));
+        const prediction =
+            entry.optimistic && (staged.size > 0 || predictors.has(invocation.name)) ? "applied" : "none";
+        // Replaying the overlay can change its rows without changing the
+        // submission. Do not rewrite its parameters, receipt or indexes then.
+        if (
+            invocation === entry.invocation &&
+            entry.prediction === prediction &&
+            entry.predictionFailure === undefined &&
+            entry.predictionMessage === undefined
+        )
+            return entry;
         const { predictionFailure: _failure, predictionMessage: _message, ...previous } = entry;
-        return {
-            ...previous,
-            invocation,
-            prediction:
-                entry.optimistic && (staged.size > 0 || predictors.has(invocation.name))
-                    ? ("applied" as const)
-                    : ("none" as const),
-        };
+        return { ...previous, invocation, prediction } satisfies PendingAction;
     });
     // Source prediction: keep the invocation exactly as requested (the source resolves
     // its defaults) and retain its staged attachments until it is forwarded.
@@ -2202,7 +2236,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 if ((overlayWrites.get(type) ?? 0) === writes.get(type)) overlaysInUse.delete(type);
         });
         let blocked = false;
-        for (const entry of yield* pendingIn(tx)) {
+        const pending = yield* pendingIn(tx);
+        let dependencies: Map<string, ActionRoots> | undefined;
+        for (const entry of pending) {
             if (blocked || entry.state === "blocked") {
                 blocked = true;
                 // Not replayed while the queue is stopped at a blocked action: it is no
@@ -2221,9 +2257,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     entry.predictionFailure === "SchemaMismatch")
             )
                 continue;
-            const result = yield* Effect.result(boundary(replay(tx, entry)));
+            dependencies ??= yield* readActionRoots(tx, pending);
+            const result = yield* Effect.result(
+                boundary(replay(tx, entry, dependencies.get(entry.invocation.id)))
+            );
             if (result._tag === "Success") {
-                yield* tx.put(outbox, entry.invocation.id, result.success);
+                if (result.success !== entry) yield* tx.put(outbox, entry.invocation.id, result.success);
                 continue;
             }
             // Only the local prediction is dropped: the action stays pending and is still
@@ -6311,6 +6350,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           })
                         : Effect.void,
             }).pipe(
+                whileOnline(connectivity),
                 Effect.withSpan("Replica.watchSubset", {
                     root: true,
                     attributes: { activity: "subscription", objectType: copy.objectType },
@@ -6346,13 +6386,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 if (!deliveryActive) return;
                 if (parentSession) yield* awaitAuthentication;
-                else if (!(yield* canSync)) return;
+                if (!(yield* canSync)) return;
                 // Subscribe before inspecting state: installation can finish between
                 // the read and the wait. Readiness is scoped, not a ten-second IO budget.
                 const updates = yield* PubSub.subscribe(events);
                 for (;;) {
                     if (parentSession) yield* awaitAuthentication;
-                    else if (!(yield* canSync)) return;
+                    if (!(yield* canSync)) return;
                     if (replicationError?.recovery === "stop")
                         return yield* fault(replicationError.kind, replicationError.message);
                     const refused = subset && deliveredFailures.get(subsetKey(subset));
@@ -7088,7 +7128,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           lastFrame: deliveryProgress.lastFrame,
                       }
                     : undefined,
-                networkOnline: yield* connectivity.online,
+                networkOnline: yield* network.online,
                 authentication: connection?.state,
                 definition: { hash: schemaHash },
                 ...diagnostics.snapshot(),
@@ -7320,7 +7360,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.map((ids) => ids.length)
         ),
         refreshParent: Effect.fn("Replica.refreshParent")(function* (source: BoundParent) {
-            if (connection && connection.state.status !== "active") return;
+            if (!(yield* canSync)) return;
             const session = yield* sessionFor(source);
             const read = Effect.fnUntraced(function* (lease: ClientSession) {
                 return yield* source.read(
@@ -7586,7 +7626,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         forwardParentActions: Effect.fn("Replica.forwardParentActions", { root: true })(
             function* (source: BoundParent) {
                 yield* open;
-                if (connection && connection.state.status !== "active") return;
+                if (!(yield* canSync)) return;
                 yield* Effect.annotateCurrentSpan("stage", "open-parent-session");
                 if (replicationError?.recovery === "stop")
                     return yield* fault(replicationError.kind, replicationError.message);
@@ -7610,7 +7650,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     yield* service.refreshParent(source);
                 const session = yield* sessionFor(source);
                 for (;;) {
-                    if (connection && connection.state.status !== "active") return;
+                    if (!(yield* canSync)) return;
                     yield* Effect.annotateCurrentSpan("stage", "claim-action");
                     const entry = yield* access(
                         tables.transaction((tx) =>
@@ -8450,6 +8490,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     onValue: () => wakeState,
                     onError: service.reportWatchFailure,
                 }).pipe(
+                    whileOnline(connectivity),
                     Effect.withSpan("Replica.watchChanges", {
                         root: true,
                         attributes: { activity: "subscription" },
@@ -8537,7 +8578,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 )
             )
         );
-    yield* Stream.runForEach(connectivity.changes, () => localNotify.pipe(Effect.andThen(wake))).pipe(
+    yield* Stream.runForEach(network.changes, () => localNotify.pipe(Effect.andThen(wake))).pipe(
         Effect.forkScoped
     );
     let initialConnectionState = true;

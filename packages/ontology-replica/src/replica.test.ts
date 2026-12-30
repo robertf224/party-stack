@@ -7,6 +7,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { INTERNET } from "@party-stack/runtime";
 import { Effect, Deferred, Scope, Exit, Result, Stream } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica, type ReplicaService } from "./testing.js";
@@ -67,6 +68,7 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
                 let requests = 0;
                 const remote: OntologyBackendService = {
                     ...backend,
+                    networks: [INTERNET],
                     query: queryHandler(backend.query, (subset) =>
                         Effect.suspend(() => {
                             requests++;

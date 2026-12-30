@@ -6,6 +6,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { makeReplica } from "../testing.js";
+import { withProgress } from "./progress.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 
 // Oracle: the source's own history. Under any interleaving of source edits, clock
@@ -431,10 +432,17 @@ export const run = (scenario: typeof Scenario.Type) =>
             setTime: (timestamp) => source.setTime(timestamp),
             withLive: (effect) => source.withLive(effect),
         };
-        return yield* simulate(scenario, source, device).pipe(Effect.provideService(Clock.Clock, clock));
+        return yield* withProgress((progress) => simulate(scenario, source, device, progress)).pipe(
+            Effect.provideService(Clock.Clock, clock)
+        );
     });
 
-const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: { skew: number }) =>
+const simulate = (
+    scenario: typeof Scenario.Type,
+    source: Clock.Clock,
+    device: { skew: number },
+    progress: Effect.Effect<void>
+) =>
     Effect.scoped(
         Effect.gen(function* () {
             const bound = scenario.stale ? maxStaleAgeMs : maxCoverageAgeMs;
@@ -801,13 +809,6 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             (committedAt.get(entry.invocation.id) ?? Infinity) <= row.version
                         )
                             fail(`${id}: ${entry.invocation.id} applied twice over version ${row.version}`);
-                }
-            });
-            // Let forked reads, passes and background fibers run at the current instant.
-            const progress = Effect.gen(function* () {
-                for (let step = 0; step < 40; step++) {
-                    yield* TestClock.adjust(0);
-                    yield* Effect.yieldNow;
                 }
             });
             // Each enqueued action's wait, as an application awaits it.

@@ -604,3 +604,46 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
         ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"))
     );
 });
+
+test("dropping a link retires watches and reconnect repairs the gap without waiting for a retry", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let attempts = 0;
+                let active = 0;
+                const f = yield* fixture(
+                    () =>
+                        Effect.acquireRelease(
+                            Effect.sync(() => {
+                                attempts++;
+                                active++;
+                                return Stream.never;
+                            }),
+                            () =>
+                                Effect.sync(() => {
+                                    active--;
+                                })
+                        ),
+                    { startSync: true }
+                );
+                yield* f.replica.demand(subset);
+                yield* f.replica.syncSubset(subset);
+                expect(f.loads).toBe(1);
+                expect(active).toBe(1);
+                yield* f.network.set(false);
+                yield* TestClock.adjust(0);
+                expect(active).toBe(0);
+                f.edit(7);
+                yield* TestClock.adjust("10 minutes");
+                expect(attempts).toBe(1);
+                expect(f.loads).toBe(1);
+                expect((yield* f.replica.get("Item", "a"))?.value).toBe(0);
+                yield* f.network.set(true);
+                yield* TestClock.adjust(0);
+                yield* f.replica.syncSubset(subset);
+                expect(attempts).toBe(2);
+                expect(active).toBe(1);
+                expect((yield* f.replica.get("Item", "a"))?.value).toBe(7);
+            })
+        ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"))
+    ));

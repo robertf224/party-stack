@@ -47,6 +47,7 @@ export const replicaBackend = (
     return {
         ...committed,
         sourceId: replica.sourceId,
+        networks: sessions.networks,
         speculative: sessions.speculative,
         acknowledgeDelivery: {
             committed: backend.acknowledgeDelivery?.committed,

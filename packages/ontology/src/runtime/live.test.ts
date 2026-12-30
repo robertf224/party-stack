@@ -1,10 +1,10 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { liveQueryHandler, queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, ActionLogicStep, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { INTERNET, MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asPlatformLayer } from "@party-stack/runtime/testing";
 import { defineRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Effect, Exit, Scope, Layer, Deferred } from "effect";
@@ -133,30 +133,29 @@ test("OntologyReplica persists and restores offline projections, exposes local-o
     let online = true;
     const listeners = new Set<(value: boolean) => void>();
     const requests = vi.fn();
+    const remote = <A, E, R>(operation: string, call: () => Effect.Effect<A, E, R>) =>
+        Effect.suspend(() => {
+            requests(operation);
+            if (!online) throw new Error("Offline " + operation);
+            return call();
+        });
     const adapter = () =>
         Effect.succeed<OntologyBackendService>({
             ...backend,
-            query: queryHandler(backend.query, (subset) =>
-                Effect.suspend(() => {
-                    requests();
-                    if (!online) throw new Error("Network load during offline replay");
-                    return backend.query(subset);
-                })
+            // The fixture stores the authority in memory, but this client
+            // reaches it online. Owned backends otherwise live on-device.
+            networks: [INTERNET],
+            liveQuery: liveQueryHandler(backend.liveQuery, (document, options) =>
+                remote("delivery", () => backend.liveQuery!(document, options))
             ),
-            applyAction: (action) =>
-                Effect.suspend(() => {
-                    requests();
-                    if (!online) throw new Error("Offline dispatch");
-                    return backend.applyAction(action);
-                }),
+            query: queryHandler(
+                (document, options) => remote("query", () => backend.query(document, options)),
+                (subset, options) => remote("scan", () => backend.query(subset, options))
+            ),
+            applyAction: (action) => remote("dispatch", () => backend.applyAction(action)),
             changes: {
                 mode: "journal",
-                pull: (query) =>
-                    Effect.suspend(() => {
-                        requests();
-                        if (!online) throw new Error("Offline pull");
-                        return backend.changes!.pull(query);
-                    }),
+                pull: (query) => remote("pull", () => backend.changes!.pull(query)),
             },
         });
     const runtime = defineRuntimeFixture((owner, namespace) => {
@@ -194,26 +193,31 @@ test("OntologyReplica persists and restores offline projections, exposes local-o
         );
         online = false;
         for (const cb of listeners) cb(false);
+        expect(await Effect.runPromise(first.replica.network.online)).toBe(false);
         const before = requests.mock.calls.length;
+        expect(before).toBeGreaterThan(0);
         const action = first.actions.rename!({ note: "one", title: "Offline" });
         void action.catch(() => undefined);
         await vi.waitFor(async () =>
             expect((await Effect.runPromise(first.replica!.get("Note", "one")))?.title).toBe("Offline")
         );
-        expect(requests.mock.calls.length).toBe(before);
+        expect(requests.mock.calls.slice(before)).toEqual([]);
         await first.cleanup();
         const reopened = await createOntologyReplica(settings);
         try {
+            expect(await Effect.runPromise(reopened.replica.network.online)).toBe(false);
             expect((await Effect.runPromise(reopened.replica!.get("Note", "one")))?.title).toBe("Offline");
-            expect(requests.mock.calls.length).toBe(before);
+            expect(requests.mock.calls.slice(before)).toEqual([]);
             expect(reopened.traces?.getSnapshot().some((trace) => trace.name === "Replica.rebase")).toBe(
                 true
             );
             online = true;
             for (const cb of listeners) cb(true);
+            expect(await Effect.runPromise(reopened.replica.network.online)).toBe(true);
             await vi.waitFor(async () =>
                 expect(await Effect.runPromise(replicaController(reopened.replica!).pending)).toEqual([])
             );
+            expect(requests).toHaveBeenCalledWith("dispatch");
             expect((await Effect.runPromise(backend.query(objectSubset("Note")))).rows[0]?.value.title).toBe(
                 "Offline"
             );

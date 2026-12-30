@@ -1,6 +1,7 @@
 import { BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { Clock, Effect, Queue, Random, Ref, Stream } from "effect";
 import { deliveryRecovery } from "./recovery.js";
+import { whileOnline } from "./watch.js";
 import type { ReplicaService } from "./engine.js";
 import type { OntologyBackendService, SpeculativeReplication } from "@party-stack/ontology-backend";
 
@@ -39,6 +40,12 @@ const runParentActions = Effect.fnUntraced(function* (options: {
 }) {
     for (;;) {
         yield* Queue.clear(options.queue);
+        // A link change wakes this queue. Never interrupt an in-flight
+        // submission or mark a parked action as attempted while offline.
+        if (!(yield* options.child.connectivity.online)) {
+            yield* Queue.take(options.queue);
+            continue;
+        }
         // Acceptance has already transferred this action to the parent. Its row
         // delivery may lag; that must not block handing off the next action.
         const first = (yield* options.child.pending).find((entry) => entry.state !== "acknowledged");
@@ -70,6 +77,9 @@ export function bindSession(
     acknowledge: ReplicaService["acknowledgeDelivery"]
 ) {
     return {
+        // A direct session is an in-process hop. The RPC transport sets
+        // its own networks when it forwards this session remotely.
+        networks: [] as const,
         speculative,
         liveQuery: liveQueryHandler(undefined, (query, { delivery: { client, policy, resume } }) =>
             client && open
@@ -303,6 +313,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                 );
             }
         }).pipe(
+            whileOnline(child.connectivity),
             Effect.withSpan("Replica.delivery", { root: true, attributes: { activity: "subscription" } })
         ),
         { startImmediately: true }

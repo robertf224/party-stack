@@ -10,10 +10,12 @@ import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, fieldExpression, inArray, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { INTERNET, makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream, Deferred, Fiber, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { replicaController } from "./internal.js";
+import { connectReplicaDelivery } from "./parent.js";
 import { makeReplica as makePublicReplica } from "./service.js";
 import { systemOntology } from "./systemOntology.js";
 import { sessionFixture as sessions, testSessions } from "./testing.js";
@@ -1111,43 +1113,47 @@ test("invalid replication data stops delivery, exposes a diagnostic and preserve
                 yield* previous.syncOnce;
                 yield* previous.enqueue(action("unsubmitted"));
                 yield* Scope.close(previousScope, Exit.void);
+                const upstream = {
+                    ...owned,
+                    liveQuery: liveQueryHandler(undefined, (selection, settings) =>
+                        owned.liveQuery!(selection, settings).pipe(
+                            Effect.map((subscription) => ({
+                                ...subscription,
+                                frames: subscription.frames.pipe(
+                                    Stream.map((frame) => ({
+                                        ...frame,
+                                        changes: frame.changes.map((change) =>
+                                            change.kind === "put" && change.record.kind === "base"
+                                                ? {
+                                                      ...change,
+                                                      record: {
+                                                          ...change.record,
+                                                          value: {
+                                                              ...change.record.value,
+                                                              id: "wrong-key",
+                                                          },
+                                                      },
+                                                  }
+                                                : change
+                                        ),
+                                    }))
+                                ),
+                            }))
+                        )
+                    ),
+                };
+                // Drive just the delivery worker. Its malformed frame must
+                // leave the outbox intact before dispatch has started.
                 const replica = yield* makeReplica({
                     namespace: "malformed",
                     ir,
                     tables,
                     execute,
-                    connectivity: { online: Effect.succeed(false), changes: Stream.never },
-                    backend: {
-                        ...owned,
-                        liveQuery: liveQueryHandler(undefined, (selection, settings) =>
-                            owned.liveQuery!(selection, settings).pipe(
-                                Effect.map((subscription) => ({
-                                    ...subscription,
-                                    frames: subscription.frames.pipe(
-                                        Stream.map((frame) => ({
-                                            ...frame,
-                                            changes: frame.changes.map((change) =>
-                                                change.kind === "put" && change.record.kind === "base"
-                                                    ? {
-                                                          ...change,
-                                                          record: {
-                                                              ...change.record,
-                                                              value: {
-                                                                  ...change.record.value,
-                                                                  id: "wrong-key",
-                                                              },
-                                                          },
-                                                      }
-                                                    : change
-                                            ),
-                                        }))
-                                    ),
-                                }))
-                            )
-                        ),
-                    },
+                    backend: upstream,
+                    startSync: false,
                 });
                 yield* replica.demand({ objectType: "Counter" });
+                yield* connectReplicaDelivery(replica, upstream);
                 yield* until(
                     replica.status.pipe(Effect.map((status) => status.replicationError?.recovery === "stop"))
                 );
@@ -1751,3 +1757,103 @@ test("retiring a parent ends its delivery streams with an error the child reconn
         )
     );
 });
+
+for (const mode of ["committed", "speculative"] as const)
+    it.effect(
+        `a remote ${mode} subscription parks offline, releases its producer and resumes the queued edit`,
+        () =>
+            Effect.gen(function* () {
+                const authority = yield* setup();
+                yield* authority.applyAction(action("seed"));
+                const network = yield* makeNetworkConnectivity(false);
+                const parent = yield* makeReplica({
+                    namespace: "intermediate",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    backend: authority,
+                });
+                const via = mode === "speculative";
+                const source = replicaStateSource(parent);
+                let opens = 0,
+                    active = 0,
+                    actions = 0,
+                    leases = 0;
+                const backend = {
+                    ...authority,
+                    ...(via &&
+                        testSessions({
+                            ...source,
+                            openClient: (token) =>
+                                Effect.suspend(() => {
+                                    leases++;
+                                    return source.openClient(token);
+                                }),
+                            submit: (request) =>
+                                Effect.suspend(() => {
+                                    actions++;
+                                    return source.submit(request);
+                                }),
+                        })),
+                    networks: [INTERNET],
+                };
+                const child = yield* makeReplica({
+                    ir,
+                    namespace: "handheld",
+                    tables: yield* Memory.make(),
+                    execute,
+                    connectivity: network,
+                    backend: {
+                        ...backend,
+                        applyAction: (request) =>
+                            Effect.suspend(() => {
+                                actions++;
+                                return backend.applyAction(request);
+                            }),
+                        liveQuery: liveQueryHandler(undefined, (query, settings) =>
+                            Effect.gen(function* () {
+                                opens++;
+                                active++;
+                                yield* Effect.addFinalizer(() =>
+                                    Effect.sync(() => {
+                                        active--;
+                                    })
+                                );
+                                return yield* backend.liveQuery!(query, settings);
+                            })
+                        ),
+                    },
+                });
+                yield* child.demand({ objectType: "Counter" });
+                yield* child.syncOnce;
+                yield* TestClock.adjust(10_000);
+                expect({ opens, leases, active }).toEqual({ opens: 0, leases: 0, active: 0 });
+                yield* network.set(true);
+                // Frame digests use asynchronous platform crypto. Wait on
+                // the actual install without advancing a retry timer.
+                const installed = (n: number) =>
+                    TestClock.withLive(
+                        until(
+                            child.confirmed.get("Counter", "one").pipe(Effect.map((row) => row?.count === n))
+                        )
+                    );
+                yield* installed(1);
+                expect(active).toBe(1);
+                yield* network.set(false);
+                yield* TestClock.withLive(until(Effect.sync(() => active === 0)));
+                const before = { opens, leases };
+                yield* child.enqueue(action("during-outage"));
+                yield* child.syncOnce;
+                yield* TestClock.adjust(30_000);
+                expect({ opens, leases }).toEqual(before);
+                expect(actions).toBe(0);
+                expect((yield* child.get("Counter", "one"))?.count).toBe(2);
+                expect((yield* child.pending)[0]).toMatchObject({ state: "queued", attempts: 0 });
+                yield* network.set(true);
+                yield* installed(2);
+                expect(active).toBe(1);
+                expect(actions).toBe(1);
+                expect(yield* child.pending).toEqual([]);
+                expect((yield* child.confirmed.get("Counter", "one"))?.count).toBe(2);
+            })
+    );

@@ -6,6 +6,9 @@ import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import {
+    INTERNET,
+    makeNetworkLinks,
+    networkConnectivity,
     MemoryBlobBytesStore,
     MemoryRuntime,
     Runtime,
@@ -279,7 +282,7 @@ test("a guest requires a contract verified for this account and loses old sessio
                             client: {
                                 ontology: () =>
                                     Effect.succeed({
-                                        backend,
+                                        backend: { ...backend, networks: [INTERNET] },
                                         description: {
                                             version: 3 as const,
                                             contractHash: name === "unverified" ? undefined : contractHash,
@@ -306,6 +309,12 @@ test("a guest requires a contract verified for this account and loses old sessio
             }
             const entry = yield* owner.get("guest");
             const granted = yield* entry.view;
+            // The guest speaks directly to this worker. Its parent's own
+            // upstream being offline cannot prevent opening a local session.
+            const offline = yield* makeNetworkLinks([
+                { kind: "wifi", networks: [INTERNET], available: false },
+            ]);
+            expect(yield* networkConnectivity(offline, granted.backend.networks).online).toBe(true);
             const open = granted.backend.speculative!.openClient();
             yield* open;
             yield* owner.invalidate("guest");

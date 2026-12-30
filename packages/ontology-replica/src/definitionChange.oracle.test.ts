@@ -13,6 +13,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
+import { withProgress } from "./staleCoverage/progress.js";
 import { makeReplica } from "./testing.js";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -203,7 +204,9 @@ const description = (shape: Shape): OntologyDescription => ({
     supportsIdempotency: true,
 });
 
-const run = (scenario: typeof Scenario.Type) =>
+const run = (scenario: typeof Scenario.Type) => withProgress((progress) => simulate(scenario, progress));
+
+const simulate = (scenario: typeof Scenario.Type, progress: Effect.Effect<void>) =>
     Effect.scoped(
         Effect.gen(function* () {
             let violation: string | undefined;
@@ -324,12 +327,6 @@ const run = (scenario: typeof Scenario.Type) =>
                         fail(label + " died: " + Cause.pretty(exit.cause));
                     return exit;
                 });
-            const progress = Effect.gen(function* () {
-                for (let step = 0; step < 40; step++) {
-                    yield* TestClock.adjust(0);
-                    yield* Effect.yieldNow;
-                }
-            });
 
             // Every row served must fit the definition the replica runs.
             const fits = (shape: Shape, objectType: string, row: Record<string, unknown>) => {

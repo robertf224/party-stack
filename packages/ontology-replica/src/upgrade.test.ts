@@ -8,7 +8,7 @@ import { transactionError } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, eq, field, type TablesService } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
-import { makeNetworkConnectivity } from "@party-stack/runtime";
+import { INTERNET, makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect } from "vite-plus/test";
 import { makeReplica as managedReplica } from "./service.js";
@@ -256,7 +256,11 @@ it.effect("the public pin digest follows a rename across an offline restart, wit
         const options = { namespace, tables, network, live: false };
         yield* Effect.scoped(
             Effect.gen(function* () {
-                const replica = yield* managedReplica({ ...options, ir: v1.ontology, backend });
+                const replica = yield* managedReplica({
+                    ...options,
+                    ir: v1.ontology,
+                    backend: { ...backend, networks: [INTERNET] },
+                });
                 yield* replica.demand.pins.update({ set: [download("body"), download("body", "shared")] });
                 expect((yield* replica.demand.pins.list).every((p) => p.ready)).toBe(true);
             })
@@ -264,7 +268,7 @@ it.effect("the public pin digest follows a rename across an offline restart, wit
         const second = yield* ownedFixture({ ...remote, module: contentAndPins });
         const reopen = managedReplica({
             ...options,
-            backend: second,
+            backend: { ...second, networks: [INTERNET] },
             ir: v2.ontology,
             onDefinitionChange: { migrate: contentAndPins },
         });

@@ -1,5 +1,33 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { alwaysOnlineConnectivity, type NetworkConnectivity } from "@party-stack/runtime";
 import { Clock, Effect, Random, Redacted, Scope, Stream } from "effect";
+
+/** A retained producer owns its transport only while the destination is
+ * reachable. Subscribe to the platform's latest-value stream, so reconnects
+ * need no clock tick and a transition during acquisition cannot be lost.
+ * A finite monitor (including local transports) may never change again. */
+export const whileOnline =
+    (network: NetworkConnectivity) =>
+    <E, R>(run: Effect.Effect<void, E, R>) => {
+        if (network === alwaysOnlineConnectivity) return run;
+        const waitFor = (online: boolean) =>
+            network.changes.pipe(
+                Stream.filter((current) => current === online),
+                Stream.runHead,
+                Effect.flatMap((value) => (value._tag === "Some" ? Effect.void : Effect.never))
+            );
+        return Effect.gen(function* () {
+            for (;;) {
+                if (!(yield* network.online)) {
+                    yield* waitFor(true);
+                    continue;
+                }
+                // raceFirst waits for the old scope to unwind, including the
+                // network reader, before another producer can use its cursor.
+                if (yield* Effect.raceFirst(Effect.as(run, true), Effect.as(waitFor(false), false))) return;
+            }
+        });
+    };
 
 /** What one supervised attempt achieved before it ended. */
 export interface WatchAttempt {
