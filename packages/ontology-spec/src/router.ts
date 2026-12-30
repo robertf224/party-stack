@@ -46,17 +46,18 @@ function validateInput(method: string, value: HttpInput) {
     throw new TypeError("Invalid HTTP input.");
 }
 
-export interface HttpRouter {
+type Routes = Readonly<Record<string, HttpEndpoint>>;
+export interface HttpRouter<R extends Routes = Routes> {
     readonly ontology: string;
-    readonly routes: Readonly<Record<string, HttpEndpoint>>;
+    readonly routes: R;
 }
 
 /** Return a portable description. HTTP is reachable only after an explicit
  * mount. The installation supplies a session and the exact authority. */
-export function router<const IR extends OntologyIR>(
-    ontology: IR,
-    routes: Readonly<Record<string, HttpEndpoint<NoInfer<IR>>>>
-): HttpRouter {
+export function router<
+    const IR extends OntologyIR,
+    const R extends Readonly<Record<string, HttpEndpoint<NoInfer<IR>>>>,
+>(ontology: IR, routes: R): HttpRouter<R> {
     if (!ontology.id) throw new TypeError("A router requires an ontology ID.");
     for (const [path, endpoint] of Object.entries(routes)) {
         if (!/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/u.test(path))

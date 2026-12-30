@@ -415,7 +415,7 @@ function bindings<B extends Objects, T extends Types, Id extends string, U exten
     return {
         ...typeBindings(declarations, id),
         user: userExpression as CallerExpression<B, U>,
-        objectReference<N extends keyof B & string>(name: N) {
+        objectReference<N extends keyof B & string>(this: void, name: N) {
             const def = objects[name];
             const pk = def?.fields[def.options.primaryKey];
             const key = pk && resolveType({ types }, pk.ir).kind;

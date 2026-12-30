@@ -10,6 +10,7 @@ import {
     exportedOntology,
     immutableDefinition,
     moduleSlots,
+    router,
     validate,
 } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
@@ -57,7 +58,28 @@ const surface = Schema.Struct({
     functions: Schema.optional(names),
     types: Schema.optional(names),
 });
+const httpInput = Schema.Union([
+    Schema.Literal("url"),
+    Schema.Struct({ query: text }),
+    Schema.Struct({ header: text }),
+    Schema.Struct({ body: names }),
+]);
+const endpoint = {
+    method: Schema.optionalKey(Schema.Literals(["GET", "POST", "PATCH", "PUT", "DELETE"])),
+    parameters: Schema.optionalKey(Schema.Record(text, httpInput)),
+};
+const httpRouter = Schema.Struct({
+    ontology: text,
+    routes: Schema.Record(
+        text,
+        Schema.Union([
+            Schema.Struct({ ...endpoint, actionType: text, idempotencyKey: Schema.optionalKey(httpInput) }),
+            Schema.Struct({ ...endpoint, function: text }),
+        ])
+    ),
+});
 const instance = Schema.Struct({
+    router: Schema.optionalKey(httpRouter),
     parameters: Schema.optionalKey(moduleInterfaceSchema),
     implementation: Schema.Union([
         Schema.Struct({
@@ -262,6 +284,13 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         if (result.kind === "err")
             throw new TypeError("Invalid module " + id + ". " + result.value.map((i) => i.message).join(" "));
         const contract = Object.freeze(nodeContract(graph, id));
+        if (node.router) {
+            if (node.router.ontology !== contract.ontology.id)
+                throw new TypeError("The HTTP router must match its ontology.");
+            // Validate after export projection, including when loading a
+            // customer-supplied graph without the original source builder.
+            router(contract.ontology, node.router.routes);
+        }
         if (
             impl.kind === "upstream" &&
             impl.mode !== "parentObject" &&
@@ -283,6 +312,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             impl.kind === "adapter" &&
             "artifact" in impl &&
             !node.exports &&
+            !node.router &&
             !Object.keys(node.imports).length &&
             !Object.keys(node.locals ?? {}).length &&
             !Object.keys(node.egress ?? {}).length;
@@ -565,6 +595,7 @@ export function build(
             locals,
             version,
             exports: selection,
+            router: routes,
             storage,
             history,
             parameters,
@@ -755,6 +786,7 @@ export function build(
         const semver = bundle?.manifest.version ?? version;
         const node: ReleaseNode = {
             implementation,
+            ...(routes !== undefined && { router: routes }),
             ...(parameters && Object.keys(parameters).length && { parameters: describeModule(parameters) }),
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
@@ -803,6 +835,7 @@ export interface ModuleLock {
                 readonly version?: string;
                 readonly resolution?: string;
                 readonly egress?: ReleaseNode["egress"];
+                readonly router?: ReleaseNode["router"];
                 readonly imports: Readonly<Record<string, string>>;
             }
         >
@@ -827,6 +860,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                                 resolution: fingerprint(node),
                             }),
                             ...(node.egress && { egress: node.egress }),
+                            ...(node.router && { router: node.router }),
                             imports: Object.fromEntries(
                                 Object.entries(node.imports)
                                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

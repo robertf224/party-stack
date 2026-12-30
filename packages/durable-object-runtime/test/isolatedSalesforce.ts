@@ -1,15 +1,21 @@
 import { connectModule } from "@party-stack/connect/server";
-import { compose, egress, implementation, owned, provide, schema as s } from "@party-stack/ontology-spec";
-import { instantiate } from "@party-stack/ontology-spec/program";
-import { eq, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
-import { adapter } from "@party-stack/ontology/module";
-import { makeSalesforceAdapter } from "@party-stack/salesforce-ontology/connect";
-import { Effect } from "effect";
+import {
+    compose,
+    egress,
+    implementation,
+    owned,
+    provide,
+    router,
+    schema as s,
+} from "@party-stack/ontology-spec";
+import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
+import { adapterRelease, installedAdapter } from "@party-stack/ontology/module";
 
 const origin = "https://forms.example.my.salesforce.com";
 const admin = eq(user(), literal("issuer"));
 const members = or(admin, eq(user(), literal("alice")), eq(user(), literal("bob")));
-const { connections } = connectModule({
+const { connections, http } = connectModule({
     serviceUser: "issuer",
     manage: admin,
     use: members,
@@ -55,46 +61,57 @@ const { connections } = connectModule({
     },
 });
 
-// The application supplies one approved account handle. Only the adapter
-// knows which Salesforce operations implement a submission.
-const crm = adapter(
-    "crm",
-    ({ env, egress, context }) =>
-        Effect.gen(function* () {
-            return yield* makeSalesforceAdapter({
-                instanceUrl: "https://forms.example.my.salesforce.com",
-                apiVersion: "65.0",
-                context,
-                egress: yield* egress.open(env.api),
-                select: { objectTypeNames: ["Lead"], actionTypeNames: ["createLead"], functionNames: [] },
-                crudActionTypes: [{ objectType: "Lead", operations: ["create"] }],
-                maxConcurrentRequests: 1,
-            });
-        }),
-    { imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) } }
-);
+// Neither a URL, account credential nor connector code is required to
+// author a form. The installer approves a separate package for this slot.
+const crm = installedAdapter("crm", {
+    imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+});
+const connector = { id: s.string(), implementation: adapterRelease() };
 
 const fields = { id: s.string(), shared: s.optional(s.string()) };
 const forms = s.ontology({
     id: "forms",
     user: s.optional(s.string()),
     objectTypes: {
+        Connector: s.objectType({ primaryKey: "id", properties: connector }),
         Form: s.objectType({ primaryKey: "id", properties: fields, lifecycle: { create: "publish" } }),
         Target: s.objectType({
             primaryKey: "owner",
             properties: { owner: s.string(), data: s.ontologyReference("crm") },
         }),
     },
-    actionTypes: ({ createObject }) => ({
-        publish: s.actionType({ parameters: fields, program: (args) => [createObject("Form", args)] }),
+    actionTypes: (actions) => ({
+        register: s.actionType({
+            parameters: connector,
+            program: (values) => [actions.createObject("Connector", values)],
+        }),
+        publish: s.actionType({
+            parameters: fields,
+            program: (args) => [actions.createObject("Form", args)],
+        }),
         useAccount: s.actionType({
-            parameters: { owner: s.string(), api: s.egressReference("api") },
-            program: ({ owner, api }) => [createObject("Target", { owner, data: instantiate(crm, { api }) })],
+            parameters: {
+                owner: s.string(),
+                api: s.egressReference("api"),
+                connector: actions.objectReference("Connector"),
+            },
+            program: ({ owner, api, connector }) => [
+                actions.createObject("Target", {
+                    owner,
+                    data: instantiate(crm, { api, implementation: lookup(connector).implementation }),
+                }),
+            ],
+            prediction: () => [],
         }),
     }),
     policy: {
         objects: {
             select: [
+                sub("connectors", {
+                    from: { source: { objectType: "Connector" }, binding: "c" },
+                    where: members,
+                    select: [selectField("id", field("c", "id"))],
+                }),
                 sub("forms", {
                     from: { source: { objectType: "Form" }, binding: "f" },
                     where: members,
@@ -114,8 +131,24 @@ const forms = s.ontology({
             ],
         },
         actions: [
+            { actionType: "register", check: admin },
             { actionType: "publish", check: admin },
-            { actionType: "useAccount", check: members, bind: [{ parameter: "owner", expression: user() }] },
+            {
+                actionType: "useAccount",
+                check: members,
+                bind: [{ parameter: "owner", expression: user() }],
+                // A user picks a connector by name. Only this action can read
+                // its approved release and bind it to the caller's account.
+                additionalObjects: {
+                    select: [
+                        sub("configured", {
+                            from: { source: { objectType: "Connector" }, binding: "c" },
+                            where: eq(field("c", "id"), input("connector")),
+                            select: ["id", "implementation"].map((k) => selectField(k, field("c", k))),
+                        }),
+                    ],
+                },
+            },
         ],
     },
 });
@@ -126,4 +159,8 @@ const app = implementation(forms, {
     },
 });
 const deployment = provide(owned(compose({ id: "office", imports: { connections, app } })), { crm });
-export default deployment as ReturnType<typeof provide>;
+// Re-export Connect's callback on the composed ontology. The server
+// chooses its own public origin and supplies the session at mount time.
+export default { ...deployment, router: router(deployment.ontology, http.routes) } as ReturnType<
+    typeof provide
+>;

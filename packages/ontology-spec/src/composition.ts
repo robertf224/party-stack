@@ -616,6 +616,9 @@ export type ModuleNode = (
     | ComposedModule
 ) &
     ModuleComposition & {
+        /** Explicitly export request mappings for this authority. Deploying
+         * a graph cannot make them public. A server selects and mounts them. */
+        readonly router?: import("./router.js").HttpRouter;
         readonly bindings?: Readonly<Record<string, ModuleBinding>>;
         readonly scopes?: readonly symbol[];
         /** Captured dependencies of views. These are never in a handler's imports. */

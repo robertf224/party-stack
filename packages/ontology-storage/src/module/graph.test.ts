@@ -10,6 +10,7 @@ import {
     owned,
     compose,
     projected,
+    router,
     schema as s,
 } from "@party-stack/ontology-spec";
 import { expect, expectTypeOf, test } from "vite-plus/test";
@@ -499,4 +500,31 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
     expect(() => service({ lookup: egress("https://directory.example", { methods: ["POST"] }) })).toThrow(
         /exceeds/
     );
+});
+
+test("a router travels with the deployment, is pinned by review, and sees only public operations", () => {
+    const { exports: _selection, ...authority } = directory;
+    const routes = router(data, { "/audits": { function: "audit" } });
+    const app = build({ ...authority, router: routes });
+    const restored = decodeGraph(encodeGraph(app));
+    expect(restored.nodes[restored.root]?.router).toEqual(routes);
+    expect(app.id).not.toBe(build(authority).id);
+    expect(() =>
+        build(
+            { ...authority, router: router(data, { "/moved": { function: "audit" } }) },
+            { lock: lockfile(app) }
+        )
+    ).toThrow(/lock/i);
+    expect(() => build({ ...directory, router: routes })).toThrow(/function/);
+    expect(() => build({ ...authority, router: { ...routes, ontology: "other" } })).toThrow(/match/);
+
+    const replaceRoutes = (routes: unknown) =>
+        verifyGraph({
+            ...app,
+            nodes: { [app.root]: { ...app.nodes[app.root], router: { ontology: data.id, routes } } },
+        });
+    expect(() => replaceRoutes({ "/audits": { function: "unknown" } })).toThrow(/function/);
+    expect(() => replaceRoutes({ "/audits": { function: "audit", callback: true } })).toThrow();
+    expect(() => replaceRoutes({ "/audits": { function: "audit", method: "GET" } })).toThrow(/GET/);
+    expect(() => replaceRoutes({ "/moved": { function: "audit" } })).toThrow(/digest/);
 });

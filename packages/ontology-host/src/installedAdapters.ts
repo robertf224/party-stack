@@ -34,6 +34,7 @@ function packaged(graph: ReleaseGraph) {
         !("artifact" in impl) ||
         Object.keys(graph.nodes).length !== 1 ||
         root.exports ||
+        root.router ||
         Object.keys(root.imports).length ||
         Object.keys(root.egress ?? {}).length
     )

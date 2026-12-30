@@ -40,6 +40,11 @@ To serve an existing backend directly, use one of the roles below.
 
 A module can export a portable HTTP description alongside its ontology.
 Mount it explicitly on a trusted server. Each request gets a new, authorized view.
+A deployment can ship this description in its release graph. For example,
+`build({ ...ordersApp, router: hooks })` checks the routes against the
+exported operations. The server can mount `graph.nodes[graph.root]!.router!`
+from a verified release. The deployment plan includes the parameter mappings
+for review. Publishing or deploying the graph never opens an HTTP route.
 
 ```ts
 import { mount, serve, installations } from "@party-stack/ontology-server/http";
@@ -79,7 +84,10 @@ must specify their parameters and GET actions require an explicit
 Only a fingerprint of the key is used as the action ID. Retries use ordinary
 action receipt semantics. Use the RPC transport for streams and file uploads.
 
-Hosted Connect exposes a GET at `/callback`. Register the complete
+Connect exports a GET route at `/callback`. When composing it into a larger
+application, use `router(app.ontology, accounts.http.routes)` to check the
+same mappings against the composed surface. Review all inputs before mounting
+a route, particularly any headers forwarded to application code. Register the complete
 `https://shop.example/v1/account/callback` on the OAuth application.
 Start with the normal `beginAuthorization` action. The callback passes
 the URL into `completeAuthorization` under the current account and returns

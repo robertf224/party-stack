@@ -146,17 +146,21 @@ it.effect(
             yield* approve("soon");
             yield* TestClock.adjust(20);
             const decisions = reopened.backend.query(objectSubset("Decision"));
-            // A wake forks delivery. Let the queue commit after the clock moves.
+            // applyAction can commit the Decision before the subscriber
+            // checkpoints its receipt. Await that second commit explicitly.
+            const after = yield* reopened.openExport(audit);
+            const read = after.backend.query(objectSubset("Entry"));
             const settle = (count: number) =>
                 Effect.gen(function* () {
                     for (let n = 0; n < 80; n++) {
-                        if ((yield* decisions).rows.length >= count) return;
+                        const { rows } = yield* read;
+                        if (rows.filter((row) => row.value.status === "completed").length === count)
+                            return rows;
                         yield* TestClock.adjust(0);
                     }
+                    throw new Error("Expected " + count + " completed tickets.");
                 });
-            yield* settle(1);
-            const after = yield* reopened.openExport(audit);
-            const summaries = (yield* after.backend.query(objectSubset("Entry"))).rows;
+            const summaries = yield* settle(1);
             expect(
                 summaries.find((r) => r.key === (receipt.result as { ticket: string }).ticket)?.value
             ).toMatchObject({ status: "completed" });

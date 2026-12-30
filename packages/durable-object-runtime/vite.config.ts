@@ -41,6 +41,7 @@ export default defineLibraryConfig(
                     textBlobBindings: {
                         CONNECTION_GRAPH: "./temp/upstream.graph",
                         SALESFORCE_GRAPH: "./temp/salesforce.graph",
+                        SALESFORCE_ADAPTER: "./temp/salesforce-adapter.graph",
                     },
                 },
                 wrangler: {

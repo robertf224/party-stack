@@ -38,6 +38,7 @@ export interface PlannedModule {
     readonly storage?: StorageLayout;
     readonly history?: OwnedHistory;
     readonly egress?: ReleaseNode["egress"];
+    readonly router?: ReleaseNode["router"];
     readonly functionEgress?: FunctionEgress;
     /** The same binding as the release, plus the resolved private state owner. */
     readonly actionTypes?: Readonly<Record<string, ActionBinding & { readonly owner?: string }>>;
@@ -124,6 +125,7 @@ export function describePlan(
             ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
             ...(node.parameters && { parameters: node.parameters }),
             ...(node.egress && { egress: node.egress }),
+            ...(node.router && { router: node.router }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",
                 ...(impl.storage === "memory"

@@ -41,12 +41,37 @@ action, `instantiate(crm, { api })` takes the handle from an authorized
 `s.ontologyReference("crm")` field. The form can open the saved reference
 to query `Lead` or apply `createLead`. It never receives an OAuth token.
 
-The [worker integration test](../durable-object-runtime/test/isolatedSalesforce.ts)
-installs two forms. A personal form looks up the target belonging to the
-current user. A shared form selects the service account's target. Connect
-authorizes each grant separately, and each caller has a separate local
-view. An absent personal account requires login. There is no implicit
-switch to a service account.
+The connector can also ship after the form. Declare the allowed inputs
+when building the form and supply a separate, reviewed adapter release
+when connecting an account.
+
+```ts
+import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { adapterRelease, installedAdapter } from "@party-stack/ontology/module";
+
+const slot = installedAdapter("crm", {
+    imports: { api: egress({ pathPrefix: "/services/data/v65.0", methods: ["GET", "POST"] }) },
+});
+const connector = { id: s.string(), implementation: adapterRelease() };
+
+// Supply { crm: slot } to provide. In the action, connectorRef points to
+// a Connector object that the installer registered with this deployment.
+const data = instantiate(slot, { api, implementation: lookup(connectorRef).implementation });
+```
+
+The [Worker integration test](../durable-object-runtime/test/salesforce.test.ts)
+deploys [the forms](../durable-object-runtime/test/isolatedSalesforce.ts),
+then approves [a separate adapter package](../durable-object-runtime/test/isolatedSalesforceAdapter.ts)
+for the `crm` slot. Its receipt identifies the deployed adapter by name,
+release digest and generation. An administrator registers those three
+fields on the connector. Members see the connector name and choose an
+account. The action can read the selected implementation through its policy.
+
+The personal form opens the current user's target after OAuth sign-in.
+The shared form selects the service account's target. Connect authorizes
+each grant separately, and each caller has a separate local view. An
+absent personal account requires login. The test exercises the callback
+and submission in a local Worker against a simulated Salesforce API.
 
 For a direct replica, `makeSalesforceAdapter` returns the same dynamic
 `definition` and `backend` factory. They share request slots. The connection

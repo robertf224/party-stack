@@ -1,5 +1,7 @@
+import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
+import { mount, serve } from "@party-stack/ontology-server/http";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { coalesce, eq, user, literal, field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
@@ -36,34 +38,6 @@ const apply = (app: BoundOntology, name: string, parameters: Record<string, unkn
     app.backend
         .applyAction({ name, parameters, id: crypto.randomUUID() })
         .pipe(Effect.mapError((error) => new Error(name + " failed with " + error.kind)));
-const target = Effect.fnUntraced(function* (app: BoundOntology, name: string) {
-    // One persisted definition can be used by any member, including one
-    // who has no account yet. Never fall back to a more privileged grant.
-    const result = yield* app.backend.query({
-        select: [
-            sub("forms", {
-                from: { source: { objectType: "Form" }, binding: "f" },
-                where: eq(field("f", "id"), literal(name)),
-                select: [
-                    sub("targets", {
-                        from: { source: { objectType: "Target" }, binding: "t" },
-                        where: eq(field("t", "owner"), coalesce(field("f", "shared"), user())),
-                        select: [selectField("data", field("t", "data"))],
-                    }),
-                ],
-            }),
-        ],
-    });
-    expect(JSON.stringify(result)).not.toMatch(/Bearer|ciphertext|access_token|synthetic-secret|oauth2/);
-    const [form] = Schema.decodeUnknownSync(
-        Schema.Array(
-            Schema.Struct({
-                targets: Schema.Array(Schema.Struct({ data: SourcedOntologyReference })),
-            })
-        )
-    )(result.forms);
-    return form?.targets[0]?.data;
-});
 const attach = Effect.fnUntraced(function* (operator: BoundOntology, owner: BoundOntology, login: unknown) {
     const { connectionId } = Schema.decodeUnknownSync(Schema.Struct({ connectionId: Schema.String }))(login);
     yield* apply(operator, "setOAuthAccess", { connection: connectionId, allow: ["api"] });
@@ -83,21 +57,40 @@ const attach = Effect.fnUntraced(function* (operator: BoundOntology, owner: Boun
             })
         )
     )(result.connections);
-    yield* apply(owner, "useAccount", { api: account!.access.api });
+    yield* apply(owner, "useAccount", { connector: "sales", api: account!.access.api });
     return apply(operator, "setOAuthAccess", { connection: connectionId, allow: [] });
 });
-const signIn = Effect.fnUntraced(function* (operator: BoundOntology, owner: BoundOntology, code: string) {
-    const redirectUrl = "https://forms.example/callback";
-    const start = yield* apply(owner, "beginAuthorization", { applicationId: "personal", redirectUrl });
-    const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(start.result);
-    const finish = yield* apply(owner, "completeAuthorization", {
-        callbackUrl: redirectUrl + "?code=" + code + "&state=" + id,
+it("a separately installed Salesforce adapter uses personal and shared Connect grants", async () => {
+    const target = Effect.fnUntraced(function* (app: BoundOntology, name: string) {
+        // One persisted definition can be used by any member, including one
+        // who has no account yet. Never fall back to a more privileged grant.
+        const result = yield* app.backend.query({
+            select: [
+                sub("forms", {
+                    from: { source: { objectType: "Form" }, binding: "f" },
+                    where: eq(field("f", "id"), literal(name)),
+                    select: [
+                        sub("targets", {
+                            from: { source: { objectType: "Target" }, binding: "t" },
+                            where: eq(field("t", "owner"), coalesce(field("f", "shared"), user())),
+                            select: [selectField("data", field("t", "data"))],
+                        }),
+                    ],
+                }),
+            ],
+        });
+        expect(JSON.stringify(result)).not.toMatch(/Bearer|ciphertext|access_token|synthetic-secret|oauth2/);
+        const [form] = Schema.decodeUnknownSync(
+            Schema.Array(
+                Schema.Struct({
+                    targets: Schema.Array(Schema.Struct({ data: SourcedOntologyReference })),
+                })
+            )
+        )(result.forms);
+        return form?.targets[0]?.data;
     });
-    return yield* attach(operator, owner, finish.result);
-});
-
-it("the same installed form submits through each caller's account or a shared service grant", async () => {
     const calls: string[] = [];
+    const exchanges: { client: string | null; grant: string | null; secret: boolean; pkce: boolean }[] = [];
     const submissions: { auth: string | null; input: unknown }[] = [];
     const fetch = (request: Request) =>
         Effect.promise(async () => {
@@ -108,13 +101,12 @@ it("the same installed form submits through each caller's account or a shared se
             if (path === "/services/oauth2/token") {
                 const body = new URLSearchParams(new TextDecoder().decode(await request.arrayBuffer()));
                 const client = body.get("client_id");
-                if (client === "office") {
-                    expect(body.get("client_secret")).toBe("synthetic-secret");
-                    expect(body.get("grant_type")).toBe("client_credentials");
-                } else {
-                    expect(client).toBe("personal");
-                    expect(body.get("code_verifier")).toBeTruthy();
-                }
+                exchanges.push({
+                    client,
+                    grant: body.get("grant_type"),
+                    secret: body.get("client_secret") === "synthetic-secret",
+                    pkce: !!body.get("code_verifier"),
+                });
                 return Response.json({ token_type: "Bearer", access_token: body.get("code") ?? client });
             }
             if (path === "/services/oauth2/userinfo") return Response.json({ sub: auth!.split(" ")[1] });
@@ -128,7 +120,8 @@ it("the same installed form submits through each caller's account or a shared se
         });
     await Effect.runPromise(
         Effect.gen(function* () {
-            const graph = decodeGraph((env as unknown as { SALESFORCE_GRAPH: string }).SALESFORCE_GRAPH);
+            const bundles = env as unknown as { SALESFORCE_GRAPH: string; SALESFORCE_ADAPTER: string };
+            const graph = decodeGraph(bundles.SALESFORCE_GRAPH);
             const host = yield* makeHost({
                 installation: {
                     authenticate: (proof: string) =>
@@ -136,11 +129,68 @@ it("the same installed form submits through each caller's account or a shared se
                     authorize: () => Effect.succeed(true),
                 },
             });
-            yield* host.deploy("intake", graph, { credential: "install" });
+            const plan = yield* host.plan("intake", graph, { credential: "install" });
+            const router = plan.nodes.find((n) => n.id === graph.root)!.router!;
+            expect(router.ontology).toBe("office");
+            yield* host.deploy(plan, { credential: "install" });
             const installed = yield* host.bind("intake", nodeContract(graph).ontology);
+            // The server has the reviewed graph and an authentication boundary.
+            // No Connect imports, callback parser or customer adapter code here.
+            const sessionA = crypto.randomUUID();
+            const sessionB = crypto.randomUUID();
+            const sessions = new Map<string, string>([
+                [sessionA, "alice"],
+                [sessionB, "bob"],
+            ]);
+            const http = serve("https://forms.example", {
+                "/": mount(router, ({ request }) => {
+                    const user = sessions.get(request.headers.get("authorization") ?? "");
+                    return user
+                        ? installed.get({ user })
+                        : Effect.fail(
+                              new BackendError({
+                                  operation: "authenticate",
+                                  kind: "Unauthenticated",
+                                  retryable: false,
+                                  message: "Invalid session.",
+                              })
+                          );
+                }),
+            });
             const operator = yield* installed.get({ user: "issuer" });
             const alice = yield* installed.get({ user: "alice" });
             const bob = yield* installed.get({ user: "bob" });
+            const signIn = Effect.fnUntraced(function* (owner: BoundOntology, code: string, session: string) {
+                const redirectUrl = "https://forms.example/callback";
+                const start = yield* apply(owner, "beginAuthorization", {
+                    applicationId: "personal",
+                    redirectUrl,
+                });
+                const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(start.result);
+                const url = redirectUrl + "?code=" + code + "&state=" + id;
+                expect((yield* http(new Request(url))).status).toBe(401);
+                const callback = () => http(new Request(url, { headers: { authorization: session } }));
+                const finish = yield* callback();
+                expect(finish.status).toBe(200);
+                const result = yield* Effect.promise(() => finish.json());
+                expect(Object.keys(result as object)).toEqual(["connectionId"]);
+                // A browser refresh cannot exchange a one-time code twice.
+                const retry = yield* callback();
+                expect(yield* Effect.promise(() => retry.json())).toEqual(result);
+                return yield* attach(operator, owner, result);
+            });
+            // The application and Connect are already running. A later,
+            // separately authenticated install supplies the approved code.
+            const { name, release, generation } = yield* host.deploy(
+                "lead-connector",
+                decodeGraph(bundles.SALESFORCE_ADAPTER),
+                { credential: "install", for: { deployment: "intake", adapter: "crm" } }
+            );
+            const registration = { id: "sales", implementation: { name, release, generation } };
+            expect(yield* Effect.isFailure(apply(alice, "register", registration))).toBe(true);
+            yield* apply(operator, "register", registration);
+            const choices = yield* alice.backend.query(objectSubset("Connector"));
+            expect(choices.rows.map((row) => row.value)).toEqual([{ id: "sales" }]);
             for (const applicationId of ["office", "personal"]) {
                 const clientSecret = yield* operator.backend.encrypted!.encrypt!({
                     actionType: "configureOAuthSecret",
@@ -151,9 +201,15 @@ it("the same installed form submits through each caller's account or a shared se
             }
             const login = yield* apply(operator, "connectClientCredentials", { applicationId: "office" });
             const revokeShared = yield* attach(operator, operator, login.result);
-            const revokeAlice = yield* signIn(operator, alice, "A");
+            const revokeAlice = yield* signIn(alice, "A", sessionA);
             expect(yield* target(bob, "personal")).toBeUndefined();
-            yield* signIn(operator, bob, "B");
+            yield* signIn(bob, "B", sessionB);
+            const personal = { client: "personal", grant: "authorization_code", secret: true, pkce: true };
+            expect(exchanges).toEqual([
+                { client: "office", grant: "client_credentials", secret: true, pkce: false },
+                personal,
+                personal,
+            ]);
             const a = yield* target(alice, "personal");
             const b = yield* target(bob, "personal");
             const team = yield* target(alice, "shared");

@@ -440,6 +440,7 @@ const packageNode = Effect.fnUntraced(function* (
 /** Build a single distributable module with its dependency requirements. */
 export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string) {
     const input = yield* loadEntry(entry);
+    if (input.router) return yield* Effect.fail(new Error("Use bundleDeployment to export a router."));
     if (!("ontology" in input) || "adapter" in input || "upstream" in input || "compose" in input)
         return yield* Effect.fail(new Error("Expected a source module."));
     return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
@@ -458,6 +459,7 @@ export const bundleDeployment = Effect.fn("Module.package")(function* (
         lock !== undefined ||
         input.bindings ||
         input.exports ||
+        input.router ||
         "release" in input ||
         "compose" in input ||
         "adapter" in input ||

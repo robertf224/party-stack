@@ -48,6 +48,7 @@ for (const [entry, name] of [
     ["isolatedCustomer", "customer"],
     ["isolatedFoundry", "upstream"],
     ["isolatedSalesforce", "salesforce"],
+    ["isolatedSalesforceAdapter", "salesforce-adapter"],
 ]) {
     const graph = await Effect.runPromise(bundleDeployment(resolve(packageRoot, "test/" + entry + ".ts")));
     if (!("nodes" in graph)) throw new Error("Expected a deployment graph.");
