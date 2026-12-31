@@ -1,6 +1,7 @@
 import { TypeDef as Type } from "../ir/generated/builders.js";
 import { castTargets } from "../ir/query-schema.js";
 import { validByteRange, type ByteRange } from "../slice.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
 import { supportsCast } from "./conversions.js";
@@ -116,6 +117,7 @@ export function analyzeQueryDocument(
     };
     const fields = actionInputs?.fields ?? options.inputs ?? document.inputs ?? [];
     const inputs = actionInputs?.inputTypes ?? new Map(fields.map((f) => [f.name, f.type]));
+    const actionAssignment = actionInputs && options.execution === "action" && options.assignment;
     // MAP bindings over input/context reference lists, as runtime LOOKUP resolves them.
     const lookupScopes = new WeakMap<Scope, LookupScope>();
     const at = (type: TypeDef, path: readonly string[]): TypeDef | undefined => {
@@ -161,9 +163,17 @@ export function analyzeQueryDocument(
         return x === "unknown" || y === "unknown" || x === y || (isNumeric(a) && isNumeric(b));
     };
     // Keep a reference's target only when every possible handle names it.
-    const resultType = (values: TypeDef[]): TypeDef => {
+    const resultType = (values: TypeDef[], path: Path): TypeDef => {
         const first = values.find((t) => resolve(t).kind !== "unknown") ?? unknown;
         const type = resolve(first);
+        if (type.kind === "egressReference")
+            for (const value of values) {
+                const other = resolve(value);
+                if (other.kind === "egressReference" && other.value.egress !== type.value.egress) {
+                    issue("Egress references must name the same binding.", path);
+                    return unknown;
+                }
+            }
         if (type.kind === "ontologyReference")
             for (const value of values) {
                 const other = resolve(value);
@@ -297,12 +307,21 @@ export function analyzeQueryDocument(
                 return Type.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
             case "subscribe":
-                if (options.execution !== "action" || !options.assignment)
-                    issue("Only action assignments can create subscriptions.", path);
+                if (!actionAssignment) issue("Only action assignments can create subscriptions.", path);
                 expression(e.value.expression, scope, [...path, "value", "expression"]);
                 return Type.subscription();
+            case "deriveEgress":
+                if (!actionAssignment) issue("Only action assignments can derive egress references.", path);
+                if (
+                    !validEgressSlot(e.value.egress) ||
+                    Object.keys(e.value).some((key) => key !== "egress")
+                ) {
+                    issue("Expected only an egress binding name.", path);
+                    return unknown;
+                }
+                return Type.egressReference(e.value.egress);
             case "createOntology":
-                if (options.execution !== "action" || !options.assignment)
+                if (!actionAssignment)
                     issue("Only action assignments can allocate ontology references.", path);
                 if (!e.value.ontology || e.value.ontology.trim() !== e.value.ontology)
                     issue("Expected a stable target ontology ID.", path);
@@ -370,7 +389,7 @@ export function analyzeQueryDocument(
                 });
                 if (results.some((t) => !same(results[0]!, t)))
                     issue("CASE results have incompatible types.", path);
-                return resultType(results);
+                return resultType(results, path);
             }
             case "concat":
             case "coalesce": {
@@ -381,7 +400,7 @@ export function analyzeQueryDocument(
                 if (e.kind === "concat") values.forEach((v) => expect(v, "string", path));
                 else if (values.some((v) => !same(values[0]!, v)))
                     issue("COALESCE operands have incompatible types.", path);
-                return e.kind === "concat" ? Type.string({}) : resultType(values);
+                return e.kind === "concat" ? Type.string({}) : resultType(values, path);
             }
             case "count":
             case "sum":

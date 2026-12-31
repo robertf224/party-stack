@@ -176,6 +176,11 @@ export const Expression = {
     createOntology: <const Value extends Extract<t.Expression, { kind: "createOntology" }>["value"]>(
         value: Value
     ) => ({ kind: "createOntology" as const, value }),
+    deriveEgress: singleVariant<
+        "deriveEgress",
+        "egress",
+        Extract<t.Expression, { kind: "deriveEgress" }>["value"]
+    >("deriveEgress", "egress"),
     uuid: emptyVariant<"uuid", Extract<t.Expression, { kind: "uuid" }>["value"]>("uuid"),
     user: emptyVariant<"user", Extract<t.Expression, { kind: "user" }>["value"]>("user"),
     now: emptyVariant<"now", Extract<t.Expression, { kind: "now" }>["value"]>("now"),

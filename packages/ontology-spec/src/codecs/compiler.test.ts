@@ -2,7 +2,9 @@ import { Result as EffectResult, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
 import { TypeDef as Type, Expression, StringConstraint } from "../ir/generated/builders.js";
+import { SourcedEgressReference } from "./codecs.js";
 import { compileEffectSchemas, compileEffectStruct } from "./compiler.js";
+import { ExpressionSchema } from "./ir.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 const field = (name: string, type: TypeDef) => ({ name, displayName: name, type });
@@ -65,6 +67,22 @@ const definition = (): OntologyIR => ({
 });
 
 describe("runtime Effect schemas", () => {
+    it("round-trips egress instructions and grants, requiring approval to open a sourced reference", () => {
+        const instruction = Expression.deriveEgress("directory");
+        expect(Schema.decodeUnknownSync(ExpressionSchema)(instruction)).toEqual(instruction);
+        const schema = compileEffectStruct(empty, [field("access", Type.egressReference("directory"))]);
+        const fixed = { egress: "directory" };
+        const legacy = { ...fixed, source: { objectType: "Account", primaryKey: "a", property: "access" } };
+        const issued = { ...legacy, grant: "approval-1" };
+        for (const access of [fixed, legacy, issued]) {
+            const value = Schema.decodeUnknownSync(schema)({ access });
+            expect(Schema.encodeSync(schema)(value)).toStrictEqual({ access });
+        }
+        expect(Schema.is(SourcedEgressReference)(issued)).toBe(true);
+        for (const access of [fixed, legacy, { ...legacy, grant: "" }, { ...legacy, grant: 1 }])
+            expect(Schema.is(SourcedEgressReference)(access)).toBe(false);
+    });
+
     it("compiles recursive records, portable Results, Temporal JSON, and action/query parameters", () => {
         const compiled = compileEffectSchemas(definition());
         const schema = compiled.objectSchemas.Entry!;

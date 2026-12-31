@@ -14,7 +14,7 @@ import {
     type OntologyReference,
     type ModuleOutput,
 } from "@party-stack/ontology-spec";
-import { instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { deriveEgress, instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -48,8 +48,8 @@ const app = s.ontology({
     },
     actionTypes: ({ createObject, objectReference }) => ({
         enroll: s.actionType({
-            parameters: { id: s.string(), api: s.egressReference("network") },
-            program: (p) => [createObject("Account", p)],
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Account", { id, api: deriveEgress("network") })],
         }),
         add: s.actionType({
             parameters: {
@@ -204,7 +204,7 @@ it.effect(
                     yield* view.backend.applyAction({
                         id: "new",
                         name: "enroll",
-                        parameters: { id: "acct", api: { egress: "network" } },
+                        parameters: { id: "acct" },
                     });
                     yield* view.backend.applyAction({
                         id: "example",

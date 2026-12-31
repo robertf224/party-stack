@@ -2,7 +2,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { egress } from "@party-stack/ontology-spec";
-import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
+import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, Runtime, RuntimeError, RuntimePartition } from "@party-stack/runtime";
@@ -157,20 +157,21 @@ const start = Effect.fnUntraced(function* (
                 });
                 connection = (receipt.result as { connectionId: string }).connectionId;
                 yield* allow(connection, true);
+                const approved = yield* alice.backend.query(
+                    objectDocument(objectSubset("ApiKeyConnection"), ["access"])
+                );
+                const [{ access }] = Schema.decodeUnknownSync(
+                    Schema.NonEmptyArray(
+                        Schema.Struct({ access: Schema.Struct({ api: SourcedEgressReference }) })
+                    )
+                )(approved.rows);
                 yield* alice.backend.applyAction({
                     name: "publish",
                     id: crypto.randomUUID(),
                     parameters: {
                         account: connection,
                         ontologyId: "example",
-                        api: {
-                            egress: "api",
-                            source: {
-                                objectType: "ApiKeyConnection",
-                                primaryKey: connection,
-                                property: "access",
-                            },
-                        },
+                        api: access.api,
                     },
                 });
             }

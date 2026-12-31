@@ -805,6 +805,31 @@ and response uses a byte stream capped by the executor's `maxBytes` limit.
 A property such as `access: s.egressReference("saved")` declares an egress
 slot on each `Connection`. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.
+The installer can review `plan.nodes[i].egress.saved.issuedBy` to see
+which action programs can approve that slot. For example, an application
+can limit this action to its administrators through the action policy.
+
+```ts
+import { deriveEgress, updateObject } from "@party-stack/ontology-spec/program";
+
+// In the ontology's actionTypes callback, for an optional access property.
+const approve = s.actionType({
+    parameters: { connection: objectReference("Connection") },
+    program: ({ connection }) => [updateObject(connection, { access: deriveEgress("saved") })],
+});
+```
+
+The platform approves the maximum network access. The installer binds a
+specific destination within it. An approval creates a fresh identity for that
+binding and owning property. An adapter can capture the resulting reference
+and restrict how it uses it through its import. Opening the reference still
+requires permission to read the source property, including on subsequent
+requests and socket traffic. Changing credentials can leave this grant intact.
+Clearing the property and reissuing access, deleting and recreating the row,
+or replacing the destination invalidates prior grants. Restoring an old
+destination does not restore its earlier approvals. A temporary change in
+read policy only suspends access while the row remains unreadable.
+
 To customize forwarding, put a handler on the destination. The issuer owns the
 handler. Importing or narrowing the grant preserves that handler.
 

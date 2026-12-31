@@ -69,7 +69,11 @@ interface RemoteClient {
     close(): Promise<void>;
 }
 export type Open = (target: Target, read?: Rpc.Stub<Read>) => Promise<RemoteClient | Failure>;
-export type EgressBindings<F = Open> = { readonly fixed: readonly string[]; readonly open: F };
+export type EgressBindings<F = Open> = {
+    readonly fixed: readonly string[];
+    readonly issuers?: Readonly<Record<string, string>>;
+    readonly open: F;
+};
 export type RemoteEgress = EgressBindings<Rpc.Stub<Open>>;
 
 const select = Effect.fnUntraced(function* (owner: Invocation, target: Target, read?: ReferenceSnapshot) {
@@ -195,7 +199,11 @@ export const serveEgress: (invocation: Invocation) => Effect.Effect<EgressBindin
                     return client;
                 })
             );
-        return { fixed: Object.keys(invocation.egress ?? {}), open } satisfies EgressBindings;
+        return {
+            fixed: Object.keys(invocation.egress ?? {}),
+            issuers: { ...invocation.egressIssuers },
+            open,
+        } satisfies EgressBindings;
     });
 
 /** The envelope transports headers, body and cancellation. The host validates
@@ -300,5 +308,5 @@ export const receiveEgress = Effect.fnUntraced(function* (view: () => OntologyVi
     const openEgress: OpenEgress = (ref, borrowed) => open({ ref }, borrowed);
     const forView = (via: ImportedPath, borrowed?: ReferenceSnapshot): OntologyView["egress"] =>
         remote ? { open: (ref) => open({ ref, via }, borrowed) } : undefined;
-    return { egress: Object.freeze(egress), openEgress, forView };
+    return { egress: Object.freeze(egress), egressIssuers: bindings?.issuers, openEgress, forView };
 });

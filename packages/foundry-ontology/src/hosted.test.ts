@@ -217,7 +217,6 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
                 name: "setApiKeyAccess",
                 parameters: { connection: connectionId, allow },
             });
-        yield* approve(["api"]);
         // Use the actual issued handle, including its source. Knowing an id
         // alone must not be enough to open an account's upstream connection.
         const query = compileQuery(
@@ -227,10 +226,16 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
                 .select(({ c }) => ({ access: c.access })),
             { ir: owner.ir }
         );
-        const [record] = Schema.decodeUnknownSync(
-            Schema.Array(Schema.Struct({ access: Schema.Struct({ api: SourcedEgressReference }) }))
-        )(query.unwrap(yield* owner.backend.query(query.document)));
-        const ref = record!.access.api;
+        const grant = Effect.fnUntraced(function* () {
+            yield* approve(["api"]);
+            const [record] = Schema.decodeUnknownSync(
+                Schema.NonEmptyArray(
+                    Schema.Struct({ access: Schema.Struct({ api: SourcedEgressReference }) })
+                )
+            )(query.unwrap(yield* owner.backend.query(query.document)));
+            return record.access.api;
+        });
+        const ref = yield* grant();
         const options = {
             baseUrl,
             ontologyId,
@@ -240,7 +245,7 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
             maxConcurrentRequests: 1,
         };
         const adapter = yield* makeFoundryAdapter(options);
-        return { connectionId, options, adapter, ref, revoke: approve([]) };
+        return { connectionId, options, adapter, ref, revoke: approve([]), reapprove: grant() };
     });
     return {
         peers,
@@ -551,6 +556,7 @@ const publish = Effect.fnUntraced(function* (
     const sources = compileQuery(
         queryBuilder<typeof directory.Type>()
             .from({ source: "Source" })
+            .where(({ source }) => equal(source.account, account))
             .select(({ source }) => ({ data: source.data })),
         { ir: workspace.ir }
     );
@@ -629,6 +635,35 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
             expect(requests).toHaveLength(before);
             yield* Scope.close(second, Exit.void);
             yield* Effect.promise(() => peers[0]!.closed);
+        })
+    );
+}, 15000);
+
+test("reapproving a Connect account cannot reactivate a published adapter or a previously opened view", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { binding, enroll, requests } = yield* fixture();
+            const account = yield* enroll("alice", "a");
+            const alice = yield* binding.get({ user: "alice" });
+            const published = yield* publish(alice, account);
+            const existing = yield* alice.open(published);
+            const tasks = objectSubset("Task");
+            expect((yield* existing.backend.query(tasks)).rows[0]?.key).toBe("hello");
+            yield* account.revoke;
+            const fresh = yield* account.reapprove;
+            expect(fresh.source).toEqual(account.ref.source);
+            expect(fresh.grant).not.toBe(account.ref.grant);
+            const before = requests.length;
+            expect(yield* Effect.isFailure(existing.backend.query(tasks))).toBe(true);
+            expect(yield* Effect.isFailure(alice.open(published))).toBe(true);
+            expect(yield* Effect.isFailure(publish(alice, { connectionId: "stale", ref: account.ref }))).toBe(
+                true
+            );
+            expect(requests).toHaveLength(before);
+            const updated = yield* publish(alice, { connectionId: "current", ref: fresh });
+            const view = yield* alice.open(updated);
+            expect((yield* view.backend.query(tasks)).rows[0]?.key).toBe("hello");
+            expect(requests.length).toBeGreaterThan(before);
         })
     );
 }, 15000);

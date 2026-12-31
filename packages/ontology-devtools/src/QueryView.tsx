@@ -280,6 +280,12 @@ export function QueryExpression({
                     <QueryExpression expression={expression.value.expression} />)
                 </span>
             );
+        case "deriveEgress":
+            return (
+                <span className="ps-query-field">
+                    deriveEgress({JSON.stringify(expression.value.egress)})
+                </span>
+            );
         case "createOntology":
             return (
                 <span className="ps-query-field">

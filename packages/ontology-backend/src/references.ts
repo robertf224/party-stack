@@ -1,9 +1,9 @@
-import { hasOntologyReferences } from "@party-stack/ontology-spec/utils";
+import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { collectReferences, containsOntologyReference } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
-import type { ValidationIssue } from "./errors.js";
+import type { BackendError, ValidationIssue } from "./errors.js";
 import type { OwnedReadTransaction } from "./owned.js";
-import type { OntologyIR, OntologyReference, TypeDef } from "@party-stack/ontology-spec";
+import type { EgressReference, OntologyIR, OntologyReference, TypeDef } from "@party-stack/ontology-spec";
 
 const visible = Effect.fnUntraced(function* (
     ir: OntologyIR,
@@ -68,27 +68,44 @@ const usesReferences = new WeakMap<OntologyIR, boolean>();
 function needsGrants(ir: OntologyIR) {
     if (!usesReferences.has(ir)) {
         const types = new Map(ir.types.map((t) => [t.name, t.type]));
+        const guarded = (type: TypeDef) => {
+            for (const handle of handleTypes(type, types))
+                if (handle.kind === "ontologyReference" || handle.kind === "egressReference") return true;
+            return false;
+        };
         usesReferences.set(
             ir,
-            ir.objectTypes.some((o) => o.properties.some((p) => hasOntologyReferences(p.type, types))) ||
-                ir.actionTypes.some((a) => a.returnType && hasOntologyReferences(a.returnType, types))
+            ir.objectTypes.some((o) => o.properties.some((p) => guarded(p.type))) ||
+                ir.actionTypes.some((a) => a.returnType && guarded(a.returnType))
         );
     }
     return usesReferences.get(ir);
 }
 
 /** An unknown input or a computed struct must not manufacture authority.
- * A portable program may store identities minted here, supplied as verified
- * parameters, or read through the transaction's authorized view. */
+ * Ontology identities may be shared after an authorized read. Egress grants
+ * are single-use on issuance and can then only stay in place. */
 export function actionGrants(ir: OntologyIR) {
     if (!needsGrants(ir)) return;
     const granted = new Set<string>();
+    const issued = new Map<string, string>();
     const key = ({ ontology, id }: OntologyReference) => JSON.stringify([ontology, id]);
     const refs = (type: TypeDef, value: unknown) =>
         collectReferences(ir, type, value, (leaf, item) =>
             leaf.kind === "ontologyReference" ? key(item as OntologyReference) : undefined
         );
+    const egressRefs = (type: TypeDef, value: unknown) =>
+        collectReferences(ir, type, value, (leaf, item, path) =>
+            leaf.kind === "egressReference"
+                ? { slot: leaf.value.egress, ref: item as EgressReference, path: JSON.stringify(path) }
+                : undefined
+        );
     return {
+        deriveEgress(egress: string, issuer: string) {
+            const grant = issuer + ":" + crypto.randomUUID();
+            issued.set(grant, egress);
+            return { egress, grant };
+        },
         create(ref: OntologyReference) {
             granted.add(key(ref));
             return ref;
@@ -96,6 +113,25 @@ export function actionGrants(ir: OntologyIR) {
         read(fields: readonly { name: string; type: TypeDef }[], row: Record<string, unknown>) {
             for (const field of fields) for (const id of refs(field.type, row[field.name])) granted.add(id);
         },
-        canWrite: (type: TypeDef, value: unknown) => refs(type, value).every((id) => granted.has(id)),
+        canWrite: Effect.fnUntraced(function* (
+            type: TypeDef,
+            value: unknown,
+            previous?: Effect.Effect<unknown, BackendError>
+        ) {
+            if (!refs(type, value).every((id) => granted.has(id))) return false;
+            let retained: Map<string, EgressReference> | undefined;
+            for (const { slot, ref, path } of egressRefs(type, value)) {
+                if (slot !== ref.egress || !ref.grant) return false;
+                if (issued.get(ref.grant) === slot) {
+                    issued.delete(ref.grant);
+                    continue;
+                }
+                if (!previous) return false;
+                retained ??= new Map(egressRefs(type, yield* previous).map((r) => [r.path, r.ref]));
+                const prior = retained.get(path);
+                if (prior?.egress !== slot || prior.grant !== ref.grant) return false;
+            }
+            return true;
+        }),
     };
 }

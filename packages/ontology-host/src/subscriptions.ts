@@ -194,6 +194,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                     imports: Object.freeze({}),
                     egress: outbound.fixed,
                     openEgress: outbound.sourced,
+                    egressIssuers: outbound.issuers,
                 });
             resolved.add(projection);
             cached = { backend: view.backend, incremental, projection, invocation };

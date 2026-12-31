@@ -118,7 +118,7 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                 case "subscription":
                     return invalid(path, "create subscriptions through an action");
                 case "egressReference":
-                    return () => ({ egress: value.value.egress });
+                    return invalid(path, "derive egress grants through an action");
                 case "ontologyReference": {
                     const prefix = ["seed", seed, ...[name, ...parts].map(encodeURIComponent), ""].join(":");
                     return (i) => ({ ontology: value.value.ontology ?? name, id: prefix + i });

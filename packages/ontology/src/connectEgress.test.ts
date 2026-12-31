@@ -49,6 +49,14 @@ const app = s.ontology({
 const rows = queryBuilder<typeof inventory.Type>()
     .from({ c: "ApiKeyConnection" })
     .select(({ c }) => ({ id: c.id, access: c.access }));
+const savedAccounts = Schema.decodeUnknownSync(
+    Schema.Array(
+        Schema.Struct({
+            id: Schema.String,
+            access: Schema.optional(Schema.Struct({ saved: Schema.optional(SourcedEgressReference) })),
+        })
+    )
+);
 const imports = { connect: contract };
 const handlers = implementation(app, {
     imports,
@@ -80,15 +88,9 @@ const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
                     Effect.gen(function* () {
                         const connect = yield* open(env.connect);
                         const query = compileQuery(rows, { ir: connect.ir });
-                        const [account] = Schema.decodeUnknownSync(
-                            Schema.Array(
-                                Schema.Struct({
-                                    access: Schema.optional(
-                                        Schema.Struct({ saved: Schema.optional(SourcedEgressReference) })
-                                    ),
-                                })
-                            )
-                        )(query.unwrap(yield* connect.backend.query(query.document)));
+                        const [account] = savedAccounts(
+                            query.unwrap(yield* connect.backend.query(query.document))
+                        );
                         if (!account?.access?.saved) return "no access";
                         const api = yield* connect.egress!.open(account.access.saved);
                         const result = yield* api.fetch("/api/me");
@@ -137,10 +139,10 @@ const enroll = Effect.fnUntraced(function* (alice: BoundOntology, admin: BoundOn
             parameters: { connection: connectionId, allow },
         });
     yield* approval(crypto.randomUUID(), ["saved"]);
-    const handle = {
-        egress: "saved",
-        source: { objectType: "ApiKeyConnection", property: "access", primaryKey: connectionId },
-    };
+    const query = compileQuery(rows, { ir: alice.ir });
+    const result = savedAccounts(query.unwrap(yield* alice.backend.query(query.document)));
+    const handle = result.find((row) => row.id === connectionId)?.access?.saved;
+    if (!handle) throw new Error("Expected an approved account.");
     return {
         connectionId,
         handle,
@@ -220,6 +222,7 @@ for (const kind of ["function", "adapter"] as const)
                         const a = yield* launch("a");
                         const b = yield* launch("b");
                         expect(a.account.connectionId).toBe(b.account.connectionId);
+                        expect(a.account.handle.grant).not.toBe(b.account.handle.grant);
                         const limited = yield* launch("limited", true);
                         expect(yield* limited.read()).toBe("projection denied");
                         expect(yield* a.read("guest")).toBe("no access");
@@ -227,6 +230,7 @@ for (const kind of ["function", "adapter"] as const)
                         expect(yield* a.read()).toBe("profile-session-a");
                         expect(yield* b.read()).toBe("profile-session-b");
                         const renewed = yield* a.login("rotated");
+                        expect(renewed.handle.grant).not.toBe(a.account.handle.grant);
                         expect(yield* a.read()).toBe("profile-rotated");
                         yield* renewed.disconnect;
                         expect(
@@ -254,7 +258,7 @@ for (const change of [
     "rotate",
     "revoke",
     "rotate during handshake",
-    "renew before authentication",
+    "rotate before authentication",
     "expire",
     "buffered",
     "idle",
@@ -294,20 +298,23 @@ for (const change of [
                 expect(opened).toEqual([]);
                 const rotate = enroll(alice, admin, "new");
                 if (change === "rotate during handshake") changeDuringHandshake = rotate;
-                if (change === "renew before authentication") yield* rotate;
                 const connect = remote.webSocket("/api/changes");
+                if (change === "rotate before authentication") {
+                    const renewed = yield* rotate;
+                    expect(yield* Effect.isFailure(connect)).toBe(true);
+                    expect(opened).toEqual([]);
+                    const fresh = yield* alice.egress!.open(renewed.handle);
+                    yield* fresh.webSocket("/api/changes");
+                    expect(opened).toEqual([["wss://directory.example/api/changes", "Bearer new"]]);
+                    return;
+                }
                 if (change === "rotate during handshake") {
-                    expect((yield* Effect.flip(connect)).kind).toBe("Unauthenticated");
+                    expect((yield* Effect.flip(connect)).kind).toBe("NotFound");
                     expect(peer.readyState).toBe(3);
                     return;
                 }
                 const channel = yield* connect;
-                expect(opened).toEqual([
-                    [
-                        "wss://directory.example/api/changes",
-                        change === "renew before authentication" ? "Bearer new" : "Bearer first",
-                    ],
-                ]);
+                expect(opened).toEqual([["wss://directory.example/api/changes", "Bearer first"]]);
                 yield* channel.send("hello");
                 expect(yield* channel.receive()).toBe("hello");
                 if (change === "buffered" || change === "idle") {

@@ -11,12 +11,13 @@ import {
     schema as s,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { instantiate, deleteObject, lookup } from "@party-stack/ontology-spec/program";
+import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
+import { deriveEgress, instantiate, deleteObject, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { nodeContract, decodeGraph, build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
-import { Effect, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { expect, it } from "vite-plus/test";
 import { workerExecutor } from "../src/executor.js";
 import { workerWebSocket } from "../src/webSocket.js";
@@ -253,17 +254,21 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
                     parameters: { callbackUrl: redirectUrl + "?code=once&state=" + state },
                 });
                 const key = (finish.result as { connectionId: string }).connectionId;
-                const ref = {
-                    egress: "userProfile",
-                    source: { objectType: "OAuthConnection", property: "access", primaryKey: key },
-                };
-                expect(yield* Effect.isFailure(alice.egress!.open(ref))).toBe(true);
+                const accounts = alice.backend.query(
+                    objectDocument(objectSubset("OAuthConnection"), ["access"])
+                );
+                expect((yield* accounts).rows).toEqual([{ access: undefined }]);
                 yield* admin.backend.applyAction({
                     id: "approve",
                     name: "setOAuthAccess",
                     parameters: { connection: key, allow: ["userProfile"] },
                 });
-                const api = yield* alice.egress!.open(ref);
+                const [approved] = Schema.decodeUnknownSync(
+                    Schema.NonEmptyArray(
+                        Schema.Struct({ access: Schema.Struct({ userProfile: SourcedEgressReference }) })
+                    )
+                )((yield* accounts).rows);
+                const api = yield* alice.egress!.open(approved.access.userProfile);
                 expect(yield* Effect.isFailure(api.fetch("/token"))).toBe(true);
                 const response = yield* api.fetch("/profile");
                 expect(yield* Effect.promise(() => response.text())).toBe("signed");
@@ -312,7 +317,7 @@ it("a separately installed connector discovers a definition through a scoped gra
             yield* app.backend.applyAction({
                 id: "key",
                 name: "enroll",
-                parameters: { id: "account", api: { egress: "network" } },
+                parameters: { id: "account" },
             });
             const attach = (
                 version: string,
@@ -443,7 +448,10 @@ it("an installed owned function borrows an account like an adapter and loses it 
             }),
         },
         actionTypes: ({ createObject, objectReference }) => ({
-            login: s.actionType({ parameters: account, program: (args) => [createObject("Account", args)] }),
+            login: s.actionType({
+                parameters: { id: account.id },
+                program: ({ id }) => [createObject("Account", { id, api: deriveEgress("network") })],
+            }),
             attach: s.actionType({
                 parameters: { account: objectReference("Account"), deployment: moduleReference(profile) },
                 program: ({ account, deployment }) => [
@@ -478,7 +486,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
             yield* parent.backend.applyAction({
                 id: "login",
                 name: "login",
-                parameters: { id: "account", api: { egress: "network" } },
+                parameters: { id: "account" },
             });
             yield* parent.backend.applyAction({
                 id: "attach",

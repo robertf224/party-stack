@@ -1,6 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
+import { CurrentInvocation } from "@party-stack/ontology-host/projection";
 import { adapter, implementation as makeImplementation, provide, egress } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -26,7 +27,6 @@ const module = provide(
     }
 );
 const graph = build(module);
-const account = { id: "external", owner: "alice", egress: { egress: "saved" } };
 
 it("a hosted function uses private and projected grants without trusting the object's URL, account or extra read permissions", async () => {
     const requests: string[] = [];
@@ -81,14 +81,19 @@ it("a hosted function uses private and projected grants without trusting the obj
                                     name: "inventory",
                                     networks: [],
                                     scan: () =>
-                                        Effect.succeed({
-                                            rows:
-                                                ir.id === "vault"
-                                                    ? [{ key: "nested", value: { ...account, id: "nested" } }]
-                                                    : revoked
-                                                      ? []
-                                                      : [{ key: account.id, value: account }],
-                                            complete: true,
+                                        Effect.map(CurrentInvocation, (invocation) => {
+                                            const id = ir.id === "vault" ? "nested" : "external";
+                                            const grant = invocation!.egressIssuers!.saved + ":" + id;
+                                            const value = {
+                                                id,
+                                                owner: "alice",
+                                                egress: { egress: "saved", grant },
+                                            };
+                                            return {
+                                                rows:
+                                                    revoked && id === "external" ? [] : [{ key: id, value }],
+                                                complete: true,
+                                            };
                                         }),
                                     action: () => undefined,
                                     executeFunction: () => Effect.die("no functions"),
@@ -105,7 +110,7 @@ it("a hosted function uses private and projected grants without trusting the obj
             yield* alice.backend.applyAction({
                 name: "add",
                 id: "new",
-                parameters: { ...account, id: "local" },
+                parameters: { id: "local", owner: "alice" },
             });
             const record = { name: "record", id: "record", parameters: {} };
             const receipt = yield* alice.backend.applyAction(record);

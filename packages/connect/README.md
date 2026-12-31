@@ -117,9 +117,9 @@ const response = await crm.fetch("/services/data/v65.0/sobjects/Lead", {
 });
 ```
 
-The [Salesforce adapter test](../salesforce-ontology/src/hosted.test.ts) exercises a full query and submission using an opened grant. Replacing a login clears its approvals. `setOAuthAccess({ connection, allow: [] })` stops further use, including by already-open clients. Credential rotation is checked on every request. A rejected GET or HEAD can be retried once after renewal. Writes require a new explicit attempt.
+The [Salesforce adapter test](../salesforce-ontology/src/hosted.test.ts) exercises a full query and submission using an opened grant. Each approval issues a fresh reference for every allowed slot. Read it from the account's `access` property. Token renewal preserves these references. Replacing a login clears its approvals. `setOAuthAccess({ connection, allow: [] })` stops further use, including by already-open clients. Reapproving the same slot leaves old references unusable. A rejected GET or HEAD can be retried once after renewal. Writes require a new explicit attempt.
 
-When several requests encounter an expired token, one exchange claims the connection. Other callers wait for the saved grant to change, then recheck their own access. They never receive the exchange owner's token directly. If the issuer cannot establish that a replacement was committed, the other requests fail. An interrupted exchange with a rotating refresh token can require reconnection.
+When several requests encounter an expired token, one exchange claims the connection. Other callers wait for the saved credential to change, then recheck their own access. They never receive the exchange owner's token directly. If the issuer cannot establish that a replacement was committed, the other requests fail. An interrupted exchange with a rotating refresh token can require reconnection.
 
 ### Share an API key
 

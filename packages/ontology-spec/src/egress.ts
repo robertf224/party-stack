@@ -232,6 +232,8 @@ export function restrictEgress(input: EgressBinding, restrictions: EgressLimits)
  * remain on the transport. Only the response from the last forward is returned. */
 export interface HttpRequest {
     readonly slot: string;
+    /** The approval associated with the source property. Fixed imports have none. */
+    readonly grant?: string;
     readonly source?: {
         readonly objectType: string;
         readonly property: string;

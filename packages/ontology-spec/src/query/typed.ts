@@ -1,6 +1,7 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
 import { moduleInput, referenceTarget } from "../ir/ontologyReference.js";
 import { isContentSelection, type ContentSelection } from "../slice.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
 import { queryBrand } from "./brand.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
@@ -18,7 +19,7 @@ import type {
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
 import type { ProvidedInputs } from "../utils/moduleInputs.js";
-import type { date, timestamp, OntologyReference } from "../utils/values.js";
+import type { date, timestamp, EgressReference, OntologyReference } from "../utils/values.js";
 import type { CastSource, CastTarget, Scalar } from "./conversions.js";
 import type { ObjectQuerySource } from "./ir.js";
 
@@ -323,13 +324,20 @@ export const caseWhen = <const A extends CaseArgs>(
 export const user = <T extends string | number | undefined = string | number | undefined>(): Expr<T> =>
     expr(IRExpression.user());
 export const now = (): Expr<timestamp> => expr(IRExpression.now());
+
+/** Issue a fresh approval for the deployment's bound slot when the action commits. */
+export function deriveEgress<const N extends string>(slot: N): Expr<EgressReference<N>> {
+    if (!validEgressSlot(slot)) throw new TypeError("Expected an egress binding name.");
+    return expr(IRExpression.deriveEgress(slot));
+}
+
 type ParametersOfInstance<P> = P extends { readonly parameters: infer F }
     ? F
     : P extends { readonly upstream: string; readonly bindings: { readonly upstream: infer U } }
       ? ParametersOfInstance<U>
       : {};
 type InstanceArgument<V> = V extends { readonly ir: { readonly kind: "egressReference" } }
-    ? import("../utils/values.js").EgressReference
+    ? EgressReference
     : V extends Value
       ? V["Type"]
       : never;

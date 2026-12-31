@@ -260,6 +260,7 @@ test("portable expression variants preserve links, context, transformations and 
         },
         { kind: "concat", value: { expressions: [literal("a"), literal("b")] } },
         { kind: "coalesce", value: { expressions: [literal(undefined), literal(null)] } },
+        { kind: "deriveEgress", value: { egress: "directory" } },
         { kind: "uuid", value: {} },
         { kind: "now", value: {} },
     ];
@@ -270,6 +271,7 @@ test("portable expression variants preserve links, context, transformations and 
         "lookup",
         "author",
         "context.user.id",
+        "deriveEgress(&quot;directory&quot;)",
         "safe",
         "map",
         "item",

@@ -89,6 +89,13 @@ field rejects a dynamic reference or a handle targeting another ontology.
 The linker infers providers from typed properties and, for dynamic properties, from
 concrete targets selected by `createOntology` or `instantiate` in action programs.
 
+Use `s.egressReference("directory")` for a property that holds access to a bound
+egress slot. In an action assignment, `deriveEgress("directory")` from
+`@party-stack/ontology-spec/program` requests a fresh approval for that slot.
+The deployment supplies the destination and permissions. The stored reference
+carries an opaque `grant` that must match the owning property when opened.
+Queries and parameter defaults cannot issue approvals.
+
 Programs compile to an atomic block of object edits. The callback supplies `createObject`
 and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
 `@party-stack/ontology-spec/program` to choose a group of edits.

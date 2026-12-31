@@ -125,7 +125,11 @@ export function mapSources(
         )
             return { ontology: item.ontology, id: item.id, ...(source && { source }) };
         if (type.kind === "egressReference" && item.egress === type.value.egress)
-            return { egress: item.egress, ...(source && { source }) };
+            return {
+                egress: item.egress,
+                ...(typeof item.grant === "string" && { grant: item.grant }),
+                ...(source && { source }),
+            };
         if (source && type.kind === "attachment" && typeof item.id === "string") return { ...item, source };
         if (source && type.kind === "encrypted" && typeof item.ciphertext === "string")
             return { ciphertext: item.ciphertext, source };
@@ -154,14 +158,18 @@ export function containsOntologyReference(
 }
 
 /** Egress handles designate their owning row, never a connection key
- * supplied by the application. Only the exact declared slot can grant it. */
+ * supplied by the application. Reusing a primary key or slot after revocation
+ * must not revive an earlier approval. Legacy markers have no authority. */
 export function containsEgressReference(ir: OntologyIR, type: TypeDef, value: unknown, ref: EgressReference) {
     return (
         collectReferences(ir, type, value, (leaf, item) =>
             leaf.kind === "egressReference" &&
             leaf.value.egress === ref.egress &&
             Predicate.isObject(item) &&
-            item.egress === ref.egress
+            item.egress === ref.egress &&
+            typeof ref.grant === "string" &&
+            ref.grant.length > 0 &&
+            item.grant === ref.grant
                 ? true
                 : undefined
         ).length > 0

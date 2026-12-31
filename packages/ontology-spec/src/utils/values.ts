@@ -76,5 +76,7 @@ export interface Subscription {
  * user-selected connection ID. The owning record determines the connection. */
 export interface EgressReference<Egress extends string = string> {
     readonly egress: Egress;
+    /** Opaque approval issued by the host. Fixed imports have no grant. */
+    readonly grant?: string;
     readonly source?: OntologyReference["source"];
 }

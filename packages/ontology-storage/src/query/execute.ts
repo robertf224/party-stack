@@ -389,6 +389,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 return certain(rows[0]?.value);
             }
             case "subscribe":
+            case "deriveEgress":
             case "createOntology":
             case "uuid":
             case "now":
@@ -976,6 +977,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 case "contextReference":
                 case "localReference":
                 case "subscribe":
+                case "deriveEgress":
                 case "createOntology":
                 case "uuid":
                 case "now":

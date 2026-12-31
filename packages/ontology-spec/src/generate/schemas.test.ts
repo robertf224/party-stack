@@ -151,6 +151,7 @@ describe("Effect schema generation", () => {
                         field("note", Type.optional({ type: Type.string({}) })),
                         field("editor", Type.ontologyReference({ ontology: "editor" })),
                         field("target", Type.ontologyReference()),
+                        field("access", Type.egressReference("saved")),
                         field("position", Type.geopoint({})),
                         field("score", Type.float({})),
                         field("rating", Type.double({})),
@@ -201,6 +202,7 @@ describe("Effect schema generation", () => {
                 id: 42, parent: 99, status: "open", name: "hello",
                 editor: { ontology: "editor", id: "a" },
                 target: { ontology: "directory", id: "b", source: { objectType: "Entry", primaryKey: 42, property: "target" } },
+                access: { egress: "saved", grant: "approval-1", source: { objectType: "Entry", primaryKey: 42, property: "access" } },
                 createdAt: Temporal.Instant.from("2026-10-19T12:00:00.123456789Z"),
                 dates: { birthday: Temporal.PlainDate.from("2000-02-29") },
                 tree: { label: "root", children: [{ label: "leaf", children: [] }] },
@@ -233,12 +235,14 @@ describe("Effect schema generation", () => {
             assert(decoded.dates.birthday instanceof Temporal.PlainDate);
             assert.equal(decoded.createdAt.epochNanoseconds, value.createdAt.epochNanoseconds);
             assert.deepEqual(decoded.tree, value.tree);
+            assert.deepEqual(decoded.access, value.access);
             for (const change of [
                 { id: 2147483648 }, { id: 1.5 }, { id: 1n }, { parent: "wrong" },
                 { status: "wrong" }, { name: "!" }, { photo: { id: "bad", type: "image/jpeg" } },
                 { editor: value.target }, { target: { id: "b" } }, { target: { ontology: "directory" } },
                 { target: { ontology: "", id: "b" } }, { target: { ontology: "directory", id: "" } },
                 { target: { ontology: " directory ", id: "b" } }, { target: { ...value.target, source: {} } },
+                { access: { ...value.access, grant: "" } }, { access: { ...value.access, egress: "other" } },
                 { score: Infinity }, { active: "yes" }, { position: { lat: "wrong", lon: 1 } },
                 { tree: { label: "root", children: [{ label: 7, children: [] }] } },
                 { result: { kind: "other", value: "bad" } }, { createdAt: value.createdAt.toString() },

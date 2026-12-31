@@ -5,6 +5,7 @@ import {
     type ActionBinding,
     usesActionState,
 } from "@party-stack/ontology-spec";
+import { derivedEgress } from "@party-stack/ontology-spec/utils";
 import {
     moduleSubscriptions,
     stateOwner,
@@ -36,7 +37,15 @@ export interface PlannedModule {
         | { readonly artifact: string; readonly export: string };
     readonly storage?: StorageLayout;
     readonly history?: OwnedHistory;
-    readonly egress?: ReleaseNode["egress"];
+    /** Only executable action programs are listed. Policy controls who can invoke them. */
+    readonly egress?: Readonly<
+        Record<
+            string,
+            NonNullable<ReleaseNode["egress"]>[string] & {
+                readonly issuedBy?: readonly string[];
+            }
+        >
+    >;
     readonly router?: ReleaseNode["router"];
     readonly functionEgress?: FunctionEgress;
     /** The same binding as the release, plus the resolved private state owner. */
@@ -101,6 +110,16 @@ export function describePlan(
                 ? "keep"
                 : "update";
         const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
+        const ir = nodeOntology(source, node);
+        const issuers = new Map<string, string[]>();
+        if (manifest && node.egress)
+            for (const action of ir.actionTypes) {
+                for (const slot of derivedEgress(action.program)) {
+                    const entries = issuers.get(slot) ?? [];
+                    entries.push(action.name);
+                    issuers.set(slot, entries);
+                }
+            }
         const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
         const rules = manifest ? moduleSubscriptions(manifest) : [];
         const actions = manifest?.implementation.actionTypes;
@@ -122,14 +141,21 @@ export function describePlan(
             }),
             ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
             id,
-            ontology: nodeOntology(source, node).id!,
+            ontology: ir.id!,
             change,
             implementation: impl.kind === "upstream" ? impl.mode : impl.kind,
             ...(node.version && { version: node.version }),
             ...(adapter && { adapter }),
             ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
             ...(node.parameters && { parameters: node.parameters }),
-            ...(node.egress && { egress: node.egress }),
+            ...(node.egress && {
+                egress: Object.fromEntries(
+                    Object.entries(node.egress).map(([slot, binding]) => [
+                        slot,
+                        issuers.has(slot) ? { ...binding, issuedBy: issuers.get(slot)! } : binding,
+                    ])
+                ),
+            }),
             ...(node.router && { router: node.router }),
             ...(impl.kind === "owned" && {
                 storage: impl.storage ?? "isolated",

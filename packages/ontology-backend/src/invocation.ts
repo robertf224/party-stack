@@ -82,6 +82,9 @@ interface HandlerInvocation {
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Only the fixed imports get an ambient handle. */
     readonly egress?: Readonly<Record<string, ReturnType<OpenEgress>>>;
+    /** Only deployed, row-backed slots may issue grants. The host identifies
+     * the approved edge independently of action data and fixed imports. */
+    readonly egressIssuers?: Readonly<Record<string, string>>;
     readonly openEgress?: OpenEgress;
     /** Trusted transports can lend the provider's current read snapshot while the handler
      * waits. Only the host determines which source and policy queries to run. */

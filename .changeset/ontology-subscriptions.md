@@ -5,6 +5,7 @@
 "@party-stack/ontology-spec": minor
 "@party-stack/ontology": minor
 "@party-stack/ontology-storage": minor
+"@party-stack/ontology-seed": patch
 "@party-stack/ontology-host": minor
 "@party-stack/ontology-server": minor
 "@party-stack/foundry-ontology": minor
@@ -56,6 +57,8 @@ Use schema types in module imports and exports. An installer can read `module(..
 Open one `makeFoundryAdapter` per connection and authorization scope. Hosted parameterized adapters share activations within that scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
 
 Use `s.ontologyReference()` for a dynamic target and `s.ontologyReference(schema)` for a known one. Replace string targets on reference fields and pass a schema or provider to `createOntology`. In a runtime module, replace `exports: { ontology: "crm" }` with `exports: { crm: s.ontologyReference() }` and select `instantiate(provider, inputs).crm`. Rebuild the application and review the updated module bindings. Existing stored handles keep their concrete ontology and instance IDs.
+
+Issue stored network access in an action with `deriveEgress("slot")` from `@party-stack/ontology-spec/program`. The deployment plan lists issuing actions on each approved destination. Read the handle from the authorized object when binding an adapter. Old slot-only markers cannot be opened. Reapprove those accounts and bind consumers to the new handles. Clearing or replacing a grant retires the old handle even when the same account is approved again. Credential refresh preserves the grant.
 
 Use `createOntology(definition)` or `createOntology(provider, inputs)` in an action to issue an ontology reference. The provider checks input types at authoring time. The host rechecks the stored reference and its grants, and can discover an account-specific schema on first open. Use `egress(url, { handler: { run } })` to handle HTTP requests and WebSocket upgrades directly. The handler receives the request and issuer context. Connect owns signing and renewal. Inbound routes map request fields to ordinary action or function parameters.
 

@@ -1,5 +1,6 @@
 import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
 import { ImageMediaTypeOptions } from "./generated/constants.js";
 import { actionParameterId, linkTypeId } from "./ids.js";
@@ -107,7 +108,7 @@ function validateTypeDef(
             }));
 
         case "egressReference":
-            return type.value.egress && type.value.egress.trim() === type.value.egress
+            return validEgressSlot(type.value.egress)
                 ? []
                 : [{ message: "Expected an egress binding name.", path: [...path, "egress"] }];
         case "ontologyReference":

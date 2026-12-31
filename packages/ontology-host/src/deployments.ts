@@ -57,6 +57,9 @@ export interface Deployment {
     /** Public target configuration only. Credentials stay on the host. */
     /** The release already pins all origins and grants. Also pin transport behavior. */
     readonly egress?: string;
+    /** Current approvals, keyed by the exact node, slot and outbound binding.
+     * Removing and later restoring a binding must start a new approval. */
+    readonly egressRoots?: Readonly<Record<string, string>>;
 }
 // A partition can sleep through any number of deployments. Every admitted owned
 // revision needs a path to the current one until an explicit retirement proves otherwise.
@@ -69,6 +72,8 @@ const histories = Table.make<History>({ name: "ontology-host.history" });
 const graphs = Table.make<string>({ name: "ontology-host.releases" });
 const heads = Table.make<Deployment>({ name: "ontology-host.deployments" });
 export { identity };
+export const egressRootKey = (node: string, slot: string, binding: unknown) =>
+    identity([node, slot, binding]);
 const stale = () => failure("ViewReplaced", "The deployment changed. Resolve the binding again.");
 
 /** Persistent, exact-digest release registry and deployment heads on the host's bootstrap store.
@@ -128,6 +133,11 @@ export function makeDeployments(tables: TablesService) {
     ) {
         if (!name.trim()) return yield* failure("InvalidConfiguration", "Expected a deployment name.");
         const release = graph.id;
+        const roots = Object.entries(graph.nodes).flatMap(([id, node]) =>
+            Object.entries(node.egress ?? {}).flatMap(([slot, binding]) =>
+                binding.reference ? [egressRootKey(id, slot, binding)] : []
+            )
+        );
         const shapes = Object.entries(graph.nodes).map(([id, node]) => {
             const ir = nodeOntology(graph, node);
             const { implementation: impl } = node;
@@ -197,6 +207,7 @@ export function makeDeployments(tables: TablesService) {
                         return yield* failure("Forbidden", "Only the installer can change this deployment.");
                     if (
                         previous?.release === release &&
+                        roots.every((key) => previous.egressRoots?.[key]) &&
                         previous.installedBy === installedBy &&
                         identity([previous.adapters, previous.egress, previous.for]) ===
                             identity([adapters, egress, approval])
@@ -262,6 +273,14 @@ export function makeDeployments(tables: TablesService) {
                         ...(approval && { for: approval }),
                         ...(adapters && { adapters }),
                         ...(egress && { egress }),
+                        ...(roots.length && {
+                            egressRoots: Object.fromEntries(
+                                roots.map((key) => [
+                                    key,
+                                    previous?.egressRoots?.[key] ?? identity([name, key, generation]),
+                                ])
+                            ),
+                        }),
                     };
                     if (apply) {
                         if (previous) yield* tx.put(heads, name, next);

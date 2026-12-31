@@ -207,12 +207,12 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 const consent = (allow: string[]) =>
                     admin.applyAction({
                         name: "setOAuthAccess",
-                        id: "allow-" + allow.join(),
+                        id: crypto.randomUUID(),
                         parameters: { connection, allow },
                     });
                 yield* consent(["submit"]);
                 const service = yield* binding.get({ user: "forms" });
-                const { rows } = yield* service.backend.query({
+                const account = service.backend.query({
                     select: [
                         sub("rows", {
                             from: { source: { objectType: "OAuthConnection" }, binding: "account" },
@@ -221,9 +221,13 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                         }),
                     ],
                 });
-                expect(rows).toHaveLength(1);
-                expect(JSON.stringify(rows)).not.toMatch(/token-1|synthetic-secret|ciphertext/);
-                const handle = (rows as [{ access: { submit: EgressReference } }])[0].access.submit;
+                const read = Effect.gen(function* () {
+                    const { rows } = yield* account;
+                    expect(rows).toHaveLength(1);
+                    expect(JSON.stringify(rows)).not.toMatch(/token-1|synthetic-secret|ciphertext/);
+                    return (rows as [{ access: { submit: EgressReference } }])[0].access.submit;
+                });
+                const handle = yield* read;
                 expect(handle.source?.primaryKey).toBe(connection);
                 const viewer = yield* binding.get({ user: "applicant" });
                 expect(yield* Effect.isFailure(viewer.egress!.open(handle))).toBe(true);
@@ -272,12 +276,15 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 expect(grants).toHaveLength(4);
                 expect(requests.filter((r) => r.auth === "Bearer token-3")).toHaveLength(burst);
                 expect(requests.filter((r) => r.auth === "Bearer token-4")).toHaveLength(burst);
-                // Pull approvals after renewal has started. Neither the
-                // exchange owner nor the waiter may reissue the request.
+                // Replace the approval while renewal is pending. Neither
+                // the exchange owner nor the waiter may use the new grant.
                 reject = { auth: "Bearer token-4", together: barrier(2) };
                 const pending = yield* Effect.forkScoped(together(2));
                 yield* Effect.promise(() => refreshing.done);
                 yield* consent([]);
+                yield* consent(["submit"]);
+                const fresh = yield* read;
+                expect(fresh.grant).not.toBe(handle.grant);
                 yield* Effect.promise(() => continueRenewal.arrive());
                 expect((yield* Fiber.join(pending)).map((r) => r._tag)).toEqual(["Failure", "Failure"]);
                 expect(requests.filter((r) => r.auth === "Bearer token-5")).toHaveLength(0);
@@ -290,6 +297,10 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                 expect(yield* Effect.isFailure(backend.applyAction({ ...form, id: "submit-3" }))).toBe(true);
                 expect(requests).toHaveLength(6 + burst * 2);
                 expect(grants).toHaveLength(5);
+                expect(yield* read).toEqual(fresh);
+                const next = yield* service.egress!.open(fresh);
+                expect((yield* next.fetch(data + "/query")).status).toBe(200);
+                expect(requests.at(-1)?.auth).toBe("Bearer token-5");
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: network })))
     );

@@ -1,5 +1,10 @@
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
+/** Slot names are static identifiers in the deployment's bindings. */
+export function validEgressSlot(slot: string): boolean {
+    return typeof slot === "string" && slot.length > 0 && slot.trim() === slot;
+}
+
 /** Handle types reachable through declared value containers. Encrypted values are opaque. */
 export function* handleTypes(
     type: TypeDef,
@@ -59,24 +64,31 @@ export function hasDynamicReferences(ir: OntologyIR): boolean {
     return false;
 }
 
-/** An action can select concrete providers for a dynamic property. Never
- * interpret data inside a literal as an allocation instruction. */
-function allocationTargets(node: unknown, targets: Set<string>) {
+/** Only instructions can allocate a handle. Literals are opaque user data. */
+function allocationTargets(node: unknown, kind: "createOntology" | "deriveEgress", targets: Set<string>) {
     if (!node || typeof node !== "object") return;
     if ("kind" in node) {
         if (node.kind === "literal") return;
-        if (node.kind === "createOntology" && "value" in node) {
+        if (node.kind === kind && "value" in node) {
             const value = node.value;
-            if (
-                value &&
-                typeof value === "object" &&
-                "ontology" in value &&
-                typeof value.ontology === "string"
-            )
-                targets.add(value.ontology);
+            if (value && typeof value === "object") {
+                const slot =
+                    kind === "deriveEgress"
+                        ? "egress" in value && value.egress
+                        : "ontology" in value && value.ontology;
+                if (typeof slot === "string") targets.add(slot);
+            }
         }
     }
-    for (const child of Object.values(node)) allocationTargets(child, targets);
+    for (const child of Object.values(node)) allocationTargets(child, kind, targets);
+}
+
+/** Report possible approvals even in conditional edits. This is for review,
+ * never a substitute for validating the grant at execution. */
+export function derivedEgress(program: OntologyIR["actionTypes"][number]["program"]): Set<string> {
+    const targets = new Set<string>();
+    allocationTargets(program, "deriveEgress", targets);
+    return targets;
 }
 
 /** Typed properties declare their provider directly. Dynamic properties
@@ -89,7 +101,8 @@ export function referenceTargets(ir: OntologyIR): Set<string> {
         if (handle.value.ontology === undefined) dynamic = true;
         else targets.add(handle.value.ontology);
     }
-    if (dynamic) for (const action of ir.actionTypes) allocationTargets(action.program, targets);
+    if (dynamic)
+        for (const action of ir.actionTypes) allocationTargets(action.program, "createOntology", targets);
     return targets;
 }
 

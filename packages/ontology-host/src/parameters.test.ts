@@ -13,7 +13,7 @@ import {
     type EgressReference,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { deriveEgress, createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph, module } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -54,8 +54,8 @@ const catalog = s.ontology({
     },
     actionTypes: ({ createObject, objectReference }) => ({
         connect: s.actionType({
-            parameters: account,
-            program: (params) => [createObject("Account", params)],
+            parameters: { id: s.string() },
+            program: ({ id }) => [createObject("Account", { id, access: deriveEgress("directoryApi") })],
         }),
         remove: s.actionType({
             parameters: { account: objectReference("Account") },
@@ -73,7 +73,7 @@ const catalog = s.ontology({
     }),
 });
 const origin = "https://directory.example";
-const graph = (mode: string, dynamic = false) => {
+const graph = (mode: string, dynamic = false, pathPrefix = "/") => {
     const source = dynamic
         ? adapter("directory", "people", { imports: resources.data.parameters })
         : resources.data;
@@ -92,7 +92,7 @@ const graph = (mode: string, dynamic = false) => {
             build(
                 provide(implementation(catalog), {
                     directory: target,
-                    directoryApi: egress(origin, { methods: ["GET", "POST"] }),
+                    directoryApi: egress(origin, { methods: ["GET", "POST"], pathPrefix }),
                 })
             )
         )
@@ -101,7 +101,7 @@ const graph = (mode: string, dynamic = false) => {
 const connect = {
     name: "connect",
     id: "enroll",
-    parameters: { id: "private-account", access: { egress: "directoryApi" } },
+    parameters: { id: "private-account" },
 };
 const attach = {
     name: "attach",
@@ -228,9 +228,60 @@ for (const dynamic of [false, true])
                     for (const view of [two, other])
                         expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
                     expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
+                    // A later enrollment at the same key must never donate credentials
+                    // to old adapters, including those wrapped in a replica or proxy.
+                    yield* alice.backend.applyAction({ ...connect, id: "reenroll" });
+                    expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
+                    for (const view of [two, other])
+                        expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
                     expect(requests.length).toBe(count);
                 }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
         );
+
+it.live("a replacement destination blocks a captured input before a cache can answer", () =>
+    Effect.gen(function* () {
+        let opens = 0;
+        const host = yield* authenticatedHost({
+            providers: [
+                adapterProvider("people", {
+                    version: "1",
+                    open: ({ ontology }) =>
+                        Effect.sync(() => {
+                            opens++;
+                            return makeOntologyBackend({
+                                ir: ontology,
+                                name: "directory",
+                                sourceId: "cache",
+                                networks: [],
+                                action: () => undefined,
+                                executeFunction: () => Effect.die("unexpected"),
+                                scan: () => Effect.succeed({ rows: [], complete: true }),
+                            });
+                        }),
+                }),
+            ],
+        });
+        const open = Effect.fnUntraced(function* () {
+            const root = yield* host.bind("directory", catalog);
+            return yield* root.get({ user: "alice" });
+        });
+        yield* host.deploy("directory", graph("direct"), installer);
+        const original = yield* open();
+        yield* original.backend.applyAction(connect);
+        yield* original.backend.applyAction(attach);
+        const { rows } = yield* original.backend.query(selection);
+        const [{ data }] = rows as [{ data: OntologyReference }];
+        yield* original.open(data);
+        expect(opens).toBe(1);
+        yield* host.deploy("directory", graph("direct", false, "/people"), installer);
+        const updated = yield* open();
+        expect(yield* Effect.isFailure(updated.open(data))).toBe(true);
+        expect(opens).toBe(1);
+    }).pipe(
+        Effect.scoped,
+        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { allow: [origin] } }))
+    )
+);
 
 it("rejects unbound instance inputs at a fixed root", () => {
     expect(() => build(resources.data)).toThrow(/ontology reference/);

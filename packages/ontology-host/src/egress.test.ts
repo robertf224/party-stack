@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { type OntologyBackendService, makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
     implementation as makeImplementation,
     owned,
@@ -17,7 +17,7 @@ import {
     type EgressClient,
     type EgressReference,
 } from "@party-stack/ontology-spec";
-import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
+import { deriveEgress, createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import {
@@ -47,7 +47,10 @@ const app = s.ontology({
     user: s.string(),
     objectTypes: { Connection: s.objectType({ primaryKey: "id", properties }) },
     actionTypes: ({ createObject, objectReference }) => ({
-        add: s.actionType({ parameters: properties, program: (args) => [createObject("Connection", args)] }),
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: (args) => [createObject("Connection", { ...args, egress: deriveEgress("saved") })],
+        }),
         remove: s.actionType({
             parameters: { id: objectReference("Connection") },
             program: ({ id }) => [deleteObject(id)],
@@ -77,7 +80,7 @@ const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
 const provideEgress = { saved: destination("https://api.example", bounds) };
 const graph = build(provide(module, provideEgress));
 const deployment = decodeGraph(encodeGraph(graph));
-const create = { name: "add", id: "new", parameters: { id: "one", egress: { egress: "saved" } } };
+const create = { name: "add", id: "new", parameters: { id: "one" } };
 const environment = Platform.layer(MemoryRuntime.layer);
 
 it("stores requirements in releases, restricts each binding and locks the public egress choices", () => {
@@ -197,11 +200,12 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
         expect(plan.egress).toBe("1");
         expect(plan.nodes[0]?.egress).toMatchObject({
             api: { origin: "https://time.example" },
-            saved: { origin: "https://api.example", reference: "policy" },
+            saved: { origin: "https://api.example", reference: "policy", issuedBy: ["add"] },
         });
         yield* host.deploy(plan);
         const bound = yield* host.bind("docs", app);
         const alice = yield* bound.get({ user: "alice" });
+        expect(alice.ir.actionTypes.find((a) => a.name === "add")?.prediction).toBeUndefined();
         yield* alice.backend.applyAction(create);
         expect(yield* alice.backend.executeFunction("direct", {})).toBe("fixed");
         expect(f.copied()).toBe(true);
@@ -232,8 +236,14 @@ it.live("a policy grants and revokes code access while the connection stays visi
             },
             actionTypes: ({ createObject, objectReference }) => ({
                 add: s.actionType({
-                    parameters: properties,
-                    program: (args) => [createObject("Connection", { ...args, allowCodeAccess: false })],
+                    parameters: { id: s.string() },
+                    program: (args) => [
+                        createObject("Connection", {
+                            ...args,
+                            egress: deriveEgress("saved"),
+                            allowCodeAccess: false,
+                        }),
+                    ],
                 }),
                 approve: s.actionType({
                     parameters: { id: objectReference("Connection"), allowed: s.boolean() },
@@ -285,6 +295,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
         expect(yield* Effect.isFailure(lookup())).toBe(true);
         yield* admin.backend.applyAction(set(true));
         expect(yield* lookup()).toBe("saved");
+        const handle = yield* issued(alice.backend);
         const client = yield* alice.egress!.open(handle);
         yield* client.check;
         const released = yield* Effect.scoped(alice.egress!.open(handle));
@@ -354,7 +365,19 @@ it.live(
         }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-const handle: EgressReference = { egress: "saved", source: { ...source, primaryKey: "one" } };
+const issued = Effect.fnUntraced(function* (backend: OntologyBackendService) {
+    const data = yield* backend.query({
+        select: [sub("rows", { ...all, where: eq(field("c", "id"), literal("one")) })],
+    });
+    const [{ egress }] = data.rows as [{ egress: EgressReference }];
+    expect(egress).toMatchObject({
+        egress: "saved",
+        grant: expect.any(String),
+        source: { ...source, primaryKey: "one" },
+    });
+    return egress;
+});
+
 it.live("a row pointer is rechecked on use. Only allowed paths, methods and headers reach the driver", () =>
     Effect.gen(function* () {
         const f = fixture();
@@ -364,6 +387,7 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
         const alice = yield* bound.get({ user: "alice" });
         const guest = yield* bound.get({ user: "guest" });
         yield* alice.backend.applyAction(create);
+        const handle = yield* issued(alice.backend);
         expect(yield* Effect.isFailure(guest.egress!.open(handle))).toBe(true);
         // A JS caller cannot smuggle a private read callback across the view boundary.
         const forged = () => Effect.succeed({ id: "one", egress: { egress: "saved" } });
@@ -371,6 +395,8 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
         expect(yield* Effect.isFailure(guest.egress!.open(handle, forged))).toBe(true);
         for (const ref of [
             { egress: "saved" },
+            { egress: "saved", source: handle.source },
+            { ...handle, grant: crypto.randomUUID() },
             { ...handle, egress: "api" },
             { ...handle, source: { ...handle.source!, primaryKey: "absent" } },
             { ...handle, source: { ...handle.source!, property: "id" } },
@@ -412,8 +438,47 @@ it.live("a row pointer is rechecked on use. Only allowed paths, methods and head
         expect(yield* Effect.promise(() => request.text())).toBe("hello");
         yield* alice.backend.applyAction({ name: "remove", id: "delete", parameters: { id: "one" } });
         expect(yield* Effect.isFailure(remote.fetch("/api/data"))).toBe(true);
+        yield* alice.backend.applyAction({ ...create, id: "recreate" });
+        const replacement = yield* issued(alice.backend);
+        expect(replacement.grant).not.toBe(handle.grant);
+        expect(yield* Effect.isFailure(alice.egress!.open(handle))).toBe(true);
+        expect(yield* Effect.isFailure(remote.fetch("/api/data"))).toBe(true);
+        yield* (yield* alice.egress!.open(replacement)).check;
         expect(f.calls).toHaveLength(3);
     }).pipe(Effect.scoped, Effect.provide(environment))
+);
+
+it.live(
+    "an unchanged binding survives another slot being updated, but restoring a retired one requires approval",
+    () =>
+        Effect.gen(function* () {
+            const f = fixture();
+            const host = yield* f.host();
+            const current = Effect.fnUntraced(function* () {
+                const bound = yield* host.bind("docs", app);
+                return yield* bound.get({ user: "alice" });
+            });
+            yield* host.deploy("docs", deployment);
+            const before = yield* current();
+            yield* before.backend.applyAction(create);
+            const ref = yield* issued(before.backend);
+            const other = build(
+                provide(
+                    { ...module, bindings: { api: destination("https://time.example/now") } },
+                    provideEgress
+                )
+            );
+            yield* host.deploy("docs", other);
+            yield* (yield* (yield* current()).egress!.open(ref)).check;
+            const replacement = build(
+                provide(module, { saved: destination("https://api.example/api/read") })
+            );
+            yield* host.deploy("docs", replacement);
+            expect(yield* Effect.isFailure((yield* current()).egress!.open(ref))).toBe(true);
+            yield* host.deploy("docs", deployment);
+            expect(yield* Effect.isFailure((yield* current()).egress!.open(ref))).toBe(true);
+            expect(f.calls).toHaveLength(0);
+        }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
 it.live("declaring another route can narrow a driver grant but cannot widen it", () =>
@@ -433,7 +498,12 @@ it.live("declaring another route can narrow a driver grant but cannot widen it",
             expect(yield* Effect.isFailure(plan(target))).toBe(true);
         for (const pathPrefix of ["/api", "/api/contacts"]) {
             const result = yield* plan(destination("https://api.example", { pathPrefix }));
-            expect(result.nodes[0]?.egress?.saved).toEqual({ ...limits, pathPrefix, reference: "policy" });
+            expect(result.nodes[0]?.egress?.saved).toEqual({
+                ...limits,
+                pathPrefix,
+                reference: "policy",
+                issuedBy: ["add"],
+            });
         }
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
@@ -465,6 +535,7 @@ it.live(
                         }
                     );
                     const view = yield* session(host);
+                    const handle = yield* issued(view.backend);
                     expect((yield* Effect.flip(view.egress!.open(handle))).kind).toBe("InvalidConfiguration");
                     if (change.origin) {
                         expect(yield* Effect.isFailure(host.plan("docs", deployment))).toBe(true);
@@ -488,7 +559,14 @@ it.live(
                     expect((yield* Effect.flip(fresh.check)).kind).toBe("ViewReplaced");
                     expect((yield* Effect.flip(fresh.fetch("/api/old"))).kind).toBe("ViewReplaced");
                     const updated = yield* session(host);
-                    const next = yield* updated.egress!.open(handle);
+                    expect(yield* Effect.isFailure(updated.egress!.open(handle))).toBe(true);
+                    yield* updated.backend.applyAction({
+                        name: "remove",
+                        id: "delete",
+                        parameters: { id: "one" },
+                    });
+                    yield* updated.backend.applyAction({ ...create, id: "approve-new-path" });
+                    const next = yield* updated.egress!.open(yield* issued(updated.backend));
                     expect((yield* Effect.flip(next.fetch("/api/old"))).kind).toBe("InvalidRequest");
                     expect((yield* next.fetch("/other")).status).toBe(200);
                     expect(f.calls.map((c) => c.request.url)).toEqual([
@@ -524,8 +602,14 @@ const library = s.ontology({
     },
     actionTypes: ({ createObject }) => ({
         add: s.actionType({
-            parameters: properties,
-            program: (p) => [createObject("Connection", { ...p, preview: createOntology(preview) })],
+            parameters: { id: s.string() },
+            program: (p) => [
+                createObject("Connection", {
+                    ...p,
+                    egress: deriveEgress("saved"),
+                    preview: createOntology(preview),
+                }),
+            ],
         }),
     }),
 });
@@ -607,6 +691,7 @@ it.live("a projected parent row grants only its own egress property to the child
         });
         const [{ preview: ref }] = data.rows as [{ preview: OntologyReference }];
         const child = yield* parent.open(ref);
+        const handle = yield* issued(parent.backend);
         const api = yield* child.egress!.open(handle);
         expect((yield* api.fetch("/api/info")).status).toBe(200);
         expect(
@@ -656,6 +741,7 @@ it.live("a provider evaluates an outer host policy in its current read transacti
         const binding = yield* host.bind("docs", app);
         const alice = yield* binding.get({ user: "alice" });
         const guest = yield* binding.get({ user: "guest" });
+        expect(alice.ir.actionTypes.find((a) => a.name === "add")?.prediction).toBeUndefined();
         yield* alice.backend.applyAction(create);
         expect(yield* alice.backend.executeFunction("viaRecord", {})).toBe("[true,false]");
         expect(yield* guest.backend.executeFunction("viaRecord", {})).toBe("[false,false]");
@@ -806,6 +892,7 @@ it.live(
                             })
                         )
                     ).toBe(true);
+                    const handle = yield* issued(a.backend);
                     const remote = yield* a.egress!.open(handle);
                     expect(yield* Effect.isFailure(remote.webSocket("/api/escape"))).toBe(true);
                     expect(yield* Effect.isFailure(remote.webSocket("/api/disallowed"))).toBe(true);

@@ -14,8 +14,8 @@ import {
     type EgressReference,
     type Expression,
 } from "@party-stack/ontology-spec";
-import { updateObject } from "@party-stack/ontology-spec/program";
-import { caseWhen, contains, literal, type Expr } from "@party-stack/ontology-spec/query";
+import { deriveEgress, updateObject } from "@party-stack/ontology-spec/program";
+import { caseWhen, contains, type Expr } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
 import { workflowActivity } from "@party-stack/workflows";
@@ -91,7 +91,7 @@ function accessField<E extends Destinations, T extends Account>(egress: E | unde
             Object.fromEntries(
                 names.map((egress) => [
                     egress,
-                    caseWhen({ when: contains(allow, egress), then: literal({ egress }) }),
+                    caseWhen({ when: contains(allow, egress), then: deriveEgress(egress) }),
                 ])
             ),
     };

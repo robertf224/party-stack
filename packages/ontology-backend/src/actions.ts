@@ -18,6 +18,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { BackendError } from "./errors.js";
+import { CurrentInvocation } from "./invocation.js";
 import { executeQuery } from "./query.js";
 import { actionGrants } from "./references.js";
 import type { ActionRequest } from "./index.js";
@@ -372,6 +373,21 @@ export const actionExpressions = (options: {
                     return yield* failure("Subscriptions are unavailable in this action.", "NotImplemented");
                 return yield* tx.subscribe(definition);
             }
+            case "deriveEgress": {
+                const slot = e.value.egress;
+                const invocation = yield* CurrentInvocation;
+                const issuers = invocation?.egressIssuers;
+                if (
+                    options.prediction ||
+                    !grants ||
+                    !issuers ||
+                    !Object.hasOwn(issuers, slot) ||
+                    !issuers[slot] ||
+                    (invocation?.egress && Object.hasOwn(invocation.egress, slot))
+                )
+                    return yield* failure("Egress approval is unavailable.", "Forbidden");
+                return grants.deriveEgress(slot, issuers[slot]);
+            }
             case "createOntology": {
                 const { ontology, inputs, instance } = e.value;
                 if (instance !== undefined) return yield* instantiate(instance, ontology, inputs, locals);
@@ -560,8 +576,22 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
                 ]);
                 if (value === undefined) continue;
                 const target = targetType(ir, type, assignment.property);
-                if (target && expressions.grants && !expressions.grants.canWrite(target, value))
-                    return yield* failure("The action cannot assign this ontology reference.", "Forbidden");
+                if (expressions.grants) {
+                    if (!target)
+                        return yield* failure("Invalid reference assignment path.", "InvalidConfiguration");
+                    for (const key of step.kind === "updateObject" ? keys : [undefined]) {
+                        // Read only when an assignment tries to retain an existing
+                        // grant. A multi-object edit cannot spend one approval twice.
+                        const previous =
+                            key === undefined
+                                ? undefined
+                                : Effect.map(tx.get(type.name, key), (row) =>
+                                      getAtPath(row, assignment.property)
+                                  );
+                        if (!(yield* expressions.grants.canWrite(target, value, previous)))
+                            return yield* failure("The action cannot assign this reference.", "Forbidden");
+                    }
+                }
                 changes.push({
                     path: assignment.property,
                     value:

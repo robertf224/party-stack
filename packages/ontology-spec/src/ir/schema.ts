@@ -1082,6 +1082,13 @@ export default {
             }),
         },
         {
+            name: "DeriveEgressExpression",
+            description: "Issue a fresh approval for a bound egress slot in an action assignment.",
+            type: IRType.struct({
+                fields: [{ name: "egress", displayName: "Egress", type: IRType.string({}) }],
+            }),
+        },
+        {
             name: "SubscribeExpression",
             description: "Install a query subscription under the authenticated caller in an action.",
             type: IRType.struct({
@@ -1165,6 +1172,10 @@ export default {
                     {
                         name: "createOntology",
                         type: IRType.reference({ name: "CreateOntologyExpression" }),
+                    },
+                    {
+                        name: "deriveEgress",
+                        type: IRType.reference({ name: "DeriveEgressExpression" }),
                     },
                     {
                         name: "uuid",

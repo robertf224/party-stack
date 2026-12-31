@@ -1,6 +1,7 @@
 import { publicUserType, projectLifecycle } from "@party-stack/ontology-spec/utils";
 import {
     bindLookupScope,
+    derivedEgress,
     getActionTargetType,
     isRelatedFromForeignKeySource,
     resolveRelatedLink,
@@ -176,6 +177,9 @@ function projectExpression(opts: {
                 : hasPath(opts.context, [name]);
             return visible ? opts.expression : undefined;
         }
+        case "deriveEgress":
+            // Approval identities are issued only when the authority commits.
+            return undefined;
         case "createOntology": {
             const { inputs } = opts.expression.value;
             if (!inputs) return opts.expression;
@@ -647,7 +651,9 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
             // Only a replica prediction belongs to this view. Never fall
             // back to a private body after filtering an explicit prediction.
             const { program, prediction, ...contract } = actionType;
-            const edits = projectEdits((prediction ?? program)?.edits ?? [], {
+            const candidate = prediction ?? program;
+            // Dropping just the grant assignment could create an invalid partial object.
+            const edits = projectEdits(derivedEgress(candidate).size ? [] : (candidate?.edits ?? []), {
                 context: opts.context,
                 ir: opts.ir,
                 actionType,

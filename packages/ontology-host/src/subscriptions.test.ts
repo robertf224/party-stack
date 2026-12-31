@@ -5,7 +5,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { onEnter, egress, provide } from "@party-stack/ontology-spec";
 import { implementation, owned, memory, schema as s } from "@party-stack/ontology-spec";
-import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
+import { deriveEgress, updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
 import { and, eq, lte, now, queryBuilder, compileQuery, count } from "@party-stack/ontology-spec/query";
 import {
     and as all,
@@ -720,7 +720,10 @@ const shipping = s.ontology({
         Source: s.objectType({ primaryKey: "id", properties: shipmentFields }),
     },
     actionTypes: (scope) => ({
-        add: s.actionType({ parameters: shipmentFields, program: (p) => [scope.createObject("Source", p)] }),
+        add: s.actionType({
+            parameters: { id: s.string() },
+            program: ({ id }) => [scope.createObject("Source", { id, account: deriveEgress("contacts") })],
+        }),
         revoke: s.actionType({
             parameters: { source: scope.objectReference("Source") },
             program: ({ source }) => [deleteObject(source)],
@@ -827,7 +830,7 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                     yield* a.backend.applyAction({
                         id: "new",
                         name: "add",
-                        parameters: { id: "alice", account: { egress: "contacts" } },
+                        parameters: { id: "alice" },
                     });
                     yield* a.backend.applyAction({ id: "print", name: "send", parameters: {} });
                     const runs = (yield* a.openExport(workflowOntology)).backend.query(listed);

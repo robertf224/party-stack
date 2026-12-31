@@ -19,7 +19,7 @@ export { caseArgs };
 import type { ObjectSchema, Shape } from "./author.js";
 import type { AtomicProgram } from "./ir/generated/types.js";
 
-export { createOntology, instantiate, subscribe, user } from "./query/typed.js";
+export { createOntology, deriveEgress, instantiate, subscribe, user } from "./query/typed.js";
 
 /** Compile one shared instruction. Atomic edits never initiate external I/O. */
 export function atomicProgram(edits: readonly ObjectEdit[]): AtomicProgram {

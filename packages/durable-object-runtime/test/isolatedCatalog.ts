@@ -1,5 +1,5 @@
 import { schema as s } from "@party-stack/ontology-spec";
-import { instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import { deriveEgress, instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import { moduleReference, module, egress, implementation, provide } from "@party-stack/ontology/module";
 
 // The app ships before the adapter. Only its requirements are fixed here.
@@ -19,7 +19,10 @@ const app = s.ontology({
         }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
-        enroll: s.actionType({ parameters: key, program: (p) => [createObject("Account", p)] }),
+        enroll: s.actionType({
+            parameters: { id: key.id },
+            program: ({ id }) => [createObject("Account", { id, api: deriveEgress("network") })],
+        }),
         revoke: s.actionType({
             parameters: { account: objectReference("Account") },
             program: ({ account }) => [deleteObject(account)],

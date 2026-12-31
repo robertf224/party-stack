@@ -110,6 +110,7 @@ export function compileRecord(expression: RecordExpression) {
             case "map":
             case "subscribe":
             case "createOntology":
+            case "deriveEgress":
             case "uuid":
             case "now":
             case "exists":

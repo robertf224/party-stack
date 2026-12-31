@@ -14,6 +14,7 @@ registerHooks({
 const { loadTrustedJavaScript } = await import("@party-stack/ontology-host/node");
 const { makeHost } = await import("@party-stack/ontology-host");
 const { objectSubset } = await import("@party-stack/ontology-backend/subset");
+const { objectDocument } = await import("@party-stack/ontology-backend/query");
 const { decodeGraph, nodeContract } = await import("@party-stack/ontology-storage/module");
 const { MemoryRuntime, Platform } = await import("@party-stack/runtime");
 const { Effect, Schedule } = await import("effect");
@@ -103,10 +104,12 @@ const run = Effect.gen(function* () {
         parameters: { connection: id, allow: ["data"] },
     });
     const allowed = yield* sessions.get({ user: "bob" });
-    const api = yield* allowed.egress.open({
-        egress: "data",
-        source: { objectType: "OAuthConnection", property: "access", primaryKey: id },
-    });
+    const { rows } = yield* allowed.backend.query(
+        objectDocument(objectSubset("OAuthConnection"), ["access"])
+    );
+    const handle = rows[0].access.data;
+    assert.equal(handle.source.primaryKey, id);
+    const api = yield* allowed.egress.open(handle);
     const response = yield* api.fetch("/records");
     assert.equal(response.status, 200);
     assert.deepEqual(authorizations, ["Basic " + btoa("test%2Dclient:test%2Dsecret"), "Bearer secret-token"]);

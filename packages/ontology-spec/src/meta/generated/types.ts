@@ -670,6 +670,11 @@ export type CreateOntologyExpression = {
     inputs?: Expression;
 };
 
+/** Issue a fresh approval for a bound egress slot in an action assignment. */
+export type DeriveEgressExpression = {
+    egress: string;
+};
+
 /** Install a query subscription under the authenticated caller in an action. */
 export type SubscribeExpression = {
     expression: Expression;
@@ -699,6 +704,7 @@ export type Expression = v.Union<{
     map: MapExpression;
     subscribe: SubscribeExpression;
     createOntology: CreateOntologyExpression;
+    deriveEgress: DeriveEgressExpression;
     uuid: UuidExpression;
     user: UserExpression;
     now: NowExpression;

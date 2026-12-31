@@ -1,10 +1,11 @@
 import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
-import { createOntology } from "@party-stack/ontology-spec/program";
+import { createOntology, deriveEgress } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
-const properties = { id: s.string(), owner: s.string(), egress: s.egressReference("saved") };
+const account = { id: s.string(), owner: s.string() };
+const properties = { ...account, egress: s.egressReference("saved") };
 const objectTypes = { Account: s.objectType({ primaryKey: "id", properties }) };
 
 const all = {
@@ -44,8 +45,14 @@ export const reader = s.ontology({
     actionTypes: ({ createObject }) => ({
         record: s.actionType({ parameters: {}, returnType: s.string() }),
         add: s.actionType({
-            parameters: properties,
-            program: (args) => [createObject("Account", { ...args, vault: createOntology(vault) })],
+            parameters: account,
+            program: (args) => [
+                createObject("Account", {
+                    ...args,
+                    egress: deriveEgress("saved"),
+                    vault: createOntology(vault),
+                }),
+            ],
         }),
     }),
     policy: {

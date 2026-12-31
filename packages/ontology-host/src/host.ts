@@ -642,6 +642,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         let upstreamEgress: BoundOntology["egress"];
         let egressGrant: EgressCheck = () => Effect.fail(failure("NotFound", "Resource not found."));
         const egress = bindEgress(
+            path.node,
             node,
             deployment,
             network,
@@ -662,6 +663,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             imports: Object.freeze(imports),
             egress: params ? Object.freeze({ ...egress.fixed, ...params.fixed }) : egress.fixed,
             openEgress: egress.sourced,
+            egressIssuers: egress.issuers,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
                 openReference?.(ref, undefined, read) ??
                 Effect.fail(failure("NotFound", "Resource not found.")),
@@ -804,7 +806,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 run: admit,
                                 destinations: functionDestinations(node, bundle.manifest, deployment),
                                 handlers: yield* resolveHandlers(graph, node, execution.loadJavaScript),
-                                egress: backgroundEgress(node, deployment, network, admit),
+                                egress: backgroundEgress(path.node, node, deployment, network, admit),
                             },
                         });
                         return { ...installed, ir, instanceInputs: installed.backend.instanceInputs };
@@ -950,7 +952,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const inputs = readInputs ? yield* readInputs(ref) : undefined;
             const admission = inputs?.check ? read.pipe(Effect.andThen(inputs.check)) : Effect.asVoid(read);
             const checks = inputs?.handles.map(({ ref: argument }) =>
-                "egress" in argument ? egressGrant(argument) : Effect.asVoid(sourceRow(argument))
+                "egress" in argument ? egress.checkInput(argument) : Effect.asVoid(sourceRow(argument))
             );
             const parentAccess = checks?.length
                 ? Effect.asVoid(admission.pipe(Effect.andThen(Effect.all(checks))))

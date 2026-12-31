@@ -5,7 +5,7 @@ import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
-import { failure, identity } from "./deployments.js";
+import { egressRootKey, failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
 import type { InstanceRequest } from "./binding.js";
 import type { BackendError } from "@party-stack/ontology-backend";
@@ -152,6 +152,7 @@ export type EgressCheck = (
 /** A wake carries no connection to the opening caller. Its authority is
  * checked by the hosted projection and the issuer's policy. */
 export function backgroundEgress(
+    nodeId: string,
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
     network: Transport,
@@ -160,6 +161,7 @@ export function backgroundEgress(
     if (!node.egress) return;
     return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) =>
         bindEgress(
+            nodeId,
             node,
             deployment,
             network,
@@ -194,6 +196,7 @@ export function functionDestinations(
 /** An egress belongs to the view that issued it. Scope, generation and row
  * checks run on use, even when the application holds onto the open client. */
 export function bindEgress(
+    nodeId: string,
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
     network: Transport,
@@ -203,6 +206,26 @@ export function bindEgress(
     verify: EgressCheck,
     forward: (ref: EgressReference) => ReturnType<OpenEgress>
 ) {
+    // Issuance and use must agree on the same installed root. A handler or
+    // destination change requires fresh approval even if the slot is reused.
+    const issuers: Record<string, string> = Object.create(null);
+    for (const [slot, edge] of Object.entries(node.egress ?? {})) {
+        if (!edge.reference || deployment.egress !== network.version || !network.permits(edge)) continue;
+        const issuer = deployment.egressRoots?.[egressRootKey(nodeId, slot, edge)];
+        if (issuer) issuers[slot] = issuer;
+    }
+    const current = (ref: EgressReference) => {
+        const issuer = issuers[ref.egress];
+        if (!issuer || !ref.grant?.startsWith(issuer + ":")) return false;
+        const source = node.egress?.[ref.egress]?.handler?.source;
+        return (
+            !source ||
+            (source.objectType === ref.source?.objectType && source.property === ref.source.property)
+        );
+    };
+    // A cached adapter can answer a read without sending a request. Admission
+    // must still check the installed root as well as the account's live policy.
+    const checkInput = (ref: EgressReference) => (current(ref) ? verify(ref) : Effect.fail(denied()));
     const open = Effect.fnUntraced(function* (
         slot: string,
         edge: EgressBinding,
@@ -212,14 +235,8 @@ export function bindEgress(
     ) {
         if (deployment.egress !== network.version || !network.permits(edge))
             return yield* failure("InvalidConfiguration", "Egress approval changed. Redeploy before use.");
-        const { origin } = edge;
-        const { handler } = edge;
-        const source = handler?.source;
-        if (
-            source &&
-            (source.objectType !== ref?.source?.objectType || source.property !== ref?.source?.property)
-        )
-            return yield* denied();
+        const { origin, handler } = edge;
+        if (ref ? !current(ref) : handler?.source) return yield* denied();
         const invoke = (exchange: HttpDispatch) => {
             const apply = dispatch();
             return handler && apply ? apply(slot, exchange, caller()) : Effect.fail(denied());
@@ -237,6 +254,7 @@ export function bindEgress(
         const describe = (path: string, method: EgressMethod, headers: Headers): HttpRequest => ({
             slot,
             source: ref?.source,
+            grant: ref?.grant,
             path,
             method,
             headers: Object.fromEntries(headers),
@@ -416,9 +434,9 @@ export function bindEgress(
     ): ReturnType<OpenEgress> =>
         Schema.decodeUnknownEffect(SourcedEgressReference)(value).pipe(
             Effect.mapError(denied),
-            Effect.flatMap(({ egress, source }) => {
+            Effect.flatMap(({ egress, grant, source }) => {
                 const edge = Object.hasOwn(bindings, egress) && bindings[egress];
-                const ref = Object.freeze({ egress, source: Object.freeze(source) });
+                const ref = Object.freeze({ egress, grant, source: Object.freeze(source) });
                 if (edge)
                     return edge.reference ? open(egress, edge, ref, snapshot, issued) : Effect.fail(denied());
                 // A composition or cache may narrow its upstream's policy. Each layer
@@ -447,5 +465,5 @@ export function bindEgress(
                 );
             })
         );
-    return { fixed: Object.freeze(fixed), sourced };
+    return { fixed: Object.freeze(fixed), sourced, checkInput, issuers: Object.freeze(issuers) };
 }

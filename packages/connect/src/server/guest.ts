@@ -1,5 +1,6 @@
 import {
     ActionImplementationError,
+    type EgressReference,
     type StateActionContext,
     type StateContext,
     type HttpExchange,
@@ -27,18 +28,24 @@ const expired = () => connectError("NeedsAuthentication", "Connection requires a
 const authorize = Effect.fnUntraced(function* (
     { store, values, now, waitFor }: ReturnType<typeof state>,
     connect: OAuthAuthorityService,
-    params: Record<string, unknown>
+    params: {
+        key: string;
+        slot: string;
+        grant: string;
+        mode: "check" | "sign" | "refresh";
+        version?: string;
+    }
 ) {
-    const { key, slot, mode, version: previous } = params;
+    const { key, slot, grant: approval, mode, version: previous } = params;
     const { grants, endpoints } = __partyConnectConfig;
-    if (typeof key !== "string" || typeof slot !== "string" || !Object.hasOwn(grants, slot))
-        return yield* denied();
+    if (!Object.hasOwn(grants, slot)) return yield* denied();
     const grant = grants[slot]!;
     const instance = endpoints.find(({ instance }) => instance.id === grant.serviceInstance)?.instance;
     if (!instance) return yield* denied();
     const approved = (row: object) => {
-        const access = (row as { access?: Record<string, { egress: string }> }).access;
-        return access && Object.hasOwn(access, slot) && access[slot]?.egress === slot;
+        const access = (row as { access?: Record<string, EgressReference> }).access;
+        const ref = access && Object.hasOwn(access, slot) ? access[slot] : undefined;
+        return ref?.egress === slot && ref.grant === approval;
     };
     const read = () =>
         store
@@ -232,14 +239,15 @@ export async function outbound(http: HttpExchange, ctx: StateContext) {
         );
         const ops = yield* logic.open(store, values, ctx.user);
         if (!http.source || http.source.property !== "access") return yield* denied();
-        const { slot, source } = http;
+        const { slot, source, grant } = http;
+        if (!grant || typeof source.primaryKey !== "string") return yield* denied();
         if (__partyConnectConfig.grants[slot]?.objectType !== source.objectType) return yield* denied();
-        const key = source.primaryKey;
+        const account = { slot, key: source.primaryKey, grant };
         if (http.kind === "check") {
-            yield* authorize(runtime, ops.connect, { slot, key, mode: "check", version: http.state });
+            yield* authorize(runtime, ops.connect, { ...account, mode: "check", version: http.state });
             return;
         }
-        const current = yield* authorize(runtime, ops.connect, { slot, key, mode: "sign" });
+        const current = yield* authorize(runtime, ops.connect, { ...account, mode: "sign" });
         if (http.kind === "webSocket") {
             return yield* Effect.tryPromise({
                 try: () =>
@@ -261,8 +269,7 @@ export async function outbound(http: HttpExchange, ctx: StateContext) {
         if (response.status !== 401) return;
         // Renew on a failed write, but never replay it or a consumed body.
         const fresh = yield* authorize(runtime, ops.connect, {
-            slot,
-            key,
+            ...account,
             mode: "refresh",
             version: current.version,
         });

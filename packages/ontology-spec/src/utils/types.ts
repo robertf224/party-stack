@@ -3,7 +3,7 @@ import type { ActionTypeDef, OntologyIR, TypeDef } from "../ir/generated/types.j
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
 export { handleTypes };
-export { referenceTargets, hasDynamicReferences, egressTargets } from "./handleTypes.js";
+export { referenceTargets, hasDynamicReferences, egressTargets, derivedEgress } from "./handleTypes.js";
 
 /** Whether a value can contain an attachment, following named types but leaving encrypted data opaque. */
 export function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {

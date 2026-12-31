@@ -12,12 +12,13 @@ import {
     implementation,
     schema as s,
 } from "@party-stack/ontology-spec";
+import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { or, eq, field, selectField, sub, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph, checkModuleInputs } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runtime";
 import { workflowOntology } from "@party-stack/workflows";
-import { Deferred, Effect, Option, Stream } from "effect";
+import { Deferred, Effect, Fiber, Option, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, expectTypeOf, test } from "vite-plus/test";
@@ -641,6 +642,13 @@ test("a slot has a single destination, including after combination and release e
         /Ambiguous component egress/
     );
 });
+const approved = Schema.decodeUnknownSync(
+    Schema.NonEmptyArray(Schema.Struct({ access: Schema.Struct({ crm: SourcedEgressReference }) }))
+);
+const oauthAccess = Effect.fnUntraced(function* (view: BoundOntology) {
+    const { rows } = yield* view.backend.query(objectDocument(objectSubset("OAuthConnection"), ["access"]));
+    return approved(rows)[0].access.crm;
+});
 const accessDeployment = Effect.fnUntraced(function* () {
     const { connections } = provide(connectModule, {
         ...options,
@@ -716,7 +724,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
     return { admin, alice, bob, connection, rows, calls, approve, login, document, binding };
 });
 testHosted(
-    "an explicit approval lets the owner use the account and revocation fences an open client",
+    "reapproving the same account leaves a revoked handle and its open client unusable",
     Effect.gen(function* () {
         const { admin, alice, bob, connection, rows, calls, approve } = yield* accessDeployment();
         const forged = {
@@ -736,10 +744,17 @@ testHosted(
             ).toBe(true);
         }
         yield* admin.backend.applyAction(approve("grant"));
-        const [result] = (yield* rows).rows as [{ access: { crm: EgressReference } }];
-        expect(JSON.stringify(result)).not.toContain("sensitive");
+        const granted = yield* rows;
+        expect(JSON.stringify(granted)).not.toContain("sensitive");
+        const [result] = approved(granted.rows);
         expect(result.access).toMatchObject({ crm: forged });
         const { crm } = result.access;
+        expect(yield* Effect.isFailure(alice.egress!.open(forged))).toBe(true);
+        expect(yield* Effect.isFailure(alice.egress!.open({ ...crm, grant: crypto.randomUUID() }))).toBe(
+            true
+        );
+        yield* admin.backend.applyAction(approve("grant"));
+        expect(approved((yield* rows).rows)[0].access.crm).toEqual(crm);
         expect(yield* Effect.isFailure(bob.egress!.open(crm))).toBe(true);
         expect(yield* Effect.isFailure(admin.egress!.open(crm))).toBe(true);
         const client = yield* alice.egress!.open(crm);
@@ -751,7 +766,16 @@ testHosted(
         yield* admin.backend.applyAction(approve("revoke", false));
         expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
         expect(yield* Effect.isFailure(alice.egress!.open(crm))).toBe(true);
+        yield* admin.backend.applyAction(approve("reapprove"));
+        const fresh = approved((yield* rows).rows)[0].access.crm;
+        expect(fresh.source).toEqual(crm.source);
+        expect(fresh.grant).not.toBe(crm.grant);
+        expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
+        expect(yield* Effect.isFailure(alice.egress!.open(crm))).toBe(true);
         expect(calls).toEqual([{ url: service.instanceUrl + "/api/info", key: "sensitive-key" }]);
+        const next = yield* alice.egress!.open(fresh);
+        expect((yield* next.fetch("/api/info")).status).toBe(200);
+        expect(calls).toHaveLength(2);
     })
 );
 
@@ -794,14 +818,12 @@ testHosted(
                 allow: ["crm"],
             },
         });
-        const handle = {
-            egress: "crm",
-            source: { objectType: "OAuthConnection", property: "access", primaryKey: connectionId },
-        };
+        const handle = yield* oauthAccess(admin);
         const client = yield* admin.egress!.open(handle);
         expect((yield* client.fetch("/api/me")).status).toBe(200);
         // Renewal under the saved grant survives, even though it rotates the token.
         expect(issued).toBe(2);
+        expect(yield* oauthAccess(admin)).toEqual(handle);
         expect(calls).toEqual(["token-2"]);
         yield* TestClock.adjust(8999);
         expect(issued).toBe(2);
@@ -815,6 +837,67 @@ testHosted(
         expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
         expect(yield* Effect.isFailure(admin.egress!.open(handle))).toBe(true);
         expect(calls).toEqual(["token-2"]);
+        yield* admin.backend.applyAction({
+            id: "reapprove",
+            name: "setOAuthAccess",
+            parameters: { connection: connectionId, allow: ["crm"] },
+        });
+        const fresh = yield* oauthAccess(admin);
+        expect(fresh.grant).not.toBe(handle.grant);
+        expect(yield* Effect.isFailure(client.fetch("/api/me"))).toBe(true);
+        expect(yield* Effect.isFailure(admin.egress!.open(handle))).toBe(true);
+        yield* (yield* admin.egress!.open(fresh)).fetch("/api/me");
+        expect(calls).toEqual(["token-2", "token-3"]);
+    })
+);
+
+testHosted(
+    "a late 401 cannot start a token exchange under a replacement approval",
+    Effect.gen(function* () {
+        const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
+        const { connections } = provide(connectModule, { ...options, egress, ...installationInputs });
+        const requested = yield* Deferred.make<void>();
+        const reply = yield* Deferred.make<void>();
+        let issued = 0;
+        const host = yield* testHost(
+            network((request) =>
+                Effect.gen(function* () {
+                    const path = new URL(request.url).pathname;
+                    if (path === "/token") return tokenReply("token-" + ++issued);
+                    if (path === "/me") return Response.json({ sub: "provider" });
+                    if (path === "/api/slow") {
+                        yield* Deferred.succeed(requested, undefined);
+                        yield* Deferred.await(reply);
+                        return new Response(null, { status: 401 });
+                    }
+                    return new Response("accepted");
+                })
+            )
+        );
+        yield* host.deploy("crm", build(connections), install);
+        const admin = yield* (yield* host.bind("crm", connections.ontology)).get(caller);
+        const login = yield* admin.backend.applyAction({
+            name: "connectClientCredentials",
+            id: "login",
+            parameters: { applicationId: robot.id },
+        });
+        const { connectionId } = login.result as { connectionId: string };
+        const allow = (id: string) =>
+            admin.backend.applyAction({
+                id,
+                name: "setOAuthAccess",
+                parameters: { connection: connectionId, allow: ["crm"] },
+            });
+        yield* allow("first");
+        const old = yield* admin.egress!.open(yield* oauthAccess(admin));
+        const pending = yield* old.fetch("/api/slow").pipe(Effect.isFailure, Effect.forkScoped);
+        yield* Deferred.await(requested);
+        yield* allow("replace");
+        const fresh = yield* admin.egress!.open(yield* oauthAccess(admin));
+        expect((yield* fresh.fetch("/api/me")).status).toBe(200);
+        yield* Deferred.succeed(reply, undefined);
+        expect(yield* Fiber.join(pending)).toBe(true);
+        expect(issued).toBe(1);
     })
 );
 
@@ -933,11 +1016,8 @@ testHosted(
             },
         });
         const personalId = (completed.result as { connectionId: string }).connectionId;
-        const ref = (key: string) => ({
-            egress: "crm",
-            source: { objectType: "OAuthConnection", property: "access", primaryKey: key },
-        });
-        expect(yield* Effect.isFailure(forms.egress!.open(ref(id)))).toBe(true);
+        const pending = yield* forms.backend.query(objectSubset("OAuthConnection"));
+        expect(pending.rows[0]?.value.access).toBeUndefined();
         const manage = (connection: string, allow: string[]) =>
             admin.applyAction({
                 name: "setOAuthAccess",
@@ -961,12 +1041,15 @@ testHosted(
                 })
             )
         ).toBe(true);
-        expect(yield* Effect.isFailure(person.egress!.open(ref(id)))).toBe(true);
-        expect(yield* Effect.isFailure(forms.egress!.open(ref(personalId)))).toBe(true);
-        const client = yield* forms.egress!.open(ref(id));
+        const machine = yield* oauthAccess(forms);
+        const own = yield* oauthAccess(person);
+        expect(own.source.primaryKey).toBe(personalId);
+        expect(yield* Effect.isFailure(person.egress!.open(machine))).toBe(true);
+        expect(yield* Effect.isFailure(forms.egress!.open(own))).toBe(true);
+        const client = yield* forms.egress!.open(machine);
         expect(yield* Effect.isFailure(client.fetch("/token"))).toBe(true);
         yield* client.fetch("/api/intake", { method: "POST", body: "{}" });
-        const personal = yield* person.egress!.open(ref(personalId));
+        const personal = yield* person.egress!.open(own);
         yield* personal.fetch("/api/profile");
         yield* manage(id, []);
         expect(yield* Effect.isFailure(client.fetch("/api/intake"))).toBe(true);
@@ -1008,15 +1091,17 @@ testHosted(
                 parameters: { connection: id, allow: enabled ? ["crm"] : [] },
             });
         yield* allow(personal);
-        const handle = {
-            egress: "crm",
-            source: { objectType: "ApiKeyConnection", primaryKey: shared, property: "access" },
-        };
-        expect(yield* Effect.isFailure(bob.egress!.open(handle))).toBe(true);
+        const pending = yield* bob.backend.query(objectSubset("ApiKeyConnection"));
+        expect(pending.rows[0]?.value.access).toBeUndefined();
         yield* allow(shared);
         const { rows } = yield* bob.backend.query(document);
         expect(rows).toHaveLength(1);
-        expect(rows).toMatchObject([{ id: shared, access: { crm: handle } }]);
+        const handle = approved(rows)[0].access.crm;
+        expect(handle.source).toEqual({
+            objectType: "ApiKeyConnection",
+            primaryKey: shared,
+            property: "access",
+        });
         expect(JSON.stringify(rows)).not.toMatch(/organization-key|ciphertext|bot-only/);
         expect(yield* Effect.isFailure(alice.egress!.open(handle))).toBe(true);
         expect(
@@ -1034,9 +1119,12 @@ testHosted(
         expect(yield* provision(admin, "new-organization-key", true)).toBe(shared);
         expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
         yield* allow(shared);
-        yield* (yield* bob.egress!.open(handle)).fetch("/api/info");
-        yield* allow(shared, false);
+        const fresh = approved((yield* bob.backend.query(document)).rows)[0].access.crm;
         expect(yield* Effect.isFailure(bob.egress!.open(handle))).toBe(true);
+        expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
+        yield* (yield* bob.egress!.open(fresh)).fetch("/api/info");
+        yield* allow(shared, false);
+        expect(yield* Effect.isFailure(bob.egress!.open(fresh))).toBe(true);
         expect(calls.map((c) => c.key)).toEqual(["organization-key", "new-organization-key"]);
     })
 );

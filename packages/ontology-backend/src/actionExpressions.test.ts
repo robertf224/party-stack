@@ -206,9 +206,9 @@ it.effect(
             // Both exports have the same instance ID. A dynamic field must still
             // require a separate grant for each export.
             const dynamic = Type.ontologyReference();
-            expect(evaluation.grants!.canWrite(dynamic, notes)).toBe(true);
-            expect(evaluation.grants!.canWrite(dynamic, archive)).toBe(false);
-            expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
+            expect(yield* evaluation.grants!.canWrite(dynamic, notes)).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(dynamic, archive)).toBe(false);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(false);
             for (const bad of [
                 exportRef("archive", 0, q.literal({ ...pin, generation: 2 })),
                 exportRef("notes", 0, q.literal({ ...pin, release: "other" })),
@@ -221,10 +221,10 @@ it.effect(
                 }),
             ])
                 expect(yield* Effect.isFailure(evaluation.evaluate(bad))).toBe(true);
-            expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(false);
             expect(yield* evaluation.evaluate(exportRef("archive"))).toEqual(archive);
-            expect(evaluation.grants!.canWrite(type, archive)).toBe(true);
-            expect(evaluation.grants!.canWrite(dynamic, archive)).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(dynamic, archive)).toBe(true);
             expect(yield* evaluation.evaluate(exportRef("notes", 2))).not.toEqual(notes);
         })
 );

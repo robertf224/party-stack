@@ -18,6 +18,18 @@ const tags = (...labels: string[]) =>
     Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
+test("synthetic data cannot stand in for an egress approval", () => {
+    const ir = s.ontology({
+        objectTypes: {
+            Account: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), access: s.egressReference("api") },
+            }),
+        },
+    });
+    expect(() => seedOntology(ir, { ...defaults, defaultCount: 1 })).toThrow(/Account.access.*action/);
+});
+
 const category = s.oneOf(["road", "river", "hill"]);
 const code = s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") });
 const extra = s.struct({

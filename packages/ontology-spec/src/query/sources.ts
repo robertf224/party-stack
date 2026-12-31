@@ -84,6 +84,7 @@ export function resolveQuerySources(
             case "user":
             case "contextReference":
             case "localReference":
+            case "deriveEgress":
             case "uuid":
             case "now":
                 return e;

@@ -65,11 +65,13 @@ export const Subscription = Schema.Struct({ subscriptionId: Schema.NonEmptyStrin
 
 export const SourcedEgressReference = Schema.Struct({
     egress: Schema.NonEmptyString,
+    grant: Schema.NonEmptyString,
     source: HandleSource,
 });
 export const EgressReference = <const N extends string>(egress: N) =>
     Schema.Struct({
         egress: Schema.Literal(egress),
+        grant: Schema.optional(Schema.NonEmptyString),
         source: Schema.optional(HandleSource),
     });
 
