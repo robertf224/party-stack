@@ -3,10 +3,10 @@
 Use the library to implement an action with a durable program. The application declares the action parameters and decides who may submit it. The library adds its own private progress log. Its only public field in the start receipt is a string called `runId`.
 
 ```ts
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementation, provide, schema as s } from "@party-stack/ontology-spec";
 import { workflows, workflowRun } from "@party-stack/workflows";
 
-const jobs = workflows();
+const jobs = provide(workflows);
 const ontology = s.ontology({
     id: "follow-ups",
     user: s.string(),

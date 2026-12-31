@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { makeHost } from "@party-stack/ontology-host";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -114,7 +114,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
         const first = await build();
         expect((await build()).id).toBe(first.id);
         expect(Object.values(first.artifacts)).toHaveLength(2);
-        expect(Object.values(first.artifacts).join("")).not.toContain("unrelated-data");
+        expect(JSON.stringify(first.artifacts)).not.toContain("unrelated-data");
         const refs = first.manifest.implementation.functions;
         const label = refs.label!;
         if (!label.artifact) throw new Error("Expected a bundled function");
@@ -179,6 +179,49 @@ test("the source build bundles just the code each handler reaches and rejects dy
     }
 }, 20000);
 
+test("a static module export carries its inline implementation but no assembly values", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-source-"));
+    try {
+        const entry = resolve(directory, "entry.ts");
+        const source = [
+            'import {implementation,module,provide,egress} from "@party-stack/ontology/module";',
+            'import * as s from "@party-stack/ontology/schema";',
+            'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
+            "const reader=module({imports:{upstream:s.egressReference(),service:s.egressReference(),label:s.string()},build({upstream:service,label}){",
+            "return {reader:implementation(contract,{functions:{status:{imports:{service},run:async (_,{ontology,env})=>{",
+            'const api=await ontology.egress.open(env.service);return (await api.fetch("/api/status")).text()',
+            "}}}})};",
+            "}});",
+            'const upstream=egress("https://status.example/api",{handler:{run:async r=>{await r.forward({path:"/api/selected"})}}});',
+            'const service=egress("https://other.example/api",{handler:{run:async r=>{await r.forward({path:"/api/unused"})}}});',
+            'export default provide(reader,{upstream,service,label:"assembly-only"}).reader;',
+        ].join("\n");
+        await writeFile(entry, source);
+        const graph = await Effect.runPromise(bundleDeployment(entry));
+        if (!("nodes" in graph)) throw new Error("Expected a deployment.");
+        expect(JSON.stringify(graph)).not.toContain("assembly-only");
+        expect(JSON.stringify(graph)).toContain("/api/status");
+        // Trace the supplied binding, even if a different input happens to
+        // have the same name as the local function's import.
+        expect(JSON.stringify(graph)).toContain("/api/selected");
+        expect(JSON.stringify(graph)).not.toContain("/api/unused");
+        await writeFile(
+            entry,
+            source
+                .replace("export default provide(", "const {reader: chosen}=provide(")
+                .replace(").reader;", "); export default chosen;")
+        );
+        expect((await Effect.runPromise(bundleDeployment(entry))).id).toEqual(graph.id);
+        await writeFile(
+            entry,
+            source.replace('return (await api.fetch("/api/status")).text()', "return label")
+        );
+        await expect(Effect.runPromise(bundleDeployment(entry))).rejects.toThrow(/cannot capture/);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}, 20_000);
+
 test("a packaged app resolves each nested module's inline functions from their own static scope", async () => {
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
     try {
@@ -205,9 +248,11 @@ test("a packaged app resolves each nested module's inline functions from their o
                 ...header,
                 'import catalog from "./catalog.js";',
                 'const prefix="public-";',
+                'const marker="outbound-only";',
+                'const status=egress("https://health.example",{pathPrefix:"/status",requestHeaders:["x-label"],handler:{run: async(request,ctx)=>{if(request.kind==="fetch") await request.forward({headers:{"x-label":marker+ctx.user}})}}});',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:egress("https://health.example",{pathPrefix:"/status"})},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:status},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
                 "export default provide(app,()=>{const local=catalog;return {library:local}});",
             ].join("\n")
         );
@@ -217,8 +262,10 @@ test("a packaged app resolves each nested module's inline functions from their o
         expect(releases).toHaveLength(2);
         const child = releases.find((r) => r.manifest.ontology.id === "catalog")!;
         const parent = releases.find((r) => r.manifest.ontology.id === "reader")!;
-        expect(Object.values(child.artifacts).join("")).not.toContain("public-");
-        expect(Object.values(parent.artifacts).join("")).not.toContain("library-");
+        expect(JSON.stringify(child.artifacts)).not.toContain("public-");
+        expect(JSON.stringify(parent.artifacts)).not.toContain("library-");
+        expect(JSON.stringify(parent.artifacts)).not.toContain("outbound-only");
+        expect(JSON.stringify(graph.artifacts)).toContain("outbound-only");
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
@@ -233,7 +280,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                                 fetch: (request: Request) =>
                                     Effect.succeed(
                                         new Response(
-                                            request.url === "https://health.example/status"
+                                            request.url === "https://health.example/status" &&
+                                                request.headers.get("x-label") === "outbound-onlyme"
                                                 ? "-healthy"
                                                 : "-wrong"
                                         )
@@ -252,6 +300,13 @@ test("a packaged app resolves each nested module's inline functions from their o
                 })
             ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         );
+        // The runtime would select the final property. Never sign a package
+        // with the first handler the source walker happens to encounter.
+        const source = await readFile(entry, "utf8");
+        const ambiguous = source.replace("imports:{api:status}", "imports:{api:status,...{api:status}}");
+        expect(ambiguous).not.toBe(source);
+        await writeFile(entry, ambiguous);
+        await expect(Effect.runPromise(bundleDeployment(entry))).rejects.toThrow(/static properties/);
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

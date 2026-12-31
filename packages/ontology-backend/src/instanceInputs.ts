@@ -35,34 +35,22 @@ const unavailable = () =>
 const storage = (e: unknown) => classifyBackendFailure("storage", e);
 
 function compile(declaration: ModuleInterface) {
-    const { names, fields, verify } = moduleFields(declaration, "imports");
-    const resources = fields.filter(
-        (f) => f.type.kind === "egressReference" || f.type.kind === "ontologyReference"
-    );
+    const { bind } = moduleFields(declaration, "imports");
     const version = moduleFingerprint(declaration);
     function parse(input: unknown) {
-        if (!input || typeof input !== "object" || Array.isArray(input)) throw invalid();
-        const values: Record<string, unknown> = Object.create(null);
-        for (const [key, x] of Object.entries(input)) {
-            if (!names.has(key)) throw invalid();
-            values[key] = x;
-        }
-        const handles = resources.map(({ name, type }) => {
+        const { values, resources: handles } = bind(input, ({ name, type }, value) => {
             const ref =
                 type.kind === "ontologyReference"
-                    ? Schema.decodeUnknownSync(SourcedOntologyReference)(values[name])
-                    : Schema.decodeUnknownSync(SourcedEgressReference)(values[name]);
+                    ? Schema.decodeUnknownSync(SourcedOntologyReference)(value)
+                    : Schema.decodeUnknownSync(SourcedEgressReference)(value);
             if (
                 type.kind === "ontologyReference" &&
                 (!("ontology" in ref) || ref.ontology !== type.value.ontology)
             )
                 throw invalid();
-            delete values[name];
             return { name, ref };
         });
-        const decoded = verify(values);
-        if (decoded._tag === "None") throw invalid();
-        return { values: decoded.value, handles };
+        return { values, handles };
     }
     return { version, parse };
 }

@@ -58,6 +58,7 @@ export async function loadTarget(configPath: string, target: string): Promise<On
     if (
         !Predicate.isObject(value) ||
         (value.pull !== undefined && !isOntologyPullConfig(value.pull)) ||
+        (value.review !== undefined && typeof value.review !== "function") ||
         (value.deploy !== undefined && typeof value.deploy !== "function")
     )
         throw new Error("Invalid ontology target " + target + " in " + configPath);

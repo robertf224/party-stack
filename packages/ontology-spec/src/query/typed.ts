@@ -17,6 +17,7 @@ import type {
     TimeBucketExpression,
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
+import type { ProvidedInputs } from "../utils/moduleInputs.js";
 import type { date, timestamp, OntologyReference } from "../utils/values.js";
 import type { CastSource, CastTarget, Scalar } from "./conversions.js";
 import type { ObjectQuerySource } from "./ir.js";
@@ -332,9 +333,9 @@ type InstanceArgument<V> = V extends { readonly ir: { readonly kind: "egressRefe
     : V extends Value
       ? V["Type"]
       : never;
-type InstanceArguments<P> = {
-    readonly [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
-};
+type InstanceArguments<P> = ProvidedInputs<{
+    [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
+}>;
 /** Allocate an ontology reference in an action. A definition or ID suffices
  * for a plain reference. Pass the provider when capturing typed instance
  * inputs. Only the inputs and target ID enter the program. Opening the
@@ -386,9 +387,9 @@ function allocate(
     return expr(instruction, ...Object.values(inputs ?? {}));
 }
 
-type OutputReference<O extends OntologyIR> = Expr<
+type OutputReference<O extends string | OntologyIR> = Expr<
     OntologyReference<
-        O["id"] & string,
+        O extends OntologyIR ? O["id"] & string : O & string,
         O extends { readonly Type: infer D extends OntologyDefinition } ? D : OntologyDefinition
     >
 >;

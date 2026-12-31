@@ -5,13 +5,13 @@ import { makeOAuthService } from "../core/oauth.js";
 import type { ProviderOptions } from "../core/logic.js";
 import type { ServiceInstanceRecord } from "../spec/index.js";
 import type { ConnectorConfiguration, Subject } from "./contract.js";
-import type { StateActionContext } from "@party-stack/ontology-spec";
+import type { StateContext } from "@party-stack/ontology-spec";
 
 const invalid = () => connectError("Configuration", "Unknown service or connection protocol.");
 const failed = () => connectError("Provider", "Provider request failed.");
 export function serviceTransport(
     config: ConnectorConfiguration,
-    api: StateActionContext,
+    api: StateContext,
     now: Effect.Effect<number>
 ): ProviderOptions {
     const target = (item: ServiceInstanceRecord) => {

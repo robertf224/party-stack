@@ -127,10 +127,10 @@ import type { BlobStorageOptions, BlobStorageService, ByteInput } from "@party-s
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
+export { outboundHandler } from "./operation.js";
 export {
     bindInvocation,
     CurrentInvocation,
-    CurrentHttp,
     type HttpDispatch,
     type OntologyView,
     type ReferenceSnapshot,

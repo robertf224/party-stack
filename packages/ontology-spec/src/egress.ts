@@ -1,3 +1,7 @@
+import { immutableDefinition, type JavaScriptArtifact } from "./module.js";
+import type { StateContext } from "./action.js";
+import type { QueryDocument } from "./ir/index.js";
+
 /** Compile only the concrete targets supplied to this code. An unfilled
  * requirement belongs on its enclosing module, where it can be narrowed. */
 export function checkedGrants(input: Readonly<Record<string, EgressBinding>>) {
@@ -46,13 +50,20 @@ export function fixedEgress(uses: FunctionEgress | undefined, actions?: object) 
 export const egressMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type EgressMethod = (typeof egressMethods)[number];
 
-/** A package describes the destination and permitted operations. Credentials
- * stay with the authority that issues the handle. */
-export interface EgressHandler {
-    /** The action runs in the issuer. Its HTTP exchange only lives for one invocation. */
-    readonly actionType: string;
+/** A packaged outbound entry point, invoked directly by the issuing
+ * transport. Only the content address travels in the release graph. */
+export type EgressHandler = {
     readonly source?: { readonly objectType: string; readonly property: string };
-}
+    /** An installer can bind their own service identity to this implementation. */
+    readonly runAs?: string | number;
+    readonly additionalObjects?: QueryDocument;
+    /** Other fixed capabilities available to this handler, e.g. token exchange. */
+    readonly imports?: readonly string[];
+} & (
+    | { readonly run: (request: HttpExchange, context: StateContext) => unknown }
+    | { readonly javascript: JavaScriptArtifact; readonly export: string }
+    | { readonly artifact: string; readonly export: string }
+);
 export interface EgressBinding {
     readonly handler?: EgressHandler;
     /** Additional headers the issuer may send to this approved destination.
@@ -115,31 +126,51 @@ export function checkedEgressLimits(input: EgressLimits): EgressLimits {
     });
 }
 
-function checkedHandler(handler: EgressHandler) {
-    const named = (value: string) => typeof value === "string" && !!value.trim();
+function checkedHandler(handler: EgressHandler): EgressHandler {
+    const named = (value: string) => typeof value === "string" && !!value.trim() && value.trim() === value;
     if (
         !handler ||
-        !named(handler.actionType) ||
-        Object.keys(handler).some((key) => key !== "actionType" && key !== "source")
+        typeof handler !== "object" ||
+        ["run", "javascript", "artifact"].filter((key) => Object.hasOwn(handler, key)).length !== 1 ||
+        ("run" in handler
+            ? typeof handler.run !== "function" || "export" in handler
+            : !named(handler.export)) ||
+        ("artifact" in handler && !named(handler.artifact)) ||
+        ("javascript" in handler && !handler.javascript) ||
+        (handler.imports &&
+            (!Array.isArray(handler.imports) ||
+                handler.imports.some((k) => !named(k)) ||
+                new Set(handler.imports).size !== handler.imports.length)) ||
+        (handler.additionalObjects && handler.runAs === undefined) ||
+        Object.keys(handler).some(
+            (key) =>
+                ![
+                    "run",
+                    "javascript",
+                    "artifact",
+                    "export",
+                    "source",
+                    "runAs",
+                    "additionalObjects",
+                    "imports",
+                ].includes(key)
+        )
     )
-        throw new TypeError("Expected an HTTP handler.");
+        throw new TypeError("Expected a packaged egress handler.");
     const { source } = handler;
-    if (source === undefined) return Object.freeze({ actionType: handler.actionType });
     if (
-        !source ||
-        !named(source.objectType) ||
-        !named(source.property) ||
-        Object.keys(source).some((key) => key !== "objectType" && key !== "property")
+        source !== undefined &&
+        (!source ||
+            !named(source.objectType) ||
+            !named(source.property) ||
+            Object.keys(source).some((key) => key !== "objectType" && key !== "property"))
     )
-        throw new TypeError("Expected an HTTP handler source.");
-    return Object.freeze({
-        actionType: handler.actionType,
-        source: Object.freeze({ objectType: source.objectType, property: source.property }),
-    });
+        throw new TypeError("Expected an egress handler source.");
+    return immutableDefinition(handler);
 }
 
-/** Bind a concrete HTTPS destination. An optional action in the issuing
- * module handles forwarding and upgrades within the same bounds. */
+/** Bind a concrete HTTPS destination. A handler can sign requests or
+ * WebSocket upgrades within the issuer's grant. */
 export function egress(endpoint: string, options: EgressOptions = {}): EgressBinding {
     const url = new URL(endpoint);
     if (

@@ -12,6 +12,7 @@ import {
     replica,
     schema as s,
     type OntologyReference,
+    type ModuleOutput,
 } from "@party-stack/ontology-spec";
 import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -129,6 +130,49 @@ it.effect(
             expect(yield* Effect.isFailure(host.bind("acme", directory))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
+it.effect("ID-only approval permits fixed or discovered schemas and still checks every grant", ({ expect }) =>
+    Effect.gen(function* () {
+        const idOnly = module({ imports: inputs, exports: { ontology: "directory" } });
+        const parent = implementation(
+            s.ontology({
+                id: "catalog",
+                user: s.string(),
+                objectTypes: {
+                    Source: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), data: s.ontologyReference("directory") },
+                    }),
+                },
+            })
+        );
+        const consumer = (directory: ModuleOutput) => build(provide(parent, { directory }));
+        const host = yield* authenticatedHost();
+        yield* host.deploy("directory-app", consumer(idOnly), installer);
+        const dynamic = build(adapter("directory", code, { imports: inputs }));
+        const empty = s.ontology({ id: "directory" });
+        const fixed = build(adapter(empty, code, { imports: inputs }));
+        for (const source of [dynamic, fixed, vendor]) {
+            expect((yield* host.plan("connector", source, target)).for?.deployment).toBe("directory-app");
+        }
+        for (const source of [
+            build(adapter("other", code, { imports: inputs })),
+            build(adapter("directory", code, { imports: { ...inputs, secret: s.string() } })),
+        ]) {
+            expect((yield* Effect.flip(host.plan("connector", source, target))).kind).toBe(
+                "InvalidConfiguration"
+            );
+        }
+        yield* host.deploy(
+            "directory-app",
+            consumer(module({ imports: inputs, exports: { ontology: empty } })),
+            installer
+        );
+        expect((yield* Effect.flip(host.plan("connector", dynamic, target))).kind).toBe(
+            "InvalidConfiguration"
+        );
+        expect((yield* host.plan("connector", fixed, target)).for?.deployment).toBe("directory-app");
+    }).pipe(Effect.scoped, Effect.provide(platform))
+);
 it.effect(
     "an approved adapter cannot cross consumers and a reviewed plan expires with its consumer",
     ({ expect }) =>
@@ -241,9 +285,11 @@ it.effect(
             expect((yield* Effect.flip(host.plan("unsafe", unapproved, approval))).kind).toBe(
                 "InvalidConfiguration"
             );
-            const local = module({
-                build: () => ({ notes: implementation(notes) }),
-            })();
+            const local = provide(
+                module({
+                    build: () => ({ notes: implementation(notes) }),
+                })
+            );
             const { name, release, generation } = yield* host.deploy("local", build(local.notes), approval);
             yield* host.deploy("remote", build(adapter(notes, code)), approval);
             expect(yield* Effect.isFailure(host.bind("local", notes))).toBe(true);

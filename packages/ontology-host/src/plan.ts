@@ -7,7 +7,7 @@ import {
 } from "@party-stack/ontology-spec";
 import {
     moduleSubscriptions,
-    actionOwner,
+    stateOwner,
     nodeOntology,
     type ReleaseGraph,
     type ReleaseNode,
@@ -111,7 +111,7 @@ export function describePlan(
                 Object.entries(actions).map(([actionType, binding]) => [
                     actionType,
                     usesActionState(binding)
-                        ? { ...binding, owner: actionOwner(manifest, { actionType }).id }
+                        ? { ...binding, owner: stateOwner(manifest, { actionType }).id }
                         : binding,
                 ])
             );

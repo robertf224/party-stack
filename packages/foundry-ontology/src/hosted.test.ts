@@ -29,7 +29,7 @@ import type { QueryDocument } from "@party-stack/ontology-spec";
 const baseUrl = "https://stack.example";
 const ontologyId = "example";
 const select = { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] };
-const { connections } = connectModule({
+const { connections } = provide(connectModule, {
     manage: eq(user(), literal("admin")),
     use: literal(true),
     useShared: literal(true),

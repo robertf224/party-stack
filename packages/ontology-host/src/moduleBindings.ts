@@ -2,6 +2,7 @@ import { moduleInput } from "@party-stack/ontology-spec/utils";
 import {
     instanceParameters,
     matchesModuleInputs,
+    matchesOntology,
     nodeContract,
     moduleObjects,
     moduleFingerprint,
@@ -17,6 +18,7 @@ import {
     type Deployments,
 } from "./deployments.js";
 import { requiresPersistence } from "./subscriptions.js";
+import type { ModuleField, ModuleInterface } from "@party-stack/ontology-spec";
 
 const denied = () => failure("NotFound", "Ontology installation unavailable.");
 const pin = Schema.Struct({ name: Schema.String, release: Schema.String, generation: Schema.Int });
@@ -25,9 +27,8 @@ const pin = Schema.Struct({ name: Schema.String, release: Schema.String, generat
 interface Import {
     readonly ontology: string;
     readonly name: string;
-    readonly dynamic: boolean;
-    readonly contract: string;
-    readonly signature: NonNullable<ReleaseNode["imports"][string]["module"]>;
+    readonly target: ModuleField;
+    readonly signature: ModuleInterface;
 }
 const unresolved = new WeakMap<ReleaseGraph, Map<string, Import>>();
 function imports(graph: ReleaseGraph) {
@@ -42,8 +43,7 @@ function imports(graph: ReleaseGraph) {
             slots.set(edge.target, {
                 ontology: output.type.value.ontology,
                 name: output.name,
-                dynamic: output.contract === undefined,
-                contract: edge.contract,
+                target: output,
                 signature: edge.module,
             });
         }
@@ -91,7 +91,6 @@ function matchExports(parent: ReleaseGraph, graph: ReleaseGraph) {
                 {
                     node,
                     contract: nodeContract(graph, node),
-                    dynamic: output.implementation.kind === "adapter" && !!output.implementation.dynamic,
                     parameters: output.parameters,
                 },
             ] as const;
@@ -111,9 +110,7 @@ function matchExports(parent: ReleaseGraph, graph: ReleaseGraph) {
                 if (
                     !output ||
                     entry.signature.exports?.length !== outputs.size ||
-                    entry.contract !== output.contract.id ||
-                    entry.ontology !== output.contract.ontology.id ||
-                    entry.dynamic !== output.dynamic ||
+                    !matchesOntology(entry.target, output.contract.ontology.id, output.contract.id) ||
                     !matchesModuleInputs(entry.signature, output.parameters)
                 )
                     continue;

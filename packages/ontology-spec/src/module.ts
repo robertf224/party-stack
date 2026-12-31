@@ -516,7 +516,17 @@ export function implementation<IR extends OntologyIR>(
                 ? { ir: grant.ir, limits: checkedEgressLimits(grant.limits) }
                 : checkedGrants({ [slot]: grant })[slot]!;
             const prior = bindings[slot] ?? parameters[slot];
-            if (prior && JSON.stringify(prior) !== JSON.stringify(value))
+            if (
+                prior &&
+                (JSON.stringify(prior) !== JSON.stringify(value) ||
+                    ("handler" in prior &&
+                        prior.handler &&
+                        "run" in prior.handler &&
+                        (!("handler" in value) ||
+                            !value.handler ||
+                            !("run" in value.handler) ||
+                            value.handler.run !== prior.handler.run)))
+            )
                 throw new TypeError("Ambiguous function import " + slot);
             if ("ir" in value) parameters[slot] = value;
             else bindings[slot] = value;

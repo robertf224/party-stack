@@ -4,6 +4,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
+    provide,
     type EgressReference,
     type OntologyIR,
     compose,
@@ -58,6 +59,8 @@ const options = {
 };
 test("an installation form can inspect the public inputs and supply different service registrations", () => {
     // Only the serialized declaration and proposed inputs go to the installer.
+    expect(typeof connectModule).toBe("object");
+    expectTypeOf(connectModule).not.toBeFunction();
     const ir = JSON.parse(JSON.stringify(connectModule.ir));
     const input = {
         ...options,
@@ -95,13 +98,13 @@ test("an installation form can inspect the public inputs and supply different se
         { instances: [{ ...config, oauth: { ...config.oauth, token: "//secrets" } }] },
     ])
         expect(() => checkModuleInputs(ir, { ...input, ...invalid })).toThrow(/Invalid module input/);
-    const app = connectModule(fromForm);
-    expect(build(app.connections).id).toEqual(build(connectModule(input).connections).id);
+    const app = provide(connectModule, fromForm);
+    expect(build(app.connections).id).toEqual(build(provide(connectModule, input).connections).id);
     expect(app.callbackRouter.routes["/callback"]).toMatchObject({
         method: "GET",
         actionType: "completeAuthorization",
     });
-    const other = connectModule({
+    const other = provide(connectModule, {
         ...options,
         serviceUser: "agent",
         instances: [{ ...config, instanceUrl: "https://another.example" }],
@@ -111,7 +114,7 @@ test("an installation form can inspect the public inputs and supply different se
 });
 
 test("only configured account types expose approval actions with their own slot names", () => {
-    const { connections } = connectModule({
+    const { connections } = provide(connectModule, {
         ...options,
         egress: {
             submit: { objectType: "OAuthConnection", serviceInstance: service.id, pathPrefix: "/leads" },
@@ -134,13 +137,28 @@ test("only configured account types expose approval actions with their own slot 
 
     const fromConfig = (egress?: {
         submit: { objectType: "OAuthConnection"; serviceInstance: string; pathPrefix: string };
-    }) => connectModule({ ...options, egress, ...installationInputs }).connections.ontology;
+    }) => provide(connectModule, { ...options, egress, ...installationInputs }).connections.ontology;
     type Dynamic = ReturnType<typeof fromConfig>["Type"]["actionTypes"];
     expectTypeOf<undefined>().toExtend<Dynamic["setOAuthAccess"]>();
 
-    const noSlots = connectModule({ ...options, ...installationInputs }).connections.ontology;
+    const noSlots = provide(connectModule, { ...options, ...installationInputs }).connections.ontology;
     expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("setOAuthAccess");
-    expectTypeOf<typeof noSlots.Type.actionTypes>().not.toHaveProperty("handleEgress");
+    expectTypeOf<Actions>().not.toHaveProperty("handleEgress");
+    expect(connections.ontology.actionTypes.map((a) => a.name)).not.toContain("handleEgress");
+    const graph = build(connections);
+    const destinations = graph.nodes[graph.root]!.egress!;
+    expect(destinations.submit?.handler).toMatchObject({
+        source: { objectType: "OAuthConnection", property: "access" },
+        export: "outbound",
+        runAs: serviceUser,
+    });
+    const handler = destinations.submit!.handler!;
+    expect(handler.artifact).toBe(destinations.search?.handler?.artifact);
+    // The issuer bundle already contains this export. It must only ship once.
+    expect(
+        Object.values(graph.releases).some((release) => Object.hasOwn(release.artifacts, handler.artifact))
+    ).toBe(true);
+    expect(graph.artifacts?.[handler.artifact]).toBeUndefined();
     const names = (ir: OntologyIR) =>
         ir.actionTypes
             .map((action) => action.name)
@@ -178,7 +196,7 @@ const start = Effect.fnUntraced(function* (
     lostReply = false,
     beforeRefresh: Effect.Effect<void> = Effect.void
 ) {
-    const { connections } = connectModule({ ...options, ...installationInputs });
+    const { connections } = provide(connectModule, { ...options, ...installationInputs });
     const graph = decodeGraph(encodeGraph(build(connections)));
     const requests: unknown[] = [];
     const loggedOut: string[] = [];
@@ -378,9 +396,9 @@ testHosted(
 );
 test("an install cannot carry a client secret even from an untyped caller", () => {
     const unsafe = { ...oauth, clientSecret: "bad" };
-    expect(() => connectModule({ ...options, ...installationInputs, applications: [unsafe] })).toThrow(
-        /Invalid module input/
-    );
+    expect(() =>
+        provide(connectModule, { ...options, ...installationInputs, applications: [unsafe] })
+    ).toThrow(/Invalid module input/);
 });
 
 const people = implementation(
@@ -420,7 +438,7 @@ for (const remove of [true, false])
         "a directory and Connect share an authority and check the installer on wake " +
             (remove ? "after removal" : "while active"),
         Effect.gen(function* () {
-            const { connections } = connectModule({ ...options, ...installationInputs });
+            const { connections } = provide(connectModule, { ...options, ...installationInputs });
             const workspace = owned(compose({ id: "workspace", imports: { people, connections } }));
             let calls = 0;
             const host = yield* testHost(
@@ -579,7 +597,7 @@ test("a release rejects unconfigured protocols, bad origins and embedded secrets
         { ...config, clientSecret: "unsafe" },
     ]) {
         expect(() =>
-            connectModule({
+            provide(connectModule, {
                 ...options,
                 egress: {
                     crm: { objectType: "ApiKeyConnection", serviceInstance: target.id },
@@ -593,14 +611,18 @@ test("a release rejects unconfigured protocols, bad origins and embedded secrets
 const crm = { serviceInstance: service.id, objectType: "ApiKeyConnection" } as const;
 test("a slot has a single destination, including after combination and release encoding", () => {
     expect(() =>
-        connectModule({
+        provide(connectModule, {
             ...options,
             egress: { crm: { ...crm, serviceInstance: "unknown" } },
             ...installationInputs,
         })
     ).toThrow(/Unknown service instance/);
     const mutable = { ...crm, pathPrefix: "/api" };
-    const { connections } = connectModule({ ...options, egress: { crm: mutable }, ...installationInputs });
+    const { connections } = provide(connectModule, {
+        ...options,
+        egress: { crm: mutable },
+        ...installationInputs,
+    });
     mutable.pathPrefix = "/";
     const graph = decodeGraph(encodeGraph(build(connections)));
     expect(graph.nodes[graph.root]!.egress?.crm).toMatchObject({ pathPrefix: "/api", methods: ["GET"] });
@@ -620,7 +642,7 @@ test("a slot has a single destination, including after combination and release e
     );
 });
 const accessDeployment = Effect.fnUntraced(function* () {
-    const { connections } = connectModule({
+    const { connections } = provide(connectModule, {
         ...options,
         useShared: eq(user(), literal("bob")),
         egress: { crm: { ...crm, pathPrefix: "/api", methods: ["GET"] } },
@@ -737,7 +759,7 @@ testHosted(
     "a hosted HTTP request can renew its own token but a new login must be approved again",
     Effect.gen(function* () {
         const egress = { crm: { ...crm, objectType: "OAuthConnection" } } as const;
-        const { connections } = connectModule({ ...options, egress, ...installationInputs });
+        const { connections } = provide(connectModule, { ...options, egress, ...installationInputs });
         const graph = build(connections);
         const calls: string[] = [];
         let issued = 0;
@@ -836,7 +858,7 @@ test("a maintained query returns the same actionable handles as a snapshot and d
 testHosted(
     "a form can use an approved machine login without gaining access to personal accounts or secrets",
     Effect.gen(function* () {
-        const { connections } = connectModule({
+        const { connections } = provide(connectModule, {
             ...options,
             useShared: eq(user(), literal("forms")),
             egress: {

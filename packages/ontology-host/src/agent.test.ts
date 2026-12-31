@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { materializeQuery, liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { egress, compose, implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, egress, compose, implementation, schema as s } from "@party-stack/ontology-spec";
 import { user, compileQuery, queryBuilder, count, eq as equals } from "@party-stack/ontology-spec/query";
 import {
     user as principal,
@@ -98,7 +98,7 @@ const launch = Effect.gen(function* () {
                 return new Response("Hello");
             }),
     };
-    const bindings = agent({ model: model });
+    const bindings = provide(agent, { model: model });
     const app = compose({ id: "assistant", imports: bindings });
     const graph = decodeGraph(encodeGraph(build(app)));
     const host = yield* makeHost({

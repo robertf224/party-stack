@@ -1,4 +1,9 @@
-import { ActionImplementationError, type StateActionContext } from "@party-stack/ontology-spec";
+import {
+    ActionImplementationError,
+    type StateActionContext,
+    type StateContext,
+    type HttpExchange,
+} from "@party-stack/ontology-spec";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted, Result, Schema } from "effect";
 import { atomicActions } from "../core/actions.js";
@@ -208,9 +213,25 @@ async function execute(parameters: Record<string, unknown>, ctx: StateActionCont
         const shared =
             name === "connectClientCredentials" || (name === "connectApiKey" && parameters.shared === true);
         const ops = yield* logic.open(store, values, shared ? ctx.user : caller);
-        if (name !== "handleEgress") return yield* ops.apply(request);
-        const http = ctx.http;
-        if (!http?.source || http.source.property !== "access") return yield* denied();
+        return yield* ops.apply(request);
+    });
+    const result = await Effect.runPromise(Effect.result(task));
+    if (Result.isFailure(result)) throw failure(ctx.name, result.failure);
+    return result.success;
+}
+// This entry point is called only by the approved transport. Its scoped
+// exchange never enters the action schema, outbox, or receipt log.
+export async function outbound(http: HttpExchange, ctx: StateContext) {
+    const task = Effect.gen(function* () {
+        const runtime = state(ctx);
+        const { store, values, now } = runtime;
+        const logic = yield* credentialActions(
+            serviceTransport(__partyConnectConfig, ctx, now),
+            undefined,
+            now
+        );
+        const ops = yield* logic.open(store, values, ctx.user);
+        if (!http.source || http.source.property !== "access") return yield* denied();
         const { slot, source } = http;
         if (__partyConnectConfig.grants[slot]?.objectType !== source.objectType) return yield* denied();
         const key = source.primaryKey;
@@ -249,8 +270,7 @@ async function execute(parameters: Record<string, unknown>, ctx: StateActionCont
         yield* send(fresh.authorization);
     });
     const result = await Effect.runPromise(Effect.result(task));
-    if (Result.isFailure(result)) throw failure(ctx.name, result.failure);
-    return result.success;
+    if (Result.isFailure(result)) throw failure("egress", result.failure);
 }
 export const run = (parameters: Record<string, unknown>, ctx: StateActionContext) => execute(parameters, ctx);
 export const cleanup = (data: unknown, ctx: StateActionContext) => execute({}, ctx, data);

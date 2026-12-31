@@ -32,7 +32,7 @@ export interface FunctionResolvers {
     /** Explicitly opt in to the host's JavaScript execution policy. Receives
      * only verified sources, once per distinct artifact in the bundle. */
     readonly loadJavaScript?: (artifact: {
-        readonly kind: "function" | "adapter" | "actionType";
+        readonly kind: "function" | "adapter" | "actionType" | "egress";
         /** Stateful action types use the guestAction bridge for the two-way
          * transaction protocol. Edits use the same read view as a function. */
         readonly mode?: ActionMode;

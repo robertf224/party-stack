@@ -1,4 +1,4 @@
-import type { EgressMethod, HttpExchange } from "./egress.js";
+import type { EgressMethod } from "./egress.js";
 import type { Expression } from "./ir/index.js";
 import type { ObjectOf, OntologyDefinition, PrimaryKeyOf } from "./model.js";
 import type { Encrypted } from "./utils/values.js";
@@ -55,21 +55,16 @@ export interface ActionTransaction<O extends OntologyDefinition = OntologyDefini
     put<N extends ObjectName<O>>(type: N, value: ObjectOf<O, NoInfer<N>>): Promise<void>;
     delete<N extends ObjectName<O>>(type: N, key: PrimaryKeyOf<O, NoInfer<N>> & RowKey): Promise<void>;
 }
-/** A JavaScript action only receives the capabilities of its execution phase.
- * The host authorizes every state access under the action's authenticated user. */
-export interface StateActionContext<
+/** Shared capabilities for packaged code running under a scoped identity. */
+export interface StateContext<
     O extends OntologyDefinition = OntologyDefinition,
     Slot extends string = string,
 > {
-    readonly name: string;
-    readonly id: string;
     readonly user?: string | number;
     readonly caller?: string | number;
-    /** Only available for a request dispatched to this action by its HTTP binding. */
-    readonly http?: HttpExchange;
     readonly now: () => Promise<number>;
     readonly transaction: <A>(body: (state: ActionTransaction<O>) => Promise<A>) => Promise<A>;
-    /** Wait during an effect action for a condition on its authorized
+    /** Wait during an effect action or outbound request for a condition on its authorized
      * reads. The predicate can run repeatedly and must be pure. A timeout
      * returns false. The wait ends with the invocation and holds no writes. */
     readonly waitFor: (
@@ -95,6 +90,13 @@ export interface StateActionContext<
             }
         >
     >;
+}
+export interface StateActionContext<
+    O extends OntologyDefinition = OntologyDefinition,
+    Slot extends string = string,
+> extends StateContext<O, Slot> {
+    readonly name: string;
+    readonly id: string;
     /** Enqueue transient cleanup after an atomic action commits. This does
      * not create a durable job. Failed or replayed actions never run it. */
     readonly afterCommit: (value: unknown) => void;

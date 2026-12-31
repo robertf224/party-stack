@@ -1,10 +1,10 @@
 export { wasmLibrary } from "./artifact.js";
-export { guestAction, actionOwner, type ActionExecutionInput } from "./operation.js";
+export { guestEgress, guestAction, stateOwner, type OperationInput } from "./operation.js";
 export { moduleInventory, type ManagedObject } from "./inventory.js";
 export { fingerprint as moduleFingerprint } from "./identity.js";
 export { supportedRevision } from "./components.js";
 export { instanceParameters } from "./graph.js";
-export { releaseInterface, moduleFields, matchesModuleInputs } from "./interface.js";
+export { releaseInterface, moduleFields, matchesModuleInputs, matchesOntology } from "./interface.js";
 export { module, checkModuleInputs } from "./assembly.js";
 export { dependencyLayers } from "./dependencies.js";
 export { planObjectAction, moduleObjects, moduleSubscriptions, type ModuleObject } from "./objects.js";

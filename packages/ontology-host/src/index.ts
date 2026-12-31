@@ -22,3 +22,5 @@ export {
 export { makeReplicaHost, type HostedReplica, type ManagedReplica, type ReplicaHost } from "./managed.js";
 export { makeInstancePool } from "./pool.js";
 export type { UpstreamAddress } from "./upstream.js";
+
+export { hostingOntology, openHosting } from "./hosting.js";

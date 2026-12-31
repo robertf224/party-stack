@@ -1,4 +1,4 @@
-import { implementation, onEnter, type OntologyIR } from "@party-stack/ontology-spec";
+import { provide, implementation, onEnter, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, gt, lte, ne, or, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule, module, generateMigration } from "@party-stack/ontology-storage/module";
 import { connectOntology, type ConnectOntology } from "../spec/index.js";
@@ -113,5 +113,5 @@ export function deviceRelease(original: OntologyIR, options: ConnectSchedule, ha
             }),
         }),
     });
-    return buildModule(device().connections);
+    return buildModule(provide(device).connections);
 }

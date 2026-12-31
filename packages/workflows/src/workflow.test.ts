@@ -1,4 +1,4 @@
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, implementation, schema as s } from "@party-stack/ontology-spec";
 import {
     readActivity,
     buildModule,
@@ -9,7 +9,7 @@ import { expect, test } from "vite-plus/test";
 import { workflows, workflowRun, workflowOntology } from "./index.js";
 
 test("workflow authoring compiles to portable data without runtime registrations", () => {
-    const library = workflows();
+    const library = provide(workflows);
     const ontology = s.ontology({
         id: "requests",
         user: s.string(),

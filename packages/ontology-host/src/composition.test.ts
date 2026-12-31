@@ -651,7 +651,7 @@ it.effect("views from one module share a private store without installing its ot
                 };
             },
         });
-        const { read, write } = scoring();
+        const { read, write } = provide(scoring);
         const app = compose({ id: "app", imports: { read, write } });
         const graph = decodeGraph(encodeGraph(build(app)));
         const nodes = Object.values(graph.nodes);
@@ -663,7 +663,7 @@ it.effect("views from one module share a private store without installing its ot
         const client = yield* (yield* host.bind("app", app.ontology)).get({});
         yield* client.backend.applyAction({ name: "score", id: "first", parameters: { id: "a", points: 3 } });
         expect(yield* points(client.backend)).toEqual([3]);
-        const isolated = compose({ id: "separate", imports: { read, write: scoring().write } });
+        const isolated = compose({ id: "separate", imports: { read, write: provide(scoring).write } });
         expect(
             Object.values(build(isolated).nodes).filter((n) => n.implementation.kind === "owned")
         ).toHaveLength(2);

@@ -1,5 +1,7 @@
 import { backendErrorStatus, type BackendError } from "@party-stack/ontology-backend";
+import { hostingOntology, openHosting } from "@party-stack/ontology-host";
 import { isBoundOntology } from "@party-stack/ontology-host/projection";
+import { router } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
@@ -165,46 +167,15 @@ const dispatch = (view: BoundOntology, spec: HttpEndpoint, request: Request, bod
         return json(output);
     });
 
-const installInput = Schema.Struct({
-    name: Schema.NonEmptyString,
-    release: Schema.NonEmptyString,
-    review: Schema.optional(Schema.NonEmptyString),
-    for: Schema.optionalKey(
-        Schema.Struct({
-            deployment: Schema.NonEmptyString,
-        })
-    ),
+const installer = router(hostingOntology, {
+    "/plan": { function: "plan" },
+    "/deploy": { actionType: "deploy", idempotencyKey: { body: ["review"] } },
 });
-/** Publish through the artifact channel. HTTP can only review and install
- * an existing content address. Credentials come from the incoming request,
- * never an installer ID or a caller-supplied plan. */
+
+/** A conventional mount of the hosting ontology. The operator supplies a
+ * published release digest. The request supplies the installation credential. */
 export function installations(host: Pick<Host<Request>, "plan" | "deploy">): Mount {
-    const route = (operation: "plan" | "deploy"): Route => ({
-        path: "/" + operation,
-        method: "POST",
-        run: (request, body) =>
-            Effect.gen(function* () {
-                const data = yield* readJson(body);
-                const {
-                    name,
-                    release,
-                    review,
-                    for: target,
-                } = yield* Schema.decodeUnknownEffect(installInput, {
-                    onExcessProperty: "error",
-                })(data).pipe(Effect.mapError(() => error(400)));
-                if (operation === "plan" ? review !== undefined : review === undefined) return error(400);
-                const options = { credential: request, ...(target && { for: target }) };
-                const plan = yield* host.plan(name, release, options);
-                const digest = moduleFingerprint(plan);
-                if (operation === "plan") return json({ plan, review: digest });
-                // Repeat planning under the live credential. Detect changes to
-                // the reviewer, generation or provider pins across host restarts.
-                if (digest !== review) return error(409);
-                return json(yield* host.deploy(plan, options));
-            }),
-    });
-    return { endpoints: [route("plan"), route("deploy")] };
+    return mount(installer, ({ request }) => openHosting(host, request));
 }
 
 /** Only explicit mounts are public. Subtrees can be composed and mounted

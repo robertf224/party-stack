@@ -9,6 +9,7 @@ import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
+import { provide } from "@party-stack/ontology-spec";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -16,6 +17,7 @@ import { makeMemoryEncryptionKeyring, Platform, Runtime, type PlatformEgress } f
 import { Clock, Deferred, Effect, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
+import { expectTypeOf } from "vite-plus/test";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
 
 const installer = { user: "installer" };
@@ -29,7 +31,7 @@ const testHost = (egress: PlatformEgress) =>
             authorize: () => Effect.succeed(true),
         },
     }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress })));
-const { connections, activity: runHistory } = connectModule({
+const { connections, activity: runHistory } = provide(connectModule, {
     manage: eq(user(), literal("operator")),
     use: literal(true),
     useShared: eq(user(), literal("forms")),
@@ -62,6 +64,10 @@ const { connections, activity: runHistory } = connectModule({
         },
     ],
 });
+
+type InstalledActions = typeof connections.ontology.Type.actionTypes;
+expectTypeOf<InstalledActions["setOAuthAccess"]["parameters"]["allow"]>().toEqualTypeOf<"submit"[]>();
+expectTypeOf<InstalledActions>().not.toHaveProperty("setApiKeyAccess");
 
 it.effect(
     "a cold SQLite host renews under the installer when a different account opens it after the deadline",

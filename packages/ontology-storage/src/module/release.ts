@@ -33,7 +33,7 @@ import { fingerprint, frozenData } from "./identity.js";
 import { moduleIdentity } from "./layout.js";
 import { revisionOf } from "./migration.js";
 import { canonicalObjects } from "./objects.js";
-import { actionOwner } from "./operation.js";
+import { stateOwner } from "./operation.js";
 import { compileUpgradePlan } from "./plan.js";
 import type {
     ModuleContract,
@@ -78,11 +78,11 @@ const stateAccess = {
 };
 const source = Schema.Struct({ javascript: artifactSchema, export: Schema.optional(text) });
 function checkStateAccess(
-    manifest: Parameters<typeof actionOwner>[0],
+    manifest: Parameters<typeof stateOwner>[0],
     actionType: string,
     action: Pick<JavaScriptActionSource, "mode" | "afterCommit" | "egress">
 ) {
-    actionOwner(manifest, { actionType });
+    stateOwner(manifest, { actionType });
     if (action.mode === "effect" && action.afterCommit)
         throw new TypeError("Only atomic actions can schedule cleanup.");
     if (action.mode === "atomic" && !action.afterCommit && action.egress?.length)

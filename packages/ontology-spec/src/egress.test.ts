@@ -3,7 +3,7 @@ import { egress, restrictEgress, schema as s, type EgressOptions } from "./index
 
 it("captures the forwarding action and preserves it when an import narrows the grant", () => {
     const source = { objectType: "Account", property: "access" };
-    const handler = { actionType: "sign", source };
+    const handler = { javascript: "source", export: "sign", source };
     const grant = egress("https://service.example/api", {
         handler,
         requestHeaders: ["authorization"],
@@ -11,7 +11,7 @@ it("captures the forwarding action and preserves it when an import narrows the g
         webSocket: true,
     });
     source.property = "other";
-    handler.actionType = "other";
+    handler.export = "other";
     expect(restrictEgress(grant, {})).toEqual(grant);
     const limited = restrictEgress(grant, {
         methods: ["GET"],
@@ -21,7 +21,11 @@ it("captures the forwarding action and preserves it when an import narrows the g
         origin: "https://service.example",
         methods: ["GET"],
         pathPrefix: "/api/profile",
-        handler: { actionType: "sign", source: { objectType: "Account", property: "access" } },
+        handler: {
+            javascript: "source",
+            export: "sign",
+            source: { objectType: "Account", property: "access" },
+        },
         requestHeaders: ["authorization"],
     });
     expect(() => restrictEgress(limited, { methods: ["POST"] })).toThrow(/grant/);
@@ -50,11 +54,16 @@ it("rejects malformed handlers and authority supplied as an import constraint", 
         null,
         false,
         {},
-        { actionType: " " },
-        { actionType: "sign", source: { objectType: "User" } },
-        { actionType: "sign", source: { objectType: "User", property: " " } },
-        { actionType: "sign", source: { objectType: "User", property: "access", key: "unrelated" } },
-        { actionType: "sign", target: "other" },
+        { actionType: "sign" },
+        { javascript: "source", export: " " },
+        { javascript: "source", export: "sign", source: { objectType: "User" } },
+        { javascript: "source", export: "sign", source: { objectType: "User", property: " " } },
+        {
+            javascript: "source",
+            export: "sign",
+            source: { objectType: "User", property: "access", key: "unrelated" },
+        },
+        { javascript: "source", export: "sign", target: "other" },
     ]) {
         expect(() => grant({ handler } as EgressOptions)).toThrow(/handler/);
     }

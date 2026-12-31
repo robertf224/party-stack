@@ -8,7 +8,14 @@ import {
     type EgressRequirement,
     type EgressLimits,
 } from "./egress.js";
-import { linkTypeId, validate, type OntologyIR, type TypeDef, type FieldDef } from "./ir/index.js";
+import {
+    linkTypeId,
+    validate,
+    type OntologyIR,
+    type TypeDef,
+    type FieldDef,
+    type Expression,
+} from "./ir/index.js";
 import {
     immutableDefinition,
     type OntologyImplementation,
@@ -22,6 +29,7 @@ import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel, Value } from "./author.js";
 import type { ModuleEnvironment } from "./client.js";
 import type { OntologyDefinition } from "./model.js";
+import type { ProvidedInputs } from "./utils/moduleInputs.js";
 import type { OntologyReference, EgressReference } from "./utils/values.js";
 
 type Model<IR> = IR extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
@@ -191,8 +199,9 @@ export type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
 
 /** Each output is one importable ontology. Keep the module's complete
  * contract on the projection so a caller can review the package as a unit. */
-export type ModuleTargets = Readonly<Record<string, OntologyIR>>;
-export interface ModuleOutput<I extends RuntimeInputs = RuntimeInputs, O extends OntologyIR = OntologyIR> {
+type Target = OntologyIR | string;
+export type ModuleTargets = Readonly<Record<string, Target>>;
+export interface ModuleOutput<I extends RuntimeInputs = RuntimeInputs, O extends Target = Target> {
     readonly signature: ModuleInterface;
     readonly parameters: I;
     readonly target: O;
@@ -347,33 +356,35 @@ export function alias<
 /** One assembly can return several independent entry points. Only the resource
  * chosen at deployment and its reachable dependencies enter a release. */
 declare const expectedOntology: unique symbol;
+/** An interaction with the installer's policy editor. Resolves to the
+ * canonical expression IR at assembly, outside the property vocabulary. */
+type ExpressionInput = { readonly type: "Expression"; readonly optional?: boolean };
 /** Build-time resource slots bind a provider. Ordinary fields contain their
  * decoded values. A stored handle is never itself an installation grant. */
 export type ModuleRequirements = Readonly<
-    Record<string, ModuleContract | EgressRequirement | Value | ModuleOutput>
+    Record<string, ModuleContract | EgressRequirement | Value | ModuleOutput | ExpressionInput>
 >;
 type Resource<T> = T extends ModuleContract
     ? ContractIR<T>
     : T extends { target: infer U extends OntologyIR }
       ? U
       : never;
-type Argument<T> = T extends ModuleOutput
-    ? ModuleProvider
-    : T extends { ir: { kind: "egressReference" } }
-      ? EgressBinding
-      : T extends ModuleContract | { target: string | OntologyIR }
-        ? ModuleProvider
-        : T extends Value
-          ? T["Type"]
-          : never;
-type OptionalKeys<I extends ModuleRequirements> = {
-    [K in keyof I]: undefined extends Argument<I[K]> ? (unknown extends Argument<I[K]> ? never : K) : never;
-}[keyof I];
-export type ModuleArguments<I extends ModuleRequirements> = {
-    readonly [K in Exclude<keyof I, OptionalKeys<I>>]: Argument<I[K]>;
-} & {
-    readonly [K in OptionalKeys<I>]?: Argument<I[K]>;
-};
+type Argument<T> = T extends ExpressionInput
+    ? T extends { optional: true }
+        ? Expression | undefined
+        : Expression
+    : T extends ModuleOutput
+      ? ModuleProvider
+      : T extends { ir: { kind: "egressReference" } }
+        ? EgressBinding
+        : T extends ModuleContract | { target: string | OntologyIR }
+          ? ModuleProvider
+          : T extends Value
+            ? T["Type"]
+            : never;
+export type ModuleArguments<I extends ModuleRequirements> = ProvidedInputs<{
+    [K in keyof I]: Argument<I[K]>;
+}>;
 // A parameterized import either remains open or has a concrete
 // implementation with the exact instance arguments checked at assembly.
 type CheckedInput<T> =
@@ -381,7 +392,10 @@ type CheckedInput<T> =
         ? | T
           | (keyof Args extends never
                 ? Exclude<ModuleProvider, ModuleOutput>
-                : ModuleNode & { readonly ontology: O; readonly parameters: Args })
+                : ModuleNode & {
+                      readonly ontology: O extends string ? OntologyIR & { readonly id: O } : O;
+                      readonly parameters: Args;
+                  })
         : [Resource<T>] extends [never]
           ? Argument<T>
           : ModuleProvider & { readonly [expectedOntology]: Resource<T> };
@@ -389,7 +403,7 @@ export type ModuleInputs<I extends ModuleRequirements> = {
     readonly [K in keyof I]: CheckedInput<I[K]>;
 };
 export interface ModuleField extends FieldDef {
-    /** An ontology name alone matches a dynamic contract. A full declaration pins its shape too. */
+    /** A string target requires only the logical ID. A full declaration pins the schema as well. */
     readonly contract?: string;
     readonly range?: string;
     /** An omitted restriction passes on the installer's original grant. */
@@ -407,15 +421,27 @@ export interface ModuleInterface {
     readonly types: readonly import("./ir/index.js").NamedTypeDef[];
     readonly objectKeys: Readonly<Record<string, TypeDef>>;
 }
-export type Module<I extends ModuleRequirements, Out> = {
+/** An installer can inspect the portable interface without evaluating the
+ * source. Supply its imports with provide() to assemble one instance. */
+export interface Module<I extends ModuleRequirements, Out> {
     readonly imports: I;
     readonly ir: ModuleInterface;
-} & (keyof I extends never
-    ? () => Out
-    : <const B extends ModuleArguments<I>>(inputs: B & Record<Exclude<keyof B, keyof I>, never>) => Out);
+    readonly build: (inputs: ModuleArguments<I>) => Out;
+    /** Type-only. A library can specialize its exports for the supplied inputs. */
+    readonly supplied?: unknown;
+}
+type SourceModule = {
+    readonly ir: ModuleInterface;
+    readonly imports: ModuleRequirements;
+    readonly build: (...args: never[]) => unknown;
+};
 
 export function providerOntology(provider: ModuleProvider): OntologyIR {
-    if ("signature" in provider) return exportedOntology(provider.target);
+    if ("signature" in provider) {
+        if (typeof provider.target === "string")
+            throw new TypeError("An ID-only export has no static schema.");
+        return exportedOntology(provider.target);
+    }
     if ("manifest" in provider) return exportedOntology(provider.manifest.ontology);
     const ir = "release" in provider ? provider.release.manifest.ontology : provider.ontology;
     return exportedOntology(ir, "exports" in provider ? provider.exports : undefined);
@@ -727,7 +753,11 @@ export function moduleSlots(node: ModuleNode) {
                         : undefined
               );
     const egress = new Set(properties);
-    for (const slot of fixed) {
+    const required = new Set(fixed);
+    for (const binding of Object.values(node.bindings ?? {})) {
+        if ("origin" in binding) for (const slot of binding.handler?.imports ?? []) required.add(slot);
+    }
+    for (const slot of required) {
         if (properties.has(slot))
             throw new TypeError("An egress property already declares binding " + slot + ".");
         if (!("parameters" in node && Object.hasOwn(node.parameters ?? {}, slot))) egress.add(slot);
@@ -848,6 +878,14 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
     return { bindings, locals };
 }
 
+/** Provide all imports of a source module to assemble its exports once. */
+export function provide<const M extends SourceModule, const B extends Parameters<M["build"]>[0]>(
+    module: M,
+    bindings: B & Record<Exclude<keyof B, keyof M["imports"]>, never>
+): ReturnType<(M & { readonly supplied: B })["build"]>;
+export function provide<const M extends SourceModule>(
+    module: keyof M["imports"] extends never ? M : never
+): ReturnType<M["build"]>;
 /** Fill any subset of the named imports. A callback also introduces a lexical
  * scope. A plain map continues to instantiate each occurrence independently. */
 export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, ModuleBinding>>>(
@@ -859,11 +897,13 @@ export function provide<const M extends ModuleNode, const B extends Readonly<Rec
     assemble: (scope: { readonly self: ModuleSelf<SelectionFor<M>> }) => CheckedBindings<M, B>
 ): Provided<M, B>;
 export function provide(
-    module: ModuleNode,
-    input:
+    module: ModuleNode | Module<{}, unknown>,
+    input?:
         | Readonly<Record<string, ModuleBinding>>
         | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, ModuleBinding>>)
 ): unknown {
+    if ("build" in module) return module.build(input ?? {});
+    if (!input) throw new TypeError("Expected module bindings.");
     const scope = Symbol();
     const ir = "release" in module ? module.release.manifest.ontology : module.ontology;
     const self = Object.freeze({

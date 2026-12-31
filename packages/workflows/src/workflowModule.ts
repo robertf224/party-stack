@@ -1,4 +1,4 @@
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
@@ -63,4 +63,4 @@ export const workflows = module({
     },
 });
 
-export const workflow = workflows().workflow;
+export const workflow = provide(workflows).workflow;

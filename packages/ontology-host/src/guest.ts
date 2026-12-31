@@ -3,7 +3,7 @@
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
-export { guestAction } from "@party-stack/ontology-storage/module";
+export { guestEgress, guestAction } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Scope, Stream, Schema } from "effect";
 import { backendFor, discover, type AdapterResult } from "./adapterResult.js";

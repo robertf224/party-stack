@@ -52,7 +52,8 @@ function initializer(node: Node | undefined) {
 /** A lexical callback is evaluated only by trusted module construction.
  * Locate its single static return without including assembly code in a handler. */
 function bindingLiteral(source: SourceFile, input: Node | undefined) {
-    if (!Node.isArrowFunction(input) && !Node.isFunctionExpression(input)) return literal(source, input);
+    if (!Node.isArrowFunction(input) && !Node.isFunctionExpression(input) && !Node.isMethodDeclaration(input))
+        return literal(source, input);
     const body = input.getBody();
     if (!Node.isBlock(body)) return literal(source, body);
     const statements = body.getStatements();
@@ -66,9 +67,26 @@ function bindingLiteral(source: SourceFile, input: Node | undefined) {
         throw new Error("Use a static return in a lexical assembly with inline functions.");
     return literal(source, last.getExpression());
 }
+function validateRecord(record: ReturnType<typeof literal>, allowBuild = false) {
+    const names = new Set<string>();
+    for (const property of record.getProperties()) {
+        if (
+            !Node.isPropertyAssignment(property) &&
+            !Node.isShorthandPropertyAssignment(property) &&
+            !(allowBuild && Node.isMethodDeclaration(property) && property.getName() === "build")
+        )
+            throw new Error("Use static properties when bundling inline functions.");
+        const key = property.getNameNode();
+        if (!Node.isIdentifier(key) && !Node.isStringLiteral(key))
+            throw new Error("Cannot statically bundle computed keys.");
+        const name = Node.isIdentifier(key) ? key.getText() : key.getLiteralText();
+        if (names.has(name)) throw new Error("Duplicate module property " + name);
+        names.add(name);
+    }
+}
 /** Resolve a handler through a chain of static provide calls. A dynamic
  * choice of deployment may bind compiled releases, never capture its closure. */
-function entries(path: string, route: readonly string[]) {
+function entries(path: string, route: readonly string[], outbound = false) {
     const project = new Project({
         useInMemoryFileSystem: true,
         compilerOptions: { noLib: true, noResolve: true },
@@ -83,15 +101,70 @@ function entries(path: string, route: readonly string[]) {
     let source = load(path);
     let node: Node | undefined = main(source);
     let next = 0;
+    // A source module produces a record of exports. Follow only the statically
+    // chosen output, never evaluate a build function to collect its closures.
+    let output: string | undefined;
+    let supplied: Node | undefined;
+    const inputs = new Map<Node, Node>();
+    const declarationOf = (id: Node) => {
+        if (!Node.isIdentifier(id)) return;
+        const p = id.getParent();
+        return (
+            Node.isShorthandPropertyAssignment(p)
+                ? project.getTypeChecker().getShorthandAssignmentValueSymbol(p)
+                : id.getSymbol()
+        )?.getDeclarations()?.[0];
+    };
     const seen = new Set<Node>();
     while (node && !seen.has(node)) {
         seen.add(node);
+        source = node.getSourceFile();
+        // Imported credentials and destinations follow lexical bindings, not
+        // the local spelling of a slot. Trace build({upstream: service}) and
+        // build(inputs) { ...inputs.upstream... } back to the supplied value.
+        const expression = Node.isPropertyAccessExpression(node) ? node.getExpression() : node;
+        const declaration = declarationOf(expression);
+        const suppliedValues = declaration && inputs.get(declaration);
+        if (suppliedValues) {
+            const values = bindingLiteral(suppliedValues.getSourceFile(), suppliedValues);
+            validateRecord(values);
+            const key = Node.isPropertyAccessExpression(node)
+                ? node.getName()
+                : Node.isBindingElement(declaration)
+                  ? (declaration.getPropertyNameNode()?.getText() ?? declaration.getName())
+                  : undefined;
+            if (!key) throw new Error("Expected a statically named module input.");
+            node = initializer(values.getProperty(key));
+            if (!node) throw new Error("Missing static module input " + key);
+            continue;
+        }
+        if (Node.isBindingElement(declaration) && output === undefined && Node.isIdentifier(node)) {
+            const pattern = declaration.getParent();
+            const local = pattern.getParent();
+            if (
+                !Node.isObjectBindingPattern(pattern) ||
+                !Node.isVariableDeclaration(local) ||
+                declaration.getDotDotDotToken() ||
+                declaration.getInitializer()
+            )
+                throw new Error("Expected a static export selection.");
+            output = declaration.getPropertyNameNode()?.getText() ?? declaration.getName();
+            node = local.getInitializer();
+            continue;
+        }
+        if (Node.isPropertyAccessExpression(node) && output === undefined) {
+            output = node.getName();
+            node = node.getExpression();
+            continue;
+        }
         if (Node.isIdentifier(node)) {
             const name = node.getText();
-            const block = node.getFirstAncestorByKind(SyntaxKind.Block);
-            const local = block?.getVariableDeclaration(name) ?? source.getVariableDeclaration(name);
-            if (local) {
-                node = local.getInitializer();
+            if (Node.isVariableDeclaration(declaration)) {
+                if (
+                    declaration.getVariableStatement()?.getDeclarationKind() !== VariableDeclarationKind.Const
+                )
+                    throw new Error("Expected a static declaration for " + name + ".");
+                node = declaration.getInitializer();
                 continue;
             }
             const imported = source
@@ -112,13 +185,75 @@ function entries(path: string, route: readonly string[]) {
         } else if (Node.isCallExpression(node)) {
             const args = node.getArguments();
             const callee = node.getExpression().getText();
+            if (callee === "provide" && output !== undefined) {
+                supplied = args[1];
+                node = args[0];
+                continue;
+            }
+            if (callee === "module" && output !== undefined) {
+                const options = literal(source, args[0]);
+                validateRecord(options, true);
+                const property = options.getProperty("build");
+                const build = Node.isMethodDeclaration(property) ? property : initializer(property);
+                if (
+                    !Node.isMethodDeclaration(build) &&
+                    !Node.isArrowFunction(build) &&
+                    !Node.isFunctionExpression(build)
+                )
+                    throw new Error("Expected a static module builder.");
+                const parameter = build.getParameters()[0];
+                if (parameter && supplied) {
+                    const name = parameter.getNameNode();
+                    if (Node.isObjectBindingPattern(name)) {
+                        for (const binding of name.getElements()) inputs.set(binding, supplied);
+                    } else inputs.set(parameter, supplied);
+                }
+                supplied = undefined;
+                const fields = bindingLiteral(source, build);
+                validateRecord(fields);
+                node = initializer(fields.getProperty(output));
+                if (!node) throw new Error("Missing static module export " + output);
+                output = undefined;
+                continue;
+            }
             if (callee === "provide" && next < route.length) {
                 const bindings = bindingLiteral(source, args[1]);
-                if (bindings.getProperties().some(Node.isSpreadAssignment))
-                    throw new Error("Use static bindings when bundling inline functions.");
+                validateRecord(bindings);
                 const child = initializer(bindings.getProperty(route[next]!));
                 if (child) {
                     node = child;
+                    next++;
+                    continue;
+                }
+            }
+            if (outbound && callee === "implementation" && next === route.length - 1) {
+                // An inline destination may be directly supplied to one or
+                // more implementations. bind() already enforces a single
+                // handler identity for a shared grant.
+                const module = literal(source, args[1]);
+                validateRecord(module);
+                const slot = route[next]!;
+                let grant: Node | undefined;
+                for (const key of ["functions", "actionTypes"]) {
+                    const record = initializer(module.getProperty(key));
+                    if (!record) continue;
+                    const fields = literal(source, record);
+                    validateRecord(fields);
+                    for (const field of fields.getProperties()) {
+                        const implementation = initializer(field);
+                        if (!implementation || !Node.isObjectLiteralExpression(implementation)) continue;
+                        validateRecord(implementation);
+                        const imports = initializer(implementation.getProperty("imports"));
+                        if (!imports) continue;
+                        const bindings = literal(source, imports);
+                        validateRecord(bindings);
+                        grant = initializer(bindings.getProperty(slot));
+                        if (grant) break;
+                    }
+                    if (grant) break;
+                }
+                if (grant) {
+                    node = grant;
                     next++;
                     continue;
                 }
@@ -134,7 +269,7 @@ function entries(path: string, route: readonly string[]) {
             node = node.getExpression();
         } else break;
     }
-    if (next !== route.length)
+    if (next !== route.length || output !== undefined)
         throw new Error("Cannot statically resolve inline functions for " + route.join("."));
     // In adapter(contract, open), the factory takes the same path through
     // capture analysis and bundling as a named function on a module.
@@ -142,7 +277,13 @@ function entries(path: string, route: readonly string[]) {
         node && Node.isCallExpression(node) && node.getExpression().getText() === "adapter"
             ? node.getArguments()[1]
             : undefined;
-    const module = adapter ? undefined : literal(source, node);
+    const destination =
+        outbound && Node.isCallExpression(node) && node.getExpression().getText() === "egress"
+            ? literal(source, node.getArguments()[1])
+            : undefined;
+    if (outbound && !destination) throw new Error("Expected a statically declared egress destination.");
+    const handler = destination && literal(source, initializer(destination.getProperty("handler")));
+    const module = adapter || destination ? undefined : literal(source, node);
     path = source.getFilePath();
     const records = {
         functions: module?.getProperty("functions"),
@@ -152,20 +293,8 @@ function entries(path: string, route: readonly string[]) {
         records[key] && literal(source, initializer(records[key]));
     const functions = handlers("functions"),
         actionTypes = handlers("actionTypes");
-    const validateRecord = (record: NonNullable<typeof functions>) => {
-        const names = new Set<string>();
-        for (const property of record.getProperties()) {
-            if (!Node.isPropertyAssignment(property) && !Node.isShorthandPropertyAssignment(property))
-                throw new Error("Use static properties when bundling inline functions.");
-            const key = property.getNameNode();
-            if (!Node.isIdentifier(key) && !Node.isStringLiteral(key))
-                throw new Error("Cannot statically bundle computed keys.");
-            const name = Node.isIdentifier(key) ? key.getText() : key.getLiteralText();
-            if (names.has(name)) throw new Error("Duplicate module property " + name);
-            names.add(name);
-        }
-    };
-    for (const record of [module, functions, actionTypes]) if (record) validateRecord(record);
+    for (const record of [module, functions, actionTypes, destination, handler])
+        if (record) validateRecord(record);
     const render = (
         name?: string,
         kind: "functions" | "actionTypes" = "functions",
@@ -176,7 +305,11 @@ function entries(path: string, route: readonly string[]) {
             const key = p.getNameNode();
             return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
         });
-        let root = name === undefined ? adapter : initializer(property);
+        let root = handler
+            ? initializer(handler.getProperty("run"))
+            : name === undefined
+              ? adapter
+              : initializer(property);
         let cleanup: Node | undefined;
         if (action || (kind === "functions" && root && Node.isObjectLiteralExpression(root))) {
             const declaration = literal(source, root);
@@ -223,7 +356,11 @@ function entries(path: string, route: readonly string[]) {
                             ? declaration
                             : declaration.getAncestors().find((a) => a.getParent() === source);
                     if (!stmt) continue;
-                    if (declaration.getFirstAncestorByKind(SyntaxKind.Block))
+                    if (
+                        declaration.getFirstAncestorByKind(SyntaxKind.Block) ||
+                        Node.isParameterDeclaration(declaration) ||
+                        declaration.getFirstAncestorByKind(SyntaxKind.Parameter)
+                    )
                         throw new Error("A handler cannot capture assembly-local values. Use env instead.");
                     if (
                         Node.isClassDeclaration(stmt) ||
@@ -364,34 +501,30 @@ const packageNode = Effect.fnUntraced(function* (
         }
         input = { ...input, locals };
     }
-    if (input.bindings) {
-        const bindings: Record<string, ModuleBinding> = Object.create(null);
-        for (const [slot, provider] of Object.entries(input.bindings)) {
-            if (
-                "origin" in provider ||
-                "lexical" in provider ||
-                "manifest" in provider ||
-                "signature" in provider
-            ) {
-                bindings[slot] = provider;
-                continue;
-            }
-            bindings[slot] = yield* packageNode(entry, provider, [...route, slot]);
-        }
-        input = { ...input, bindings };
-    }
     let select: ReturnType<typeof entries> | undefined;
-    const bundle = (name?: string, kind?: "functions" | "actionTypes", action?: InlineActionSource) =>
+    const bundle = ({
+        name,
+        kind,
+        action,
+        slot,
+    }: {
+        name?: string;
+        kind?: "functions" | "actionTypes";
+        action?: InlineActionSource;
+        slot?: string;
+    } = {}) =>
         Effect.tryPromise({
             catch: buildError,
             try: async () => {
-                select ??= entries(entry, route);
-                const { path } = select;
+                const selected = slot
+                    ? entries(entry, [...route, slot], true)
+                    : (select ??= entries(entry, route));
+                const { path } = selected;
                 const libraries = new Set<string>();
                 const result = await build({
                     plugins: [wasmImports(libraries)],
                     stdin: {
-                        contents: select.render(name, kind, action),
+                        contents: selected.render(name, kind, action),
                         sourcefile: basename(path),
                         loader: "ts",
                         resolveDir: dirname(path),
@@ -416,6 +549,31 @@ const packageNode = Effect.fnUntraced(function* (
                 return libraries.size ? { source: output.text, wasm: [...libraries].sort() } : output.text;
             },
         });
+    if (input.bindings) {
+        const bindings: Record<string, ModuleBinding> = Object.create(null);
+        for (const [slot, provider] of Object.entries(input.bindings)) {
+            if ("origin" in provider) {
+                if (provider.handler && "run" in provider.handler) {
+                    const { run: _, ...settings } = provider.handler;
+                    bindings[slot] = {
+                        ...provider,
+                        handler: {
+                            ...settings,
+                            javascript: yield* bundle({ slot }),
+                            export: "default",
+                        },
+                    };
+                } else bindings[slot] = provider;
+                continue;
+            }
+            if ("lexical" in provider || "manifest" in provider || "signature" in provider) {
+                bindings[slot] = provider;
+                continue;
+            }
+            bindings[slot] = yield* packageNode(entry, provider, [...route, slot]);
+        }
+        input = { ...input, bindings };
+    }
     if ("adapter" in input && typeof input.adapter === "function")
         return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
     if (!("functions" in input || "actionTypes" in input)) return input as Compiled;
@@ -426,12 +584,12 @@ const packageNode = Effect.fnUntraced(function* (
         const sources: Record<string, FunctionSource | ActionSource> = Object.create(null);
         for (const [name, value] of Object.entries(entries)) {
             if (typeof value === "function")
-                sources[name] = { javascript: yield* bundle(name, kind), export: "default" };
+                sources[name] = { javascript: yield* bundle({ name, kind }), export: "default" };
             else if ("run" in value) {
                 const { run: _, afterCommit, ...settings } = value;
                 sources[name] = {
                     ...settings,
-                    javascript: yield* bundle(name, kind, value),
+                    javascript: yield* bundle({ name, kind, action: value }),
                     export: "default",
                     ...(afterCommit && { afterCommit: "afterCommit" }),
                 };

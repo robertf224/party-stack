@@ -1,6 +1,6 @@
 import { usesActionState } from "@party-stack/ontology-spec";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { actionOwner } from "@party-stack/ontology-storage/module";
+import { stateOwner } from "@party-stack/ontology-storage/module";
 import { Effect, Schema } from "effect";
 import { encryptedParameterCodec, type EncryptRequest } from "./encrypted.js";
 import { BackendError } from "./errors.js";
@@ -39,7 +39,7 @@ export function parameterEncryption(manifest: ReleaseManifest, scope: Encryption
         const { encoded, owner } = yield* Effect.try({
             try: () => ({
                 encoded: encryptedParameterCodec(manifest.ontology, { actionType, parameter }).encode(value),
-                owner: actionOwner(manifest, { actionType }).id,
+                owner: stateOwner(manifest, { actionType }).id,
             }),
             catch: invalid,
         });

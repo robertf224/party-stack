@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { BackendError } from "@party-stack/ontology-backend";
-import { guestAction, wasmLibrary } from "@party-stack/ontology-storage/module";
+import { guestEgress, guestAction, wasmLibrary } from "@party-stack/ontology-storage/module";
 import { Effect, Redacted } from "effect";
 import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 /** Only for trusted, bundled ESM. Runs in the current Node process with all of
@@ -31,12 +31,14 @@ export const loadTrustedJavaScript: NonNullable<FunctionResolvers["loadJavaScrip
                           .join("") + source.source;
             const url = "data:text/javascript;base64," + Buffer.from(js, "utf8").toString("base64");
             const exports = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
-            if (kind !== "actionType" || mode === "edits") return exports;
+            if (kind !== "egress" && (kind !== "actionType" || mode === "edits")) return exports;
             return Object.fromEntries(
                 Object.entries(exports).map(([name, value]) => [
                     name,
                     typeof value === "function"
-                        ? guestAction(value as Parameters<typeof guestAction>[0])
+                        ? kind === "egress"
+                            ? guestEgress(value as Parameters<typeof guestEgress>[0])
+                            : guestAction(value as Parameters<typeof guestAction>[0])
                         : value,
                 ])
             );

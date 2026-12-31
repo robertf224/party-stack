@@ -380,8 +380,15 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
                 )
             );
         const { guestSource } = yield* Effect.promise(() => import("./guestSource.js"));
-        const stateful = kind === "actionType" && mode !== "edits";
-        const bridge = stateful ? "guestAction" : kind === "adapter" ? "guestAdapter" : "guestFunction";
+        const stateful = kind === "egress" || (kind === "actionType" && mode !== "edits");
+        const bridge =
+            kind === "egress"
+                ? "guestEgress"
+                : stateful
+                  ? "guestAction"
+                  : kind === "adapter"
+                    ? "guestAdapter"
+                    : "guestFunction";
         const streamed = kind === "adapter" ? "guestAdapterStream" : "guestStream";
         return Object.fromEntries(
             names.map((name) => {

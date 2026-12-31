@@ -120,27 +120,56 @@ const build = Command.make(
         })
 ).pipe(Command.withDescription("Build a portable, content-addressed release"));
 
+const releaseFlags = {
+    release: Flag.String("release"),
+    target: Flag.String("target"),
+    expect: Flag.String("expect").pipe(
+        Flag.withDescription("Require this release ID before loading target configuration"),
+        Flag.optional
+    ),
+};
+
+const openRelease = async (options: { release: string; target: string; expect: Option.Option<string> }) => {
+    const release = decodeDeployment(
+        readFileSync(options.release, "utf8"),
+        Option.getOrUndefined(options.expect)
+    );
+    const destination = await target(options.target);
+    const { nodePlatform } = await import("@party-stack/node-runtime");
+    return { release, destination, platform: nodePlatform() };
+};
+
+const plan = Command.make("plan", releaseFlags, (options) =>
+    run(async () => {
+        const { release, destination, platform } = await openRelease(options);
+        if (!destination.review) throw new Error("This target does not support installation review.");
+        const result = await Effect.runPromise(
+            Effect.scoped(destination.review(release)).pipe(Effect.provide(platform))
+        );
+        return JSON.stringify(result, null, 2);
+    })
+).pipe(Command.withDescription("Stage a release and print its deployment plan and review digest"));
+
 const deploy = Command.make(
     "deploy",
     {
-        release: Flag.String("release"),
-        target: Flag.String("target"),
-        expect: Flag.String("expect").pipe(
-            Flag.withDescription("Require this release ID before loading target configuration"),
+        ...releaseFlags,
+        review: Flag.String("review").pipe(
+            Flag.withDescription("Approve the digest returned by ontology plan"),
             Flag.optional
         ),
     },
     (options) =>
         run(async () => {
-            const release = decodeDeployment(
-                readFileSync(options.release, "utf8"),
-                Option.getOrUndefined(options.expect)
-            );
-            const destination = await target(options.target);
+            const { release, destination, platform } = await openRelease(options);
             if (!destination.deploy) throw new Error("This target does not support deployment.");
-            const { nodePlatform } = await import("@party-stack/node-runtime");
+            const review = Option.getOrUndefined(options.review);
+            if (destination.review && !review)
+                throw new Error("Supply the digest from ontology plan with --review.");
+            if (!destination.review && review !== undefined)
+                throw new Error("This target does not support installation review.");
             const result = await Effect.runPromise(
-                Effect.scoped(destination.deploy(release)).pipe(Effect.provide(nodePlatform()))
+                Effect.scoped(destination.deploy(release, review)).pipe(Effect.provide(platform))
             );
             if (result.id !== release.id) throw new Error("The target returned a different release ID.");
             return (
@@ -180,6 +209,7 @@ Command.make("ontology").pipe(
         makeGenerateCommand({ valuesImportPath: "@party-stack/ontology/values" }),
         build,
         migrate,
+        plan,
         deploy,
         ...(configPath ? [pull] : []),
     ]),

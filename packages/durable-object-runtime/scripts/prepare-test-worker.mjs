@@ -3,6 +3,7 @@ import { builtinModules } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connectModule } from "@party-stack/connect/server";
+import { provide } from "@party-stack/ontology-spec";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { build as packageGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { bundleDeployment } from "@party-stack/ontology/module/node";
@@ -57,7 +58,7 @@ for (const [entry, name] of [
 }
 
 // Only the build machine imports the application. The Worker sees its release.
-const account = connectModule({
+const account = provide(connectModule, {
     manage: eq(user(), literal("operator")),
     use: literal(true),
     egress: {

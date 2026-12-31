@@ -6,7 +6,7 @@ import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 
-const upstream = connectModule({
+const upstream = provide(connectModule, {
     manage: eq(user(), literal("operator")),
     use: literal(true),
     egress: {

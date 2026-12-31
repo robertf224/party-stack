@@ -222,7 +222,10 @@ it("locks a complete application and deploys the verified graph across processes
         resolve(cwd, "src/ontology/config.ts"),
         [
             'import {localTarget} from "@party-stack/ontology/module/node";',
-            'export default {targets:{demo:localTarget({deployment:"test",dataDirectory:"./demo"})}};',
+            'import { Effect } from "effect";',
+            'const tickets = new Map([["private-ticket", "installer"]]);',
+            "const installation = {authenticate: c => Effect.succeed(tickets.get(c)), authorize: () => Effect.succeed(true)};",
+            'export default {targets:{demo:localTarget({deployment:"test",dataDirectory:"./demo",host:{installation},credential:Effect.succeed("private-ticket")})}};',
         ].join("\n")
     );
     await source("2.1.1", "one");
@@ -243,9 +246,24 @@ it("locks a complete application and deploys the verified graph across processes
     await expect(read("changed.json")).rejects.toMatchObject({ code: "ENOENT" });
     await build("changed.json", "--update-lockfile");
     expect(await read("ontology.lock")).not.toBe(original);
-    const deploy = () => command("deploy", "--release", "one.json", "--target", "demo", "--expect", graph.id);
-    expect((await deploy()).stdout).toContain("Deployed " + graph.id);
-    expect((await deploy()).stdout).toContain("Already installed " + graph.id);
+    const target = (release: string) => ["--release", release, "--target", "demo"];
+    const review = async (release: string) => {
+        const output = await command("plan", ...target(release));
+        expect(output.stdout + output.stderr).not.toContain("private-ticket");
+        const proposal = JSON.parse(output.stdout);
+        expect(proposal.plan).toMatchObject({ name: "test", installedBy: "installer" });
+        return proposal.review as string;
+    };
+    const deploy = (approval: string) =>
+        command("deploy", ...target("one.json"), "--expect", graph.id, "--review", approval);
+    await expect(command("deploy", ...target("one.json"))).rejects.toThrow("--review");
+    const first = await review("one.json");
+    await expect(deploy("wrong")).rejects.toThrow("installation plan changed");
+    const deployed = await deploy(first);
+    expect(deployed.stdout).toContain("Deployed " + graph.id);
+    expect(deployed.stdout + deployed.stderr).not.toContain("private-ticket");
+    await expect(deploy(first)).rejects.toThrow("installation plan changed");
+    expect((await deploy(await review("one.json"))).stdout).toContain("Already installed " + graph.id);
 
     // A dependency disappearing must be checked even if the source would now
     // fit in a standalone release. The explicit update keeps this a deployment.
@@ -263,7 +281,7 @@ it("locks a complete application and deploys the verified graph across processes
     const single = decodeGraph(await read("single.json"));
     expect(Object.keys(single.nodes)).toEqual([single.root]);
     await build("single.json", "--frozen-lockfile");
-    expect((await command("deploy", "--release", "single.json", "--target", "demo")).stdout).toContain(
-        "Deployed " + single.id
-    );
+    expect(
+        (await command("deploy", ...target("single.json"), "--review", await review("single.json"))).stdout
+    ).toContain("Deployed " + single.id);
 }, 60000);

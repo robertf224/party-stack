@@ -27,7 +27,7 @@ import type {
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 
 type Values = Record<string, unknown>;
-/** An HTTP binding lends exactly one transport to its own effect action.
+/** The host lends one transport directly to a packaged egress handler.
  * The body and the returned stream never pass through action parameters,
  * results, durable receipts, or an untrusted caller. */
 export type HttpDispatch = {
@@ -37,10 +37,6 @@ export type HttpDispatch = {
     ) => Effect.Effect<{ status: number; headers: Record<string, string> }, BackendError>;
     readonly upgrade?: (options: HttpUpgrade) => Effect.Effect<void, BackendError>;
 };
-export const CurrentHttp = Context.Reference<(HttpDispatch & { id: string; actionType: string }) | undefined>(
-    "@party-stack/ontology-backend/Http",
-    { defaultValue: () => undefined }
-);
 export interface OpenedEgress {
     /** Recheck this host's current permission without contacting the remote
      * service. Needed when a warm consumer can skip fetch or socket setup.

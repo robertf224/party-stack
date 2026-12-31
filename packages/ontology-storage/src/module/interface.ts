@@ -8,13 +8,15 @@ import {
     egressMethods,
     type ModuleInterface,
     type ModuleRequirements,
+    type ModuleOutput,
     type ModuleField,
     type NamedTypeDef,
     type TypeDef,
     type OntologyIR,
     type schema,
 } from "@party-stack/ontology-spec";
-import { TypeDefSchema, compileEffectStruct } from "@party-stack/ontology-spec/effect";
+import { TypeDefSchema, compileEffectStruct, structScope } from "@party-stack/ontology-spec/effect";
+import canonical from "@party-stack/ontology-spec/schema";
 import { handleTypes, resolveType } from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { fingerprint } from "./identity.js";
@@ -51,10 +53,20 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
     function fields(ports: ModuleRequirements) {
         return Object.entries(ports).map(([name, field]): ModuleField => {
             const base = { name, displayName: name };
+            if ("type" in field) {
+                // Installation policies use the existing Expression IR. Only the
+                // reachable declarations enter the installer's portable schema.
+                const type = Type.reference(field.type);
+                for (const entry of structScope(canonical, [{ ...base, type }]).types) {
+                    const prior = types.get(entry.name);
+                    if (prior && prior !== entry)
+                        throw new TypeError("Conflicting named types for " + entry.name);
+                    types.set(entry.name, entry);
+                }
+                return { ...base, type: field.optional ? Type.optional(type) : type };
+            }
             if ("signature" in field) {
-                const output = moduleOutputs(field.signature).get(field.output);
-                if (!output || output.type.value.ontology !== field.target.id)
-                    throw new TypeError("Expected a named module export.");
+                const output = declaredOutput(field);
                 return { ...output, ...base, module: field.signature, output: field.output };
             }
             if ("ir" in field) {
@@ -252,7 +264,34 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
     const verify = Schema.decodeUnknownOption(Schema.toType(compileEffectStruct(scope, values)), {
         onExcessProperty: "error",
     });
-    return { fields, names, values, verify };
+    // A build binds providers. A running action binds stored handles. Both
+    // must satisfy exactly the same names, required slots and value schema.
+    const label = side === "imports" ? "input" : "output";
+    const bind = <R>(input: unknown, resource: (field: ModuleField, value: unknown) => R) => {
+        if (!input || typeof input !== "object" || Array.isArray(input))
+            throw new TypeError("Expected module " + side);
+        const data: Record<string, unknown> = Object.create(null);
+        const resources: R[] = [];
+        for (const name of Object.keys(input))
+            if (!names.has(name)) throw new TypeError("Unknown module " + label + " " + name);
+        for (const field of fields) {
+            const { name, type } = field;
+            if (!Object.hasOwn(input, name)) {
+                if (type.kind === "optional") continue;
+                throw new TypeError("Missing module " + label + " " + name);
+            }
+            const item = (input as Record<string, unknown>)[name];
+            if (type.kind === "egressReference" || type.kind === "ontologyReference")
+                resources.push(resource(field, item));
+            else data[name] = item;
+        }
+        // Read mutable configuration once. Do not snapshot capabilities,
+        // since two slots can deliberately share one provider's identity.
+        const values = immutableDefinition(data);
+        if (verify(values)._tag === "None") throw new TypeError("Invalid module " + label + " values.");
+        return { values, resources };
+    };
+    return { fields, bind };
 }
 
 /** Runtime modules have one typed input environment and one or more
@@ -284,6 +323,20 @@ export function moduleOutputs(ir: ModuleInterface) {
     return outputs;
 }
 
+/** Keep the authoring target consistent with the portable declaration,
+ * including the distinction between a logical ID and an empty schema. */
+export function declaredOutput(provider: ModuleOutput) {
+    const entry = moduleOutputs(provider.signature).get(provider.output);
+    const target = provider.target;
+    if (
+        !entry ||
+        entry.type.value.ontology !== (typeof target === "string" ? target : target.id) ||
+        entry.contract !== (typeof target === "string" ? undefined : contractId(target))
+    )
+        throw new TypeError("Incompatible module signature for " + provider.output + ".");
+    return entry;
+}
+
 // Exact equality is intentional. A module cannot gain a larger egress
 // grant or a new handle simply by claiming a compatible ontology export.
 export function matchesModuleInputs(expected: ModuleInterface, actual?: ModuleInterface) {
@@ -298,3 +351,20 @@ export function matchesModuleInputs(expected: ModuleInterface, actual?: ModuleIn
     };
     return signature(expected) === signature(actual);
 }
+
+/** A string target is an address within the deployment. It leaves the
+ * schema open. A declared schema additionally requires an exact match. */
+export function matchesOntology(
+    target: Pick<ModuleField, "type" | "contract">,
+    ontology: string | undefined,
+    contract: string | undefined
+) {
+    return (
+        target.type.kind === "ontologyReference" &&
+        target.type.value.ontology === ontology &&
+        (target.contract === undefined || target.contract === contract)
+    );
+}
+
+// An unknown shape is different from even a completely empty schema.
+export const openContractId = (id: string) => fingerprint({ ontology: id });

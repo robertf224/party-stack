@@ -19,7 +19,7 @@ ACL schema in the core ontology.
 
 ## Hosted Connect
 
-`connectModule` is a module with a single set of typed imports. A registry can publish `connectModule.ir` as JSON. An installation UI can inspect the service and application forms, policy expressions and named egress grants without running the builder. Use `checkModuleInputs(ir, values)` from `@party-stack/ontology-storage/module` to validate edits. The trusted builder then calls `connectModule(values)` and checks relationships such as which service owns each grant. Review the concrete network destinations in `host.plan` before deploying. Supply secrets separately through encrypted action parameters.
+`connectModule` is a module with a single set of typed imports. A registry can publish `connectModule.ir` as JSON. An installation UI can inspect the service and application forms, policy expressions and named egress grants without running the builder. Use `checkModuleInputs(ir, values)` from `@party-stack/ontology-storage/module` to validate edits. The trusted builder supplies these imports with `provide(connectModule, values)` and checks relationships such as which service owns each grant. Review the concrete network destinations in `host.plan` before deploying. Supply secrets separately through encrypted action parameters.
 
 Each installation exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
 
@@ -30,13 +30,14 @@ Suppose a form accepts a new lead. The visitor submits the form to your applicat
 ```ts
 import { connectModule } from "@party-stack/connect/server";
 import { makeHost } from "@party-stack/ontology-host";
+import { provide } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 
 const origin = "https://example.my.salesforce.com";
-const { connections, callbackRouter, activity } = connectModule({
+const { connections, callbackRouter, activity } = provide(connectModule, {
     manage: eq(user(), literal("operator")),
     use: eq(user(), literal("member")),
     useShared: eq(user(), literal("forms")),

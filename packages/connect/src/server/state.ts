@@ -2,7 +2,7 @@ import { Context, Effect, Exit, Schema } from "effect";
 import { connectError, type ConnectError } from "../core/errors.js";
 import type { ConnectCredentialValues } from "../core/oauthAuthority.js";
 import type { ConnectStore, Records } from "../core/store.js";
-import type { StateActionContext, ActionTransaction } from "@party-stack/ontology-spec";
+import type { StateContext, ActionTransaction } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 
 const storage = () => connectError("Storage", "Credential storage is unavailable.", true);
@@ -11,7 +11,7 @@ const Current = Context.Reference<ActionTransaction | undefined>("@party-stack/c
 });
 /** Nested decisions join their caller. Complete the guest Effect before
  * committing its edits. A rejected or interrupted body must discard them. */
-function storeFor(ctx: StateActionContext): ConnectStore {
+function storeFor(ctx: StateContext): ConnectStore {
     const transaction = <A, E, R>(body: Effect.Effect<A, E, R>): Effect.Effect<A, E | ConnectError, R> =>
         Effect.gen(function* () {
             if (yield* Current) return yield* body;
@@ -51,7 +51,7 @@ function storeFor(ctx: StateActionContext): ConnectStore {
         delete: (name, id) => use((tx) => tx.delete(name, id)),
     };
 }
-export function state(ctx: StateActionContext) {
+export function state(ctx: StateContext) {
     const values: ConnectCredentialValues = {
         encrypt: <A, I>(schema: Schema.Codec<A, I>, value: A) =>
             Schema.encodeEffect(schema)(value).pipe(

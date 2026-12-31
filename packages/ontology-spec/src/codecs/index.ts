@@ -11,6 +11,7 @@ export {
     TemporalTimestamp,
     Unknown,
 } from "./codecs.js";
+export { structScope } from "./struct.js";
 export { checkType, compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 export type { CompiledEffectSchemas } from "./compiler.js";
 export {

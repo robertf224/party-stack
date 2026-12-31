@@ -1,0 +1,117 @@
+import { adapter, implementation, provide, schema as s, proxy } from "@party-stack/ontology-spec";
+import { createOntology, instantiate } from "@party-stack/ontology-spec/program";
+import { expect, test } from "vite-plus/test";
+import {
+    build,
+    contractId,
+    checkModuleInputs,
+    decodeGraph,
+    encodeGraph,
+    module,
+    nodeContract,
+} from "./index.js";
+
+const empty = s.ontology({ id: "directory" });
+const directory = s.ontology({
+    id: "directory",
+    objectTypes: { Person: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
+});
+const code = { javascript: "export default () => {}" };
+const unknown = adapter("directory", code);
+
+test("an ID-only module slot accepts static or discovered schemas, while an actual empty schema is pinned", () => {
+    const open = module({ exports: { ontology: "directory" } });
+    const pinned = module({ exports: { ontology: empty } });
+    expect(open.exports.ontology.target).toBe("directory");
+    expect(pinned.exports.ontology.target).toEqual(empty);
+    const inputs = module({
+        imports: { open, pinned, account: s.ontologyReference(empty) },
+        build: ({ open, pinned, account }) => ({ open, pinned, account }),
+    });
+    const defaults = { open: unknown, pinned: implementation(empty), account: adapter(empty, code) };
+    expect(provide(inputs, defaults).open).toBeDefined();
+    const ir = JSON.parse(JSON.stringify(inputs.ir));
+    expect(ir.imports[0]).not.toHaveProperty("contract");
+    expect(ir.imports[1].contract).toBe(contractId(empty));
+    expect(checkModuleInputs(ir, { ...defaults, open: implementation(directory) }).open).toBeDefined();
+    for (const patch of [
+        { open: adapter("other", code) },
+        { open: adapter("directory", code, { imports: { hidden: s.string() } }) },
+        { account: unknown },
+        { account: open },
+        { account: provide(proxy(empty), { upstream: unknown }) },
+        { account: provide(proxy(empty), { upstream: open }) },
+        { pinned: unknown },
+        { pinned: implementation(directory) },
+    ])
+        expect(() => checkModuleInputs(ir, { ...defaults, ...patch })).toThrow(/Incompatible/);
+});
+
+test("proxying a discovered schema cannot satisfy an empty static contract", () => {
+    const app = s.ontology({
+        id: "app",
+        objectTypes: {
+            Source: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), handle: s.ontologyReference("directory") },
+            }),
+        },
+    });
+    const consumer = implementation(app);
+    const requiresEmpty = implementation(app, { imports: { directory: empty } });
+    const slot = module({ exports: { ontology: "directory" } });
+    const dynamic = nodeContract(build(unknown)).id;
+    expect(dynamic).not.toBe(contractId(empty));
+    for (const directory of [
+        unknown,
+        slot,
+        provide(proxy(empty), { upstream: unknown }),
+        provide(proxy(empty), { upstream: slot }),
+    ]) {
+        const linked = decodeGraph(encodeGraph(build(provide(consumer, { directory }))));
+        expect(linked.nodes[linked.root]!.imports.directory?.contract).toBe(dynamic);
+        expect(() => build(provide(requiresEmpty, { directory }))).toThrow(/contract|match|signature/);
+    }
+    expect(build(provide(requiresEmpty, { directory: implementation(empty) })).root).toBeDefined();
+});
+
+test("optional and required input names agree across provision and instance allocation", () => {
+    const imports = { region: s.string(), label: s.optional(s.string()) };
+    const app = module({ imports, build: (inputs) => inputs });
+    const selected = module({ imports, exports: { ontology: directory } });
+    const one = provide(app, { region: "west" });
+    const fixed = adapter(directory, code, { imports });
+    expect(one).toEqual({ region: "west" });
+    expect(() => checkModuleInputs(app.ir, { label: "Office" })).toThrow(/Missing module input region/);
+    const owner = s.ontology({
+        id: "locations",
+        objectTypes: {
+            Office: s.objectType({
+                primaryKey: "id",
+                properties: { id: s.string(), handle: s.ontologyReference(directory) },
+            }),
+        },
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { id: s.string(), provider: s.moduleReference(selected) },
+                program: ({ id, provider }) => {
+                    // @ts-expect-error The required field is still checked for late allocation.
+                    instantiate(provider, { label: "Office" });
+                    // @ts-expect-error A fixed implementation takes the same required field.
+                    createOntology(fixed, {});
+                    return [
+                        createObject("Office", {
+                            id,
+                            handle: instantiate(provider, { region: id }).ontology,
+                        }),
+                        createObject("Office", {
+                            id: "other",
+                            handle: createOntology(fixed, { region: id }),
+                        }),
+                    ];
+                },
+            }),
+        }),
+    });
+    expect(owner.actionTypes).toHaveLength(1);
+});

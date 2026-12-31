@@ -7,9 +7,11 @@ import {
     schema as s,
     provide,
     type EgressBinding,
+    type Expression,
     type ModuleInterface,
 } from "@party-stack/ontology-spec";
 import { createOntology, instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { literal } from "@party-stack/ontology-spec/query/ir";
 import { moduleInput } from "@party-stack/ontology-spec/utils";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import {
@@ -67,6 +69,8 @@ const inputs = {
 } as const;
 
 test("a module's plain IR can drive an installer without a factory or its implementation", () => {
+    expect(typeof definition).toBe("object");
+    expectTypeOf(definition).not.toBeFunction();
     const copy = JSON.parse(JSON.stringify(definition.ir)) as ModuleInterface;
     expect(copy).toEqual(definition.ir);
     expect(copy.imports.map((f) => f.type.kind)).toEqual([
@@ -98,21 +102,57 @@ test("a module's plain IR can drive an installer without a factory or its implem
     expect(checked.retries).toBe(0);
     expect(checked.administrator).toEqual(inputs.administrator);
     expect(checked.administrator).not.toBe(inputs.administrator);
-    const app = definition(inputs);
+    const app = provide(definition, inputs);
     expect(app.accounts).toBe(directory);
     expect(app.chat.methods).toEqual(["POST"]);
     expect(app.chat.pathPrefix).toBe("/messages");
     expect(app.selected).toEqual(inputs.administrator);
-    expect(definition({ ...inputs, directory: buildModule(directory), label: "workspace" }).preview).toBe(
-        false
-    );
+    expect(
+        provide(definition, { ...inputs, directory: buildModule(directory), label: "workspace" }).preview
+    ).toBe(false);
     if (false) {
         // @ts-expect-error The user chooses a known role.
-        definition({ ...inputs, administrator: { group: 0, role: "other" } });
+        provide(definition, { ...inputs, administrator: { group: 0, role: "other" } });
         // @ts-expect-error A stored handle cannot grant egress at installation.
-        definition({ ...inputs, model: { egress: "operator" } });
+        provide(definition, { ...inputs, model: { egress: "operator" } });
         // @ts-expect-error The group key is numeric.
-        definition({ ...inputs, administrator: { group: "a", role: "viewer" } });
+        provide(definition, { ...inputs, administrator: { group: "a", role: "viewer" } });
+    }
+});
+test("installation policies reference canonical IR without becoming ontology property types", () => {
+    const library = mod({
+        imports: { manage: { type: "Expression" }, use: { type: "Expression", optional: true } },
+        build({ manage, use }) {
+            expectTypeOf(manage).toEqualTypeOf<Expression>();
+            expectTypeOf(use).toEqualTypeOf<Expression | undefined>();
+            return { check: use ?? manage };
+        },
+    });
+    const form = JSON.parse(JSON.stringify(library.ir)) as ModuleInterface;
+    const names = form.types.map((type) => type.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toContain("Expression");
+    expect(names).toContain("Query");
+    expect(names).not.toContain("IconName");
+    expect(names).not.toContain("OntologyIR");
+    const input = { manage: literal(true) };
+    expect(checkModuleInputs(form, input)).toEqual(input);
+    expect(provide(library, input).check).toEqual(literal(true));
+    expect(() => checkModuleInputs(form, { ...input, use: false })).toThrow(/Invalid module input/);
+    expect(() =>
+        mod({
+            imports: {
+                unrelated: s.reference({ Expression: s.string() }, "Expression"),
+                check: { type: "Expression" },
+            },
+            build: () => ({}),
+        })
+    ).toThrow(/Conflicting/);
+    if (false) {
+        // @ts-expect-error A source module must be supplied with its required imports.
+        provide(library);
+        // @ts-expect-error Installation options cannot be stored as properties.
+        s.objectType({ primaryKey: "id", properties: { id: s.string(), check: library.imports.manage } });
     }
 });
 test("reject incompatible values, resources and forged installation descriptors", () => {
@@ -129,7 +169,7 @@ test("reject incompatible values, resources and forged installation descriptors"
         { retries: undefined },
     ]) {
         expect(() => checkModuleInputs(copy, { ...inputs, ...patch })).toThrow();
-        expect(() => definition({ ...inputs, ...patch } as never)).toThrow();
+        expect(() => provide(definition, { ...inputs, ...patch } as never)).toThrow();
     }
     expect(() => checkModuleInputs({ ...copy, imports: copy.imports.concat(copy.imports) }, inputs)).toThrow(
         /Duplicate/
@@ -143,7 +183,9 @@ test("reject incompatible values, resources and forged installation descriptors"
             build: () => ({}),
         })
     ).toThrow(/Conflicting/);
-    expect(() => definition({ ...inputs, model: egress("https://restricted.example") })).toThrow(/grant/);
+    expect(() => provide(definition, { ...inputs, model: egress("https://restricted.example") })).toThrow(
+        /grant/
+    );
     expect(() => checkModuleInputs({ ...copy, types: copy.types.concat(copy.types) }, inputs)).toThrow(
         /Duplicate/
     );
@@ -167,9 +209,9 @@ test("typed public exports are checked in both directions, including the untyped
         exports: { directory: accounts },
         build: () => ({ directory: implementation(s.ontology({ id: "directory" })) }),
     });
-    expect(() => fn()).toThrow(/Incompatible module output/);
+    expect(() => provide(fn)).toThrow(/Incompatible module output/);
     const wrong = mod({ exports: { answer: s.integer() }, build: () => ({ answer: 1.1 }) });
-    expect(() => wrong()).toThrow(/output values/);
+    expect(() => provide(wrong)).toThrow(/output values/);
     if (false) {
         // @ts-expect-error Public return values obey their declaration.
         mod({ exports: { answer: s.integer() }, build: () => ({ answer: "x" }) });
@@ -257,7 +299,7 @@ test("snapshot values before validating them and preserve shared resources", () 
         exports: { one: accounts, two: accounts },
         build: ({ first, second }) => ({ one: first, two: second }),
     });
-    const pair = share({ first: directory, second: directory });
+    const pair = provide(share, { first: directory, second: directory });
     expect(pair.one).toBe(pair.two);
 });
 
@@ -317,7 +359,7 @@ test("module imports can be filled by a package or deferred until an action choo
         },
     });
     expect(catalog.ir.imports[0]?.module).toEqual(source.signature);
-    const graph = decodeGraph(encodeGraph(build(catalog({ directory: source }).app)));
+    const graph = decodeGraph(encodeGraph(build(provide(catalog, { directory: source }).app)));
     expect(Object.keys(graph.nodes)).toEqual([graph.root]);
     expect(graph.nodes[graph.root]?.imports.directory?.module).toEqual(source.signature);
     expect(lockfile(graph).packages[graph.root]?.modules?.directory).toEqual({
@@ -326,12 +368,14 @@ test("module imports can be filled by a package or deferred until an action choo
     });
     const code = { javascript: "export default () => {}" };
     const packaged = adapter(accounts, code, { imports: args });
-    const fixed = build(catalog({ directory: packaged }).app);
+    const fixed = build(provide(catalog, { directory: packaged }).app);
     expect(Object.keys(fixed.nodes)).toHaveLength(2);
     expect(fixed.nodes[fixed.root]?.imports.directory).not.toHaveProperty("module");
-    expect(() => catalog({ directory: adapter(accounts, code) })).toThrow(/inputs/);
+    expect(() => provide(catalog, { directory: adapter(accounts, code) })).toThrow(/inputs/);
     expect(() =>
-        catalog({ directory: adapter(accounts, code, { imports: { ...args, api: s.egressReference() } }) })
+        provide(catalog, {
+            directory: adapter(accounts, code, { imports: { ...args, api: s.egressReference() } }),
+        })
     ).toThrow(/inputs/);
     // @ts-expect-error The signature describes the inputs. It cannot select a release on its own.
     expect(() => createOntology(source, { api: { egress: "url" }, deployment: "org" })).toThrow(/Select/);
@@ -427,13 +471,16 @@ test("one signature supplies typed named outputs and retains their identities wh
             app: provide(consumer, { customers: contacts, orders: purchases }),
         }),
     });
-    const assembled = library({ purchases: renamed.exports.history, contacts: renamed.exports.people });
+    const assembled = provide(library, {
+        purchases: renamed.exports.history,
+        contacts: renamed.exports.people,
+    });
     const linked = decodeGraph(encodeGraph(build(assembled.app)));
     expect(linked.nodes[linked.root]?.imports.customers?.output).toBe("people");
     expect(linked.nodes[linked.root]?.imports.orders?.output).toBe("history");
-    expect(() => library({ purchases: crm.exports.orders, contacts: renamed.exports.people })).toThrow(
-        /Incompatible/
-    );
+    expect(() =>
+        provide(library, { purchases: crm.exports.orders, contacts: renamed.exports.people })
+    ).toThrow(/Incompatible/);
     expect(() => build(assembled.app, { lock: lockfile(graph) })).toThrow(/lockfile/);
     const { output: selected, ...edge } = root.imports.customers!;
     expect(selected).toBe("customers");

@@ -14,7 +14,7 @@ import { expect } from "vite-plus/test";
 import { adapter, build, cachedProxy, compose, implementation, projected, provide, proxy } from "./module.js";
 
 const origin = "https://directory.example";
-const { connections } = connectModule({
+const { connections } = provide(connectModule, {
     manage: eq(user(), literal("admin")),
     use: literal(true),
     egress: {

@@ -19,6 +19,7 @@ export {
     type ActionTransaction,
     ActionImplementationError,
     router,
+    type StateContext,
     type HttpExchange,
     type EgressHandler,
     type HttpEndpoint,

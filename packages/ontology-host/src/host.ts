@@ -43,6 +43,7 @@ import {
     backgroundEgress,
     functionDestinations,
     approveEgress,
+    resolveHandlers,
     platformEgress,
     type DispatchHttp,
     type EgressCheck,
@@ -325,6 +326,19 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                         "A scheduled action needs persistent storage."
                     );
                 yield* checkInstallation(manifest, installedBy);
+                for (const { handler } of Object.values(node.egress ?? {})) {
+                    if (!handler) continue;
+                    if (!execution.loadJavaScript)
+                        return yield* failure(
+                            "InvalidConfiguration",
+                            "A loader is required for egress handlers."
+                        );
+                    if (handler.runAs !== undefined && handler.runAs !== installedBy)
+                        return yield* failure(
+                            "Forbidden",
+                            "Install as the account that runs this egress handler."
+                        );
+                }
             }
             if (
                 (!platform.executor || installedBy === undefined) &&
@@ -439,9 +453,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const { graph, pins, egress } = yield* prepare(direct?.graph ?? input, installedBy);
         if (!candidate) yield* modules.approve(graph);
         for (const bundle of Object.values(graph.releases)) yield* resolveRelease(bundle, execution);
-        for (const { implementation } of Object.values(graph.nodes))
+        for (const node of Object.values(graph.nodes)) {
+            const { implementation } = node;
             if (implementation.kind === "adapter" && "artifact" in implementation)
                 yield* loadAdapter(graph, implementation);
+            if (node.egress) yield* resolveHandlers(graph, node, execution.loadJavaScript);
+        }
         const commit = Effect.gen(function* () {
             // A queued writer can outlive a session or an administrator grant.
             if (installation && candidate) {
@@ -772,6 +789,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 check: active,
                                 run: admit,
                                 destinations: functionDestinations(node, bundle.manifest, deployment),
+                                handlers: yield* resolveHandlers(graph, node, execution.loadJavaScript),
                                 egress: backgroundEgress(node, deployment, network, admit),
                             },
                         });

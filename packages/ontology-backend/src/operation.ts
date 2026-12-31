@@ -1,23 +1,25 @@
-import { egressMethods, type ActionBinding, type ReleaseManifest } from "@party-stack/ontology-spec";
+import {
+    egressMethods,
+    type ActionBinding,
+    type EgressHandler,
+    type ReleaseManifest,
+} from "@party-stack/ontology-spec";
 import { handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema } from "@party-stack/ontology-storage";
-import {
-    moduleFingerprint,
-    actionOwner,
-    type ActionExecutionInput,
-} from "@party-stack/ontology-storage/module";
+import { moduleFingerprint, stateOwner, type OperationInput } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
-import { CurrentInvocation, CurrentHttp } from "./invocation.js";
+import { CurrentInvocation, type HttpDispatch } from "./invocation.js";
 import {
     CurrentUser,
     CurrentExecutionContext,
     CurrentActionAuthorization,
     authorizeAction,
     specializePolicy,
+    policyView,
 } from "./policy.js";
 import type { ActionRequest } from "./index.js";
 import type {
@@ -113,10 +115,40 @@ const encode = (value: unknown) => Effect.try({ try: () => wire.encode(value), c
 const knownFields = (current: Fields, visible: Fields) =>
     Object.keys(current).every((k) => Object.hasOwn(visible, k) || current[k] === undefined);
 
-/** This is an ordinary action implementation. Authorization of the public
- * invocation happens in the owner. The actor entering the transaction here
- * also needs a fresh grant. A service account never inherits caller claims. */
+/** Packaged actions and outbound handlers share scoped transactions, private
+ * encrypted values and fixed imports. Only actions consume action parameters
+ * or produce action results. The transport lends a request directly. */
 type ActionEntry = (body: string, send: (body: string) => Promise<string | Response>) => unknown;
+type Call =
+    | { phase: "effect" | "atomic" | "cleanup"; request: ActionRequest }
+    | { phase: "egress"; http: HttpDispatch; caller?: string | number };
+
+export function outboundHandler(manifest: ReleaseManifest, binding: EgressHandler, run: ActionEntry) {
+    const invoke = operation(
+        manifest,
+        stateOwner(manifest, binding.source),
+        {
+            runAs: binding.runAs,
+            egress: binding.imports,
+            additionalObjects: binding.additionalObjects,
+        },
+        run
+    );
+    return (storage: OwnedStorageService, http: HttpDispatch, caller?: string | number) =>
+        Effect.scoped(invoke(storage, { phase: "egress", http, caller })).pipe(
+            Effect.asVoid,
+            Effect.mapError(
+                ({ kind, retryable }) =>
+                    new BackendError({
+                        operation: "egress",
+                        kind,
+                        retryable,
+                        message: "Outbound request handler failed.",
+                    })
+            )
+        );
+}
+
 export function statefulAction(
     manifest: ReleaseManifest,
     name: string,
@@ -124,9 +156,53 @@ export function statefulAction(
     run: ActionEntry,
     afterCommit?: ActionEntry
 ): ExternalAction {
+    const execute = operation(
+        manifest,
+        stateOwner(manifest, { actionType: name }),
+        binding,
+        run,
+        afterCommit,
+        name
+    );
+    const invoke = (
+        storage: OwnedStorageService | OwnedStorageTransaction,
+        request: ActionRequest,
+        phase: "atomic" | "effect" | "cleanup"
+    ) => execute(storage, { phase, request });
+    if (binding.mode === "effect")
+        return {
+            run: (storage, request) => invoke(storage, request, "effect").pipe(Effect.map((x) => x.value)),
+        };
+    return {
+        mutate: (tx, request) =>
+            Effect.scoped(invoke(tx, request, "atomic")).pipe(
+                Effect.map(({ value, cleanup }) => ({
+                    result: value,
+                    ...(cleanup !== undefined && {
+                        afterCommit: (storage: OwnedStorageService) =>
+                            Effect.scoped(
+                                invoke(storage, { ...request, parameters: { data: cleanup } }, "cleanup")
+                            ).pipe(Effect.asVoid),
+                    }),
+                }))
+            ),
+    };
+}
+
+function operation(
+    manifest: ReleaseManifest,
+    owner: ReturnType<typeof stateOwner>,
+    binding: {
+        readonly runAs?: string | number;
+        readonly egress?: readonly string[];
+        readonly additionalObjects?: EgressHandler["additionalObjects"];
+    },
+    run: ActionEntry,
+    afterCommit?: ActionEntry,
+    actionType?: string
+) {
     const ir = manifest.ontology;
-    const owner = actionOwner(manifest, { actionType: name });
-    const inputs = actionInputs(manifest, name, owner.id);
+    const inputs = actionType === undefined ? undefined : actionInputs(manifest, actionType, owner.id);
     const objects = new Map(owner.objectTypes.map((o) => [o.name, o]));
     const named = new Map(ir.types.map((t) => [t.name, t.type]));
     const handles = new Map(
@@ -141,13 +217,13 @@ export function statefulAction(
         ])
     );
     const account = userObjectName(ir);
-    const invoke = Effect.fn("Action.invoke")(function* (
+    return Effect.fn("Module.invoke")(function* (
         storage: OwnedStorageService | OwnedStorageTransaction,
-        request: ActionRequest,
-        phase: ActionExecutionInput["phase"]
+        call: Call
     ) {
+        const { phase } = call;
         const atomic = !("read" in storage);
-        const caller = yield* CurrentUser;
+        const caller = call.phase === "egress" ? call.caller : yield* CurrentUser;
         const user = binding.runAs ?? caller;
         const current = yield* CurrentExecutionContext;
         const context =
@@ -156,13 +232,22 @@ export function statefulAction(
         // An ambient username or a raw backend has no proof the caller was
         // allowed to invoke this action. Only a successfully authorized
         // atomic invocation can schedule its own in-memory cleanup.
-        if (binding.runAs !== undefined && !original && phase !== "cleanup") return yield* denied();
+        if (binding.runAs !== undefined && !original && phase !== "cleanup" && phase !== "egress")
+            return yield* denied();
         // Context specialization is invariant for this invocation. Only
         // literal and caller conditions are folded. Recheck data-dependent
         // conditions against the current transaction on every access.
         let specialized: typeof ir | undefined;
         const auth = Effect.fnUntraced(function* (tx: OwnedReadTransaction) {
             if (account && user !== undefined && !(yield* tx.get(account, user))) return yield* denied();
+            if (call.phase === "egress") {
+                if (user === undefined) return yield* denied();
+                if (!ir.policy) return tx;
+                return (yield* policyView({ ir, loadSubset: tx.loadSubset }, context, {
+                    additionalObjects: binding.additionalObjects,
+                })).tx;
+            }
+            const { request } = call;
             if (!ir.policy) {
                 if (binding.runAs !== undefined) return yield* denied();
                 return original ? (yield* original.apply(tx, request)).read : tx;
@@ -178,7 +263,7 @@ export function statefulAction(
             const result = yield* authorizeAction(
                 { ...reader, ir: specialized },
                 context,
-                name,
+                request.name,
                 request.parameters
             );
             if (!result.check.certain || result.check.value !== true) return yield* denied();
@@ -228,18 +313,14 @@ export function statefulAction(
             return false;
         });
         const invocation = yield* CurrentInvocation;
-        const exchange = yield* CurrentHttp;
-        const http =
-            phase === "effect" && exchange?.id === request.id && exchange.actionType === name
-                ? exchange
-                : undefined;
+        const http = call.phase === "egress" ? call.http : undefined;
         const issued = phase === "atomic" ? [] : (binding.egress ?? []);
         const scope = yield* Effect.scope;
         yield* inspect(() => Effect.void);
         const submitted =
-            phase === "cleanup"
+            call.phase === "cleanup" || call.phase === "egress" || !inputs
                 ? new Map<string, unknown>()
-                : yield* inputs(storage.encryptedValuesFor, caller, request.parameters);
+                : yield* inputs(storage.encryptedValuesFor, caller, call.request.parameters);
         const dispatch = Effect.fnUntraced(function* (
             input: string
         ): Effect.fn.Return<string | Response, BackendError> {
@@ -253,7 +334,8 @@ export function statefulAction(
                     return yield* send({ version: moduleFingerprint(value), value });
                 }
                 case "changed": {
-                    if (atomic || phase !== "effect" || !command.reads.length) return yield* denied();
+                    if (atomic || (phase !== "effect" && phase !== "egress") || !command.reads.length)
+                        return yield* denied();
                     const different = inspect((view) => changed(view, command.reads));
                     if (!command.until) return yield* send(yield* different);
                     const wait = Effect.scoped(
@@ -387,15 +469,18 @@ export function statefulAction(
             }
         });
         const payload = yield* encode({
-            name,
-            id: request.id,
             user,
             caller,
-            parameters: request.parameters,
             imports: issued,
-            http: http?.event,
-            phase,
-        } satisfies ActionExecutionInput);
+            ...(call.phase === "egress"
+                ? { phase: call.phase, event: call.http.event }
+                : {
+                      phase: call.phase,
+                      id: call.request.id,
+                      name: call.request.name,
+                      parameters: call.request.parameters,
+                  }),
+        } satisfies OperationInput);
         const execute = Effect.runPromiseWith(yield* Effect.context<never>());
         const gate = Semaphore.makeUnsafe(1);
         const controller = new AbortController();
@@ -439,22 +524,4 @@ export function statefulAction(
         if ((!atomic || !afterCommit) && answer.cleanup !== undefined) return yield* failure();
         return answer;
     });
-    if (binding.mode === "effect")
-        return {
-            run: (storage, request) => invoke(storage, request, "effect").pipe(Effect.map((x) => x.value)),
-        };
-    return {
-        mutate: (tx, request) =>
-            Effect.scoped(invoke(tx, request, "atomic")).pipe(
-                Effect.map(({ value, cleanup }) => ({
-                    result: value,
-                    ...(cleanup !== undefined && {
-                        afterCommit: (storage: OwnedStorageService) =>
-                            Effect.scoped(
-                                invoke(storage, { ...request, parameters: { data: cleanup } }, "cleanup")
-                            ).pipe(Effect.asVoid),
-                    }),
-                }))
-            ),
-    };
 }

@@ -274,7 +274,7 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
         Effect.gen(function* () {
             const { login, identify, installation } = credentials();
             const redirectUrl = origin + "/tools/account/callback";
-            const app = connectModule({
+            const app = provide(connectModule, {
                 manage: eq(user(), literal("admin")),
                 use: literal(true),
                 serviceUser: "admin",

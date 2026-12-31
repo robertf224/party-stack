@@ -3,7 +3,6 @@ import {
     deploy,
     type DeployOptions,
     subscriptionFields,
-    CurrentHttp,
     type OwnedBackendService,
     type QueryMaintenance,
     type Projection,
@@ -31,7 +30,7 @@ import {
 import { CurrentInvocation } from "./binding.js";
 import { attempt, failure, identity, protect, type Deployment } from "./deployments.js";
 import { reconcileObjects } from "./objects.js";
-import type { backgroundEgress, DispatchHttp } from "./egress.js";
+import type { backgroundEgress, DispatchHttp, resolveHandlers } from "./egress.js";
 import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/ontology-spec";
 
 export const requiresPersistence = (manifest: ReleaseManifest) =>
@@ -101,6 +100,7 @@ type ModuleOptions = Omit<DeployOptions, "mutators"> & {
     readonly installation: Installation;
     readonly guard?: OntologyProjectionOptions["guard"] & {
         readonly destinations?: Readonly<Record<string, string>>;
+        readonly handlers?: Effect.Success<ReturnType<typeof resolveHandlers>>;
         readonly egress?: ReturnType<typeof backgroundEgress>;
     };
 };
@@ -137,7 +137,10 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
     owner: OwnedBackendService,
     privateModules: ReturnType<typeof prepareModules>,
     installation: Installation,
-    guard?: OntologyProjectionOptions["guard"] & { readonly egress?: ReturnType<typeof backgroundEgress> }
+    guard?: OntologyProjectionOptions["guard"] & {
+        readonly handlers?: Effect.Success<ReturnType<typeof resolveHandlers>>;
+        readonly egress?: ReturnType<typeof backgroundEgress>;
+    }
 ) {
     const { installedBy, ...address } = installation;
     const ir = manifest.ontology;
@@ -150,6 +153,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         const context = ir.user ? { user } : {};
         let cached:
             | {
+                  invocation?: Effect.Success<typeof CurrentInvocation>;
                   projection: Projection;
                   backend: OntologyBackendService;
                   incremental?: QueryMaintenance;
@@ -192,7 +196,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                     openEgress: outbound.sourced,
                 });
             resolved.add(projection);
-            cached = { backend: view.backend, incremental, projection };
+            cached = { backend: view.backend, incremental, projection, invocation };
             return cached;
         });
         const authorized = <A>(run: (backend: OntologyBackendService) => Effect.Effect<A, BackendError>) =>
@@ -251,22 +255,22 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
         sources.set(user, source);
         return source;
     };
-    const dispatchHttp: DispatchHttp = (actionType, exchange, caller) => {
-        const handler = manifest.implementation?.actionTypes?.[actionType];
-        if (!usesActionState(handler) || handler.mode !== "effect")
-            return Effect.fail(failure("Forbidden", "Invalid HTTP implementation."));
+    const dispatchHttp: DispatchHttp = (slot, exchange, caller) => {
+        const handler = guard?.handlers?.get(slot);
+        if (!handler || exchange.event.slot !== slot)
+            return Effect.fail(failure("Forbidden", "Invalid egress implementation."));
         const principal = handler.runAs ?? caller;
         if (principal === undefined)
-            return Effect.fail(failure("Unauthenticated", "An HTTP handler requires a principal."));
-        const id = crypto.randomUUID();
+            return Effect.fail(failure("Unauthenticated", "An egress handler requires a principal."));
+        // The source grant has already been checked under the caller. Supply
+        // only the handler's scoped identity and fixed imports to its code.
         return outsideSession(
-            sourceFor(principal).backend.applyAction({ id, name: actionType, parameters: {} })
-        ).pipe(
-            Effect.provideService(CurrentHttp, { ...exchange, id, actionType }),
-            Effect.flatMap((receipt) =>
-                receipt.outcome === "committed"
-                    ? Effect.void
-                    : Effect.fail(failure("Unavailable", "HTTP handler did not complete."))
+            Effect.flatMap(sourceFor(principal).principal, ({ invocation }) =>
+                Effect.provideService(
+                    handler.invoke(owner.storage, exchange, caller),
+                    CurrentInvocation,
+                    invocation
+                )
             )
         );
     };

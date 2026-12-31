@@ -5,7 +5,14 @@ import {
     schema as s,
 } from "@party-stack/ontology-spec";
 import { fingerprint } from "./identity.js";
-import { describeModule, moduleFields, matchesModuleInputs, moduleOutputs } from "./interface.js";
+import {
+    describeModule,
+    moduleFields,
+    matchesModuleInputs,
+    matchesOntology,
+    moduleOutputs,
+    declaredOutput,
+} from "./interface.js";
 import { contractId, satisfiesModuleVersion } from "./release.js";
 import type {
     Module,
@@ -34,27 +41,43 @@ type Factory<I extends ModuleRequirements, E extends ModuleRequirements | undefi
             ? ModuleArguments<E> & Record<Exclude<keyof Out, keyof E>, never>
             : unknown);
 };
+// Forwarders inherit their upstream's schema, including an ID-only slot.
+// The empty IR in a dynamic adapter is never a promise of an empty schema.
+function providerSurface(provider: ModuleProvider) {
+    const seen = new Set<ModuleProvider>();
+    while (
+        "upstream" in provider &&
+        provider.upstream !== "export" &&
+        provider.upstream !== "parentObject" &&
+        !provider.exports
+    ) {
+        const source: ModuleProvider | EgressBinding | undefined = provider.bindings?.upstream;
+        if (!source || "origin" in source) break;
+        if (seen.has(provider)) throw new TypeError("Cyclic module binding.");
+        seen.add(provider);
+        provider = source;
+    }
+    if ("signature" in provider) {
+        const output = declaredOutput(provider);
+        return { id: output.type.value.ontology, contract: output.contract };
+    }
+    const target = providerOntology(provider);
+    return {
+        id: target.id,
+        contract: "dynamic" in provider && provider.dynamic ? undefined : contractId(target),
+    };
+}
+
 function checker(ir: ModuleInterface, side: "imports" | "exports") {
-    const { fields, names, values, verify } = moduleFields(ir, side);
+    const { bind } = moduleFields(ir, side);
     const label = side === "imports" ? "input" : "output";
     return (bindings: Exports) => {
-        if (!bindings || typeof bindings !== "object" || Array.isArray(bindings))
-            throw new TypeError("Expected module " + side);
-        const checked: Record<string, unknown> = Object.create(null);
-        for (const slot of Object.keys(bindings)) {
-            if (!names.has(slot)) throw new TypeError("Unknown module " + label + " " + slot);
-        }
-        for (const field of fields) {
+        const { values, resources } = bind(bindings, (field, input) => {
             const slot = field.name;
-            if (!Object.hasOwn(bindings, slot)) {
-                if (field.type.kind === "optional") continue;
-                throw new TypeError("Missing module " + label + " " + slot);
-            }
-            const input = bindings[slot];
             if (field.type.kind === "egressReference") {
                 if (!input || typeof input !== "object" || !("origin" in input))
                     throw new TypeError("Expected egress " + label + " " + slot);
-                checked[slot] = restrictEgress(input as EgressBinding, field.limits ?? {});
+                return [slot, restrictEgress(input as EgressBinding, field.limits ?? {})] as const;
             } else if (field.type.kind === "ontologyReference") {
                 if (
                     !input ||
@@ -68,11 +91,8 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                 )
                     throw new TypeError("Expected ontology " + label + " " + slot);
                 const provider = input as ModuleProvider;
-                const target = providerOntology(provider);
-                if (
-                    target.id !== field.type.value.ontology ||
-                    (field.contract && contractId(target) !== field.contract)
-                )
+                const { id, contract } = providerSurface(provider);
+                if (!matchesOntology(field, id, contract))
                     throw new TypeError("Incompatible module " + label + " " + slot);
                 if (field.module) {
                     const actual =
@@ -80,11 +100,9 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                             ? describeModule(provider.parameters)
                             : undefined;
                     const sameOutput =
-                        "signature" in provider
-                            ? field.output === provider.output &&
-                              fingerprint(field.module) === fingerprint(provider.signature)
-                            : ("dynamic" in provider && !!provider.dynamic) ===
-                              (field.contract === undefined);
+                        !("signature" in provider) ||
+                        (field.output === provider.output &&
+                            fingerprint(field.module) === fingerprint(provider.signature));
                     if (!sameOutput || !matchesModuleInputs(field.module, actual))
                         throw new TypeError("Incompatible module inputs for " + slot);
                 }
@@ -98,18 +116,11 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
                             : undefined;
                 if (!satisfiesModuleVersion(version, field.range))
                     throw new TypeError("Unsatisfied version for module " + label + " " + slot);
-                checked[slot] = provider;
-            } else checked[slot] = input;
-        }
-        const data = immutableDefinition(
-            Object.fromEntries(
-                values.filter((f) => Object.hasOwn(checked, f.name)).map((f) => [f.name, checked[f.name]])
-            )
-        );
-        if (verify(data)._tag === "None") throw new TypeError("Invalid module " + label + " values.");
-        // Snapshot mutable configuration. Resource identities must remain the
-        // same objects when two slots explicitly share a provider.
-        return Object.freeze(Object.assign(checked, data));
+                return [slot, provider] as const;
+            }
+            throw new TypeError("Unknown module resource.");
+        });
+        return Object.freeze({ ...values, ...Object.fromEntries(resources) });
     };
 }
 
@@ -119,15 +130,14 @@ export function checkModuleInputs(ir: ModuleInterface, inputs: Exports) {
     return checker(ir, "imports")(inputs);
 }
 
-type Declarations = Readonly<Record<string, OntologyIR | string>>;
-type Signature<I extends RuntimeInputs, E extends Declarations> = {
+type Signature<I extends RuntimeInputs, E extends ModuleTargets> = {
     readonly imports?: I;
     readonly exports: E;
     readonly build?: never;
 };
-type Targets<E extends Declarations> = {
+type Targets<E extends ModuleTargets> = {
     readonly [K in keyof E]: E[K] extends string
-        ? OntologyIR & { readonly id: E[K] }
+        ? E[K]
         : E[K] extends OntologyIR
           ? E[K] & { readonly id: NonNullable<E[K]["id"]> }
           : never;
@@ -141,10 +151,10 @@ type DeclaredModule<I extends RuntimeInputs, E extends ModuleTargets> = ModuleSi
     ([SingleName<E>] extends [never] ? unknown : ModuleSignature<I, E>["exports"][SingleName<E>]);
 // A signature without a build function describes the required package.
 // A module with just one export can also stand in for that projection.
-export function module<const I extends RuntimeInputs = {}, const E extends Declarations = Declarations>(
+export function module<const I extends RuntimeInputs = {}, const E extends ModuleTargets = ModuleTargets>(
     definition: Signature<I, E>
 ): DeclaredModule<I, Targets<E>>;
-/** A call constructs one lexical instance. Reusing an export shares that instance. */
+/** Providing inputs constructs a lexical instance. Reusing an export shares that instance. */
 export function module<
     const I extends ModuleRequirements = {},
     const E extends ModuleRequirements | undefined = undefined,
@@ -154,7 +164,7 @@ export function module<
     I extends ModuleRequirements,
     E extends ModuleRequirements | undefined,
     Out extends Exports,
->(definition: Factory<I, E, Out> | Signature<RuntimeInputs, Declarations>): unknown {
+>(definition: Factory<I, E, Out> | Signature<RuntimeInputs, ModuleTargets>): unknown {
     if (!definition.build) {
         const parameters = definition.imports ?? {};
         const entries = Object.keys(definition.exports)
@@ -174,7 +184,7 @@ export function module<
             output,
             signature,
             parameters,
-            target: typeof target === "string" ? s.ontology({ id: target }) : target,
+            target,
         }));
         return immutableDefinition({
             signature,
@@ -192,5 +202,5 @@ export function module<
         const result = build(accept(inputs) as ModuleInputs<I>);
         return immutableDefinition(finish ? finish(result) : result);
     };
-    return Object.freeze(Object.assign(assemble, { imports, ir }));
+    return Object.freeze({ imports, ir, build: assemble });
 }

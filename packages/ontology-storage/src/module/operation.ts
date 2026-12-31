@@ -2,6 +2,7 @@ import {
     ActionImplementationError,
     type ActionTransaction,
     type StateActionContext,
+    type StateContext,
     type ActionFailure,
     type HttpEvent,
     type HttpExchange,
@@ -14,42 +15,52 @@ type Fields = Record<string, unknown>;
 
 /** Authority follows the implementation that contributed the entry point.
  * Combining releases into one database never combines their private storage. */
-export function actionOwner(
+export function stateOwner(
     manifest: Pick<ReleaseManifest, "ontology" | "components">,
-    target: { actionType: string } | { objectType: string }
+    target: { actionType: string } | { objectType: string } | undefined
 ) {
     const parts = manifest.components
         ? Object.values(manifest.components).map((p) => p.ontology)
         : [manifest.ontology];
     const matches = parts.filter((ir) =>
-        "actionType" in target
-            ? ir.actionTypes.some((a) => a.name === target.actionType)
-            : ir.objectTypes.some((t) => t.name === target.objectType)
+        !target
+            ? true
+            : "actionType" in target
+              ? ir.actionTypes.some((a) => a.name === target.actionType)
+              : ir.objectTypes.some((t) => t.name === target.objectType)
     );
     const owner = matches[0];
     if (!owner?.id || matches.length !== 1 || parts.some((p) => p !== owner && p.id === owner.id))
-        throw new TypeError("A stateful action requires an unambiguous ontology ID.");
+        throw new TypeError("A stateful handler requires an unambiguous ontology ID.");
     return { id: owner.id, objectTypes: owner.objectTypes };
 }
 
-export interface ActionExecutionInput {
-    readonly name: string;
-    readonly id: string;
-    readonly parameters: Fields;
+export type OperationInput = {
     readonly user?: string | number;
     readonly caller?: string | number;
     readonly imports: readonly string[];
-    readonly http?: HttpEvent;
-    readonly phase: "effect" | "atomic" | "cleanup";
-}
+} & (
+    | {
+          readonly phase: "effect" | "atomic" | "cleanup";
+          readonly id: string;
+          readonly name: string;
+          readonly parameters: Fields;
+      }
+    | { readonly phase: "egress"; readonly event: HttpEvent }
+);
 type Handler = (parameters: Fields, ctx: StateActionContext) => unknown;
+type Outbound = (request: HttpExchange, ctx: StateContext) => unknown;
 type Send = (message: string) => Promise<string | Response>;
 const wire = Table.make<unknown>({ name: "actionType" });
-/** Guest bridge for JavaScript action types. The host validates messages independently. No package
- * identity, JS object, transaction, key or callback crosses this boundary. */
-export function guestAction(run: Handler) {
+export const guestAction = (action: Handler) => guestOperation({ action });
+export const guestEgress = (egress: Outbound) => guestOperation({ egress });
+
+/** Both entry points use the same transaction protocol. Only the outbound
+ * bridge can lend a live request and only the action can schedule cleanup. */
+function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
     return async (input: string, send: Send) => {
-        const { parameters, imports, phase, http, ...details } = wire.decode(input) as ActionExecutionInput;
+        const message = wire.decode(input) as OperationInput;
+        const { imports, phase, user, caller } = message;
         const call = async <A>(command: Fields) => {
             const reply = await send(wire.encode(command));
             if (typeof reply !== "string") throw new Error("Invalid operation response.");
@@ -98,27 +109,30 @@ export function guestAction(run: Handler) {
             }
         };
         let pending: { cleanup: unknown } | undefined;
-        const exchange: HttpExchange | undefined = !http
-            ? undefined
-            : http.kind === "check"
-              ? http
-              : http.kind === "fetch"
-                ? { ...http, kind: "fetch", forward: (options = {}) => call({ kind: "forward", options }) }
-                : {
-                      ...http,
-                      kind: "webSocket",
-                      upgrade: (options = {}) => call({ kind: "upgrade", options }),
-                  };
-        const api: StateActionContext = {
-            ...(exchange && { http: exchange }),
-            ...details,
+        const exchange = (http: HttpEvent): HttpExchange =>
+            http.kind === "check"
+                ? http
+                : http.kind === "fetch"
+                  ? { ...http, kind: "fetch", forward: (options = {}) => call({ kind: "forward", options }) }
+                  : {
+                        ...http,
+                        kind: "webSocket",
+                        upgrade: (options = {}) => call({ kind: "upgrade", options }),
+                    };
+        const api: StateContext = {
+            user,
+            caller,
             transaction: async (body) => {
                 const { result, reads, writes } = await decide(body);
                 if (writes.length || reads.length > 1) await call({ kind: "commit", reads, writes });
                 return result;
             },
             waitFor: async (predicate, { timeoutMs }) => {
-                if (phase !== "effect" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0)
+                if (
+                    (phase !== "effect" && phase !== "egress") ||
+                    !Number.isSafeInteger(timeoutMs) ||
+                    timeoutMs < 0
+                )
                     throw new ActionImplementationError("InvalidRequest");
                 const until = Math.min(Number.MAX_SAFE_INTEGER, (await api.now()) + timeoutMs);
                 for (;;) {
@@ -166,14 +180,26 @@ export function guestAction(run: Handler) {
                     },
                 ])
             ),
-            afterCommit(value) {
-                if (pending || phase !== "atomic" || value === undefined)
-                    throw new Error("Unexpected cleanup.");
-                pending = { cleanup: value };
-            },
         };
         try {
-            const output = run(phase === "cleanup" ? (parameters.data as Fields) : parameters, api);
+            let output: unknown;
+            if (message.phase === "egress") {
+                if (!("egress" in entry)) throw new Error("Mismatched entry point.");
+                output = entry.egress(exchange(message.event), api);
+            } else {
+                if (!("action" in entry)) throw new Error("Mismatched entry point.");
+                const { parameters, name } = message;
+                output = entry.action(phase === "cleanup" ? (parameters.data as Fields) : parameters, {
+                    ...api,
+                    id: message.id,
+                    name,
+                    afterCommit(value) {
+                        if (pending || phase !== "atomic" || value === undefined)
+                            throw new Error("Unexpected cleanup.");
+                        pending = { cleanup: value };
+                    },
+                });
+            }
             const value = Effect.isEffect(output)
                 ? await Effect.runPromise(
                       Effect.scoped(output as Effect.Effect<unknown, unknown, Scope.Scope>)

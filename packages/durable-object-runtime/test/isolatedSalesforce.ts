@@ -7,7 +7,7 @@ import { moduleReference, module } from "@party-stack/ontology/module";
 const origin = "https://forms.example.my.salesforce.com";
 const admin = eq(user(), literal("issuer"));
 const members = or(admin, eq(user(), literal("alice")), eq(user(), literal("bob")));
-const { connections, callbackRouter } = connectModule({
+const { connections, callbackRouter } = provide(connectModule, {
     manage: admin,
     use: members,
     useShared: members,

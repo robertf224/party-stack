@@ -2,7 +2,13 @@ import { connectModule } from "@party-stack/connect/server";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import { Type, schema as s, type EgressReference, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    provide,
+    Type,
+    schema as s,
+    type EgressReference,
+    type OntologyIR,
+} from "@party-stack/ontology-spec";
 import { eq, literal, user, sub, selectField, field } from "@party-stack/ontology-spec/query/ir";
 import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -53,7 +59,7 @@ const intake = module({
     },
     exports: { connections: s.ontologyReference("party-stack.connect") },
     build({ serviceUser, admin, instanceUrl, clientId }) {
-        const { connections } = connectModule({
+        const { connections } = provide(connectModule, {
             manage: eq(user(), literal(admin)),
             useShared: eq(user(), literal("forms")),
             egress: {
@@ -87,7 +93,7 @@ const intake = module({
         return { connections };
     },
 });
-const { connections } = intake({ serviceUser, admin: "owner", instanceUrl, clientId });
+const { connections } = provide(intake, { serviceUser, admin: "owner", instanceUrl, clientId });
 
 test("a shared external client app signs actual Salesforce adapter queries and submissions without exposing its token", async () => {
     const requests: { path: string; auth: string | null; body: string }[] = [];

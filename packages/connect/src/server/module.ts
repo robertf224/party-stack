@@ -3,7 +3,9 @@ import {
     router,
     egressMethods,
     type ModuleArguments,
-    type ModuleInterface,
+    type ReadonlyDeep,
+    type MutableDeep,
+    type Module,
     type EgressLimits,
     egress,
     onSchedule,
@@ -103,9 +105,9 @@ const connectInputs = {
     applications: s.optional(s.list(s.struct(serviceApplication))),
     // Installer-supplied policy expressions. A shared account requires
     // useShared (defaults to manage) and an explicit per-account grant.
-    manage: s.expression(),
-    use: s.optional(s.expression()),
-    useShared: s.optional(s.expression()),
+    manage: { type: "Expression" },
+    use: { type: "Expression", optional: true },
+    useShared: { type: "Expression", optional: true },
     egress: s.optional(
         s.map(
             s.struct({
@@ -117,7 +119,7 @@ const connectInputs = {
             })
         )
     ),
-};
+} as const;
 
 export type ConnectModuleOptions<E extends Destinations = Destinations> = Omit<
     ModuleArguments<typeof connectInputs>,
@@ -205,7 +207,7 @@ function definition<const E extends Destinations>({
     // Keep ciphertext and private attempts out of every regular query,
     // including a service user's own reads. The additional projection is
     // available only during a credential operation while acting as that user.
-    const sensitive = new Set([...connectionActions, "configureOAuthSecret", "handleEgress"]);
+    const sensitive = new Set([...connectionActions, "configureOAuthSecret"]);
     const privateObjects = {
         select: [
             q.selectCase({
@@ -223,7 +225,7 @@ function definition<const E extends Destinations>({
         ],
     };
     const caller = [{ parameter: "principalId", expression: q.user() }];
-    return s.ontology({
+    const ontology = s.ontology({
         id: "party-stack.connect",
         user: s.optional(s.string()),
         objectTypes: objects,
@@ -252,11 +254,6 @@ function definition<const E extends Destinations>({
                 },
                 returnType: s.struct({ connectionId: objectReference("ExternalSessionConnection") }),
             }),
-            ...(Object.keys(egress ?? {}).length
-                ? {
-                      handleEgress: s.actionType({ parameters: {} }),
-                  }
-                : {}),
             ...(oauth && {
                 setOAuthAccess: s.actionType({
                     parameters: { connection: objectReference("OAuthConnection"), allow: oauth.allow },
@@ -320,7 +317,6 @@ function definition<const E extends Destinations>({
                 ],
             },
             actions: [
-                ...(Object.keys(egress ?? {}).length ? [{ actionType: "handleEgress", check: service }] : []),
                 ...[
                     "configureOAuthSecret",
                     ...(oauth ? ["setOAuthAccess"] : []),
@@ -387,6 +383,7 @@ function definition<const E extends Destinations>({
             ),
         },
     });
+    return { ontology, privateObjects };
 }
 
 // Schema fragments are optional for dynamic configurations. A literal declaration
@@ -397,16 +394,12 @@ type DestinationsOf<Options> = Options extends { readonly egress: infer Slots ex
     : "egress" extends keyof Options
       ? Destinations
       : {};
-type Contract<E extends Destinations> = ReturnType<typeof definition<E>>;
-type Slots<K, Action, E> = K extends "handleEgress"
-    ? keyof E
-    : Action extends { parameters: { allow: (infer Name)[] } }
-      ? Name
-      : K;
+type Contract<E extends Destinations> = ReturnType<typeof definition<E>>["ontology"];
+type Slots<K, Action> = Action extends { parameters: { allow: (infer Name)[] } } ? Name : K;
 type ConfiguredActions<E, A, All = Required<A>> = string extends keyof E
     ? A
     : {
-          [K in keyof All as [Slots<K, All[K], E>] extends [never] ? never : K]: All[K];
+          [K in keyof All as [Slots<K, All[K]>] extends [never] ? never : K]: All[K];
       };
 type Configured<E extends Destinations> = Omit<Contract<E>, "Type"> & {
     readonly Type: Omit<Contract<E>["Type"], "actionTypes"> & {
@@ -417,7 +410,7 @@ type Configured<E extends Destinations> = Omit<Contract<E>, "Type"> & {
 function buildConnect<const Options extends ConnectModuleOptions>(options: Options) {
     const { serviceUser, instances = [], applications = [] } = options;
     if (!serviceUser.trim()) throw new TypeError("Connect requires a service user.");
-    const ontology = definition(options);
+    const { ontology, privateObjects } = definition(options);
     const endpoints = instances.map(endpoint);
     const services = instances.map(({ id, title, service, instanceUrl }) => ({
         id,
@@ -439,6 +432,17 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
             ];
         })
     );
+    const config: ConnectorConfiguration = {
+        endpoints,
+        grants: Object.fromEntries(
+            entries.map(([slot, { serviceInstance, objectType }]) => [slot, { serviceInstance, objectType }])
+        ),
+    };
+    const javascript =
+        "const __partyConnectConfig=JSON.parse(" +
+        JSON.stringify(JSON.stringify(config)) +
+        ");\n" +
+        guestSource;
     const bindings = Object.fromEntries(
         entries.map(([name, grant]) => {
             if (Object.hasOwn(imports, name)) throw new TypeError("Duplicate egress slot.");
@@ -460,24 +464,19 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
                     webSocket: grant.webSocket,
                     requestHeaders: ["authorization"],
                     handler: {
-                        actionType: "handleEgress",
+                        javascript,
+                        export: "outbound",
+                        runAs: serviceUser,
+                        additionalObjects: privateObjects,
+                        imports: endpoints
+                            .filter((endpoint) => endpoint.instance.id === grant.serviceInstance)
+                            .map((endpoint) => endpoint.slot),
                         source: { objectType: grant.objectType, property: "access" },
                     },
                 }),
             ];
         })
     );
-    const config: ConnectorConfiguration = {
-        endpoints,
-        grants: Object.fromEntries(
-            entries.map(([slot, { serviceInstance, objectType }]) => [slot, { serviceInstance, objectType }])
-        ),
-    };
-    const javascript =
-        "const __partyConnectConfig=JSON.parse(" +
-        JSON.stringify(JSON.stringify(config)) +
-        ");\n" +
-        guestSource;
     for (const row of applications) {
         if (
             row.refreshBeforeMs !== undefined &&
@@ -488,26 +487,24 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
             throw new TypeError("An interactive client needs a registered redirect URL.");
     }
     const actions = Object.fromEntries(
-        [...connectionActions, "configureOAuthSecret", ...(entries.length ? ["handleEgress"] : [])].map(
-            (name) => [
-                name,
-                {
-                    mode: atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
-                    runAs: serviceUser,
-                    javascript,
-                    export: "run",
-                    ...(atomicActions.has(name) && { afterCommit: "cleanup" }),
-                    ...(endpoints.length &&
-                        ![
-                            "expireCredentials",
-                            "configureOAuthSecret",
-                            "disconnectApiKey",
-                            "forgetApiKey",
-                            "beginAuthorization",
-                        ].includes(name) && { imports }),
-                },
-            ]
-        )
+        [...connectionActions, "configureOAuthSecret"].map((name) => [
+            name,
+            {
+                mode: atomicActions.has(name) || name === "configureOAuthSecret" ? "atomic" : "effect",
+                runAs: serviceUser,
+                javascript,
+                export: "run",
+                ...(atomicActions.has(name) && { afterCommit: "cleanup" }),
+                ...(endpoints.length &&
+                    ![
+                        "expireCredentials",
+                        "configureOAuthSecret",
+                        "disconnectApiKey",
+                        "forgetApiKey",
+                        "beginAuthorization",
+                    ].includes(name) && { imports }),
+            },
+        ])
     );
     const connections = implementation(ontology, {
         indexes: ({ ordered }) => ({
@@ -557,10 +554,13 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
 
 // A literal egress map specializes the output ontology. Keep that relationship
 // on the checked module itself so dynamic installs and TS use the same build.
-export const connectModule = module({ imports: connectInputs, build: buildConnect }) as {
-    readonly imports: typeof connectInputs;
-    readonly ir: ModuleInterface;
-    <const Options extends ConnectModuleOptions>(
-        inputs: Options & Record<Exclude<keyof Options, keyof ConnectModuleOptions>, never>
-    ): ReturnType<typeof buildConnect<Options>>;
-};
+// Const inference freezes inline registration arrays. Accept those literals
+// before decoding, or a single array can widen every grant name to string.
+type CheckedOptions<I> =
+    MutableDeep<I> extends infer Options extends ConnectModuleOptions ? Options : ConnectModuleOptions;
+interface ConnectModule extends Module<typeof connectInputs, unknown> {
+    readonly build: (
+        options: ReadonlyDeep<ConnectModuleOptions>
+    ) => ReturnType<typeof buildConnect<CheckedOptions<this["supplied"]>>>;
+}
+export const connectModule = module({ imports: connectInputs, build: buildConnect }) as ConnectModule;

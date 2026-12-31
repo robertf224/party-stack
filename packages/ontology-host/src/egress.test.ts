@@ -23,7 +23,7 @@ import { user, eq, field, literal, selectField, sub } from "@party-stack/ontolog
 import {
     build,
     buildModule,
-    guestAction,
+    guestEgress,
     decodeGraph,
     encodeGraph,
     lockfile,
@@ -662,190 +662,193 @@ it.live("a provider evaluates an outer host policy in its current read transacti
     }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
-it.live("one action signs HTTP and socket upgrades and revokes live sockets across instances", () =>
-    Effect.gen(function* () {
-        const { options, network } = fixture();
-        const platform = yield* Platform;
-        const disk = yield* Effect.scope;
-        const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
-        const service = session("bot");
-        const signature = s.ontology({
-            user: s.string(),
-            objectTypes: {},
-            actionTypes: {
-                sign: s.actionType({ parameters: {} }),
-            },
-        });
-        const ir = {
-            ...app,
-            actionTypes: [...app.actionTypes, ...signature.actionTypes],
-            policy: {
-                ...app.policy!,
-                actions: [
-                    ...app.policy!.actions!,
-                    {
-                        actionType: "sign",
-                        check: eq(user(), literal("bot")),
-                        additionalObjects: { select: [sub("all", all)] },
-                    },
-                ],
-            },
-        };
-        const graph = build({
-            ...module,
-            ontology: ir,
-            actionTypes: { sign: { javascript: "ops", mode: "effect", runAs: "bot" } },
-            bindings: {
-                ...module.bindings,
-                saved: destination("https://api.example", {
-                    ...bounds,
-                    webSocket: true,
-                    requestHeaders: ["authorization"],
-                    handler: { source, actionType: "sign" },
-                }),
-            },
-        });
-        const calls: string[] = [];
-        const handshakes: unknown[] = [];
-        let epoch = "one";
-        const peer = new (class extends EventTarget {
-            readyState = 1;
-            bufferedAmount = 0;
-            send(data: string) {
-                this.dispatchEvent(new MessageEvent("message", { data }));
-            }
-            close() {
-                this.readyState = 3;
-            }
-        })();
-        const host = yield* authenticatedHost({
-            loadJavaScript: ({ kind }) =>
-                kind === "actionType"
-                    ? Effect.succeed({
-                          sign: guestAction(async (_, ctx) => {
-                              if (!ctx.http?.source) throw new Error();
-                              if (ctx.http.kind === "check") {
-                                  if (ctx.http.state !== epoch) throw new Error("Stale connection.");
-                                  return;
-                              }
-                              const key = ctx.http.source.primaryKey;
-                              const row = await ctx.transaction((tx) => tx.get("Connection", String(key)));
-                              if (!row) throw new Error();
-                              const { path } = ctx.http;
-                              const options: HttpForward = {
-                                  path: path === "/api/escape" ? "/other" : path.replace("/api/", "/api/v2/"),
-                                  headers:
-                                      path === "/api/disallowed"
-                                          ? { "x-unapproved": "no" }
-                                          : { authorization: "Bearer " + String(row.id) },
-                              };
-                              if (ctx.http.kind === "webSocket") {
-                                  return ctx.http.upgrade({
-                                      ...options,
-                                      protocols: ["updates.v2"],
-                                      state: epoch,
-                                  });
-                              }
-                              await ctx.http.forward(options);
-                              if (path === "/api/replay") await ctx.http.forward(options);
-                          }),
-                      })
-                    : options.loadJavaScript(),
-            idleRetentionMs: 0,
-        }).pipe(
-            Effect.provideService(Platform, {
-                ...retained,
-                egress: {
-                    ...network,
-                    allow: [...network.allow, { origin: "https://api.example", ...bounds, webSocket: true }],
-                    createWebSocket: (url, init) =>
-                        Effect.sync(() => {
-                            handshakes.push({ url, ...init });
-                            return peer as unknown as WebSocket;
-                        }),
-                    fetch: (request, ...extra: unknown[]) =>
-                        Effect.sync(() => {
-                            expect(extra).toEqual([]);
-                            expect(request.url).toMatch(/^https:\/\/api\.example\/api\/v2\//);
-                            calls.push(request.headers.get("authorization") ?? "");
-                            return new Response(request.body ?? "ok");
-                        }),
+it.live(
+    "a packaged egress handler signs HTTP and socket upgrades and revokes live sockets across instances",
+    () =>
+        Effect.gen(function* () {
+            const { options, network } = fixture();
+            const platform = yield* Platform;
+            const disk = yield* Effect.scope;
+            const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
+            const service = session("bot");
+            const ir = app;
+            const graph = build({
+                ...module,
+                ontology: ir,
+                bindings: {
+                    ...module.bindings,
+                    saved: destination("https://api.example", {
+                        ...bounds,
+                        webSocket: true,
+                        requestHeaders: ["authorization"],
+                        handler: {
+                            source,
+                            javascript: "ops",
+                            export: "sign",
+                            runAs: "bot",
+                            additionalObjects: { select: [sub("all", all)] },
+                        },
+                    }),
                 },
-            })
-        );
-        for (const name of ["west", "east"]) {
-            const plan = yield* host.plan(name, graph, service);
-            expect(plan.nodes[0]?.egress?.saved?.handler).toMatchObject({
-                source,
-                actionType: "sign",
             });
-            yield* host.deploy(plan, service);
-        }
-        expect(calls).toEqual([]);
-        const who = { user: "alice" };
-        const east = yield* host.bind("east", ir);
-        yield* Effect.scoped(
-            Effect.gen(function* () {
-                const a = yield* east.get(who),
-                    again = yield* east.get(who),
-                    b = yield* (yield* host.bind("west", ir)).get(who);
-                yield* a.backend.applyAction(create);
-                yield* b.backend.applyAction({
-                    ...create,
-                    parameters: { ...create.parameters, id: "two" },
-                });
-                expect(
-                    yield* Effect.isFailure(
-                        a.backend.applyAction({
-                            id: "attempt",
-                            name: "sign",
-                            parameters: {},
-                        })
-                    )
-                ).toBe(true);
-                const remote = yield* a.egress!.open(handle);
-                expect(yield* Effect.isFailure(remote.webSocket("/api/escape"))).toBe(true);
-                expect(yield* Effect.isFailure(remote.webSocket("/api/disallowed"))).toBe(true);
-                expect(handshakes).toEqual([]);
-                const socket = yield* remote.webSocket("/api/feed");
-                expect(handshakes).toEqual([
-                    {
-                        url: "wss://api.example/api/v2/feed",
-                        headers: { authorization: "Bearer one" },
-                        protocols: ["updates.v2"],
+            const calls: string[] = [];
+            const handshakes: unknown[] = [];
+            let epoch = "one";
+            const peer = new (class extends EventTarget {
+                readyState = 1;
+                bufferedAmount = 0;
+                send(data: string) {
+                    this.dispatchEvent(new MessageEvent("message", { data }));
+                }
+                close() {
+                    this.readyState = 3;
+                }
+            })();
+            const host = yield* authenticatedHost({
+                loadJavaScript: ({ kind }) =>
+                    kind === "egress"
+                        ? Effect.succeed({
+                              sign: guestEgress(async (request, ctx) => {
+                                  if (
+                                      !request.source ||
+                                      ctx.user !== "bot" ||
+                                      ctx.caller !== "alice" ||
+                                      "id" in ctx ||
+                                      "afterCommit" in ctx
+                                  )
+                                      throw new Error();
+                                  if (request.kind === "check") {
+                                      if (request.state !== epoch) throw new Error("Stale connection.");
+                                      return;
+                                  }
+                                  const key = request.source.primaryKey;
+                                  const row = await ctx.transaction((tx) =>
+                                      tx.get("Connection", String(key))
+                                  );
+                                  if (!row) throw new Error();
+                                  const { path } = request;
+                                  const options: HttpForward = {
+                                      path:
+                                          path === "/api/escape"
+                                              ? "/other"
+                                              : path.replace("/api/", "/api/v2/"),
+                                      headers:
+                                          path === "/api/disallowed"
+                                              ? { "x-unapproved": "no" }
+                                              : { authorization: "Bearer " + String(row.id) },
+                                  };
+                                  if (request.kind === "webSocket") {
+                                      return request.upgrade({
+                                          ...options,
+                                          protocols: ["updates.v2"],
+                                          state: epoch,
+                                      });
+                                  }
+                                  await request.forward(options);
+                                  if (path === "/api/replay") await request.forward(options);
+                              }),
+                          })
+                        : options.loadJavaScript(),
+                idleRetentionMs: 0,
+            }).pipe(
+                Effect.provideService(Platform, {
+                    ...retained,
+                    egress: {
+                        ...network,
+                        allow: [
+                            ...network.allow,
+                            { origin: "https://api.example", ...bounds, webSocket: true },
+                        ],
+                        createWebSocket: (url, init) =>
+                            Effect.sync(() => {
+                                handshakes.push({ url, ...init });
+                                return peer as unknown as WebSocket;
+                            }),
+                        fetch: (request, ...extra: unknown[]) =>
+                            Effect.sync(() => {
+                                expect(extra).toEqual([]);
+                                expect(request.url).toMatch(/^https:\/\/api\.example\/api\/v2\//);
+                                calls.push(request.headers.get("authorization") ?? "");
+                                return new Response(request.body ?? "ok");
+                            }),
                     },
-                ]);
-                yield* socket.send("watch");
-                expect(yield* socket.receive()).toBe("watch");
-                epoch = "two";
-                expect((yield* Effect.flip(socket.send("late"))).kind).toBe("Unauthenticated");
-                expect(peer.readyState).toBe(3);
-
-                expect(
-                    yield* Effect.isFailure(
-                        remote.fetch("/api/info", { headers: { authorization: "forged" } })
-                    )
-                ).toBe(true);
-                expect(yield* Effect.isFailure(remote.fetch("/api/escape"))).toBe(true);
-                expect(yield* Effect.isFailure(remote.fetch("/api/disallowed"))).toBe(true);
-                expect(calls).toEqual([]);
-                const reply = yield* remote.fetch("/api/stream", {
-                    method: "POST",
-                    body: new Response("payload").body!,
+                })
+            );
+            expect(yield* Effect.isFailure(host.plan("wrong-owner", graph, session("alice")))).toBe(true);
+            for (const name of ["west", "east"]) {
+                const plan = yield* host.plan(name, graph, service);
+                expect(plan.nodes[0]?.egress?.saved?.handler).toMatchObject({
+                    source,
+                    export: "sign",
+                    runAs: "bot",
                 });
-                expect(yield* Effect.promise(() => reply.text())).toBe("payload");
-                expect(
-                    yield* Effect.isFailure(remote.fetch("/api/replay", { method: "POST", body: "once" }))
-                ).toBe(true);
-                expect(calls.splice(0)).toEqual(["Bearer one", "Bearer one"]);
-                for (const client of [a, again, b])
-                    expect(yield* client.backend.executeFunction("viaRecord", {})).toBe("ok");
-            })
-        );
-        const reopened = yield* east.get(who);
-        expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
-        expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
-    }).pipe(Effect.scoped, Effect.provide(environment))
+                yield* host.deploy(plan, service);
+            }
+            expect(calls).toEqual([]);
+            const who = { user: "alice" };
+            const east = yield* host.bind("east", ir);
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const a = yield* east.get(who),
+                        again = yield* east.get(who),
+                        b = yield* (yield* host.bind("west", ir)).get(who);
+                    yield* a.backend.applyAction(create);
+                    yield* b.backend.applyAction({
+                        ...create,
+                        parameters: { ...create.parameters, id: "two" },
+                    });
+                    expect(
+                        yield* Effect.isFailure(
+                            a.backend.applyAction({
+                                id: "attempt",
+                                name: "sign",
+                                parameters: {},
+                            })
+                        )
+                    ).toBe(true);
+                    const remote = yield* a.egress!.open(handle);
+                    expect(yield* Effect.isFailure(remote.webSocket("/api/escape"))).toBe(true);
+                    expect(yield* Effect.isFailure(remote.webSocket("/api/disallowed"))).toBe(true);
+                    expect(handshakes).toEqual([]);
+                    const socket = yield* remote.webSocket("/api/feed");
+                    expect(handshakes).toEqual([
+                        {
+                            url: "wss://api.example/api/v2/feed",
+                            headers: { authorization: "Bearer one" },
+                            protocols: ["updates.v2"],
+                        },
+                    ]);
+                    yield* socket.send("watch");
+                    expect(yield* socket.receive()).toBe("watch");
+                    epoch = "two";
+                    expect((yield* Effect.flip(socket.send("late"))).kind).toBe("Unauthenticated");
+                    expect(peer.readyState).toBe(3);
+
+                    expect(
+                        yield* Effect.isFailure(
+                            remote.fetch("/api/info", { headers: { authorization: "forged" } })
+                        )
+                    ).toBe(true);
+                    expect(yield* Effect.isFailure(remote.fetch("/api/escape"))).toBe(true);
+                    expect(yield* Effect.isFailure(remote.fetch("/api/disallowed"))).toBe(true);
+                    expect(calls).toEqual([]);
+                    const reply = yield* remote.fetch("/api/stream", {
+                        method: "POST",
+                        body: new Response("payload").body!,
+                    });
+                    expect(yield* Effect.promise(() => reply.text())).toBe("payload");
+                    expect(
+                        yield* Effect.isFailure(remote.fetch("/api/replay", { method: "POST", body: "once" }))
+                    ).toBe(true);
+                    expect(calls.splice(0)).toEqual(["Bearer one", "Bearer one"]);
+                    for (const client of [a, again, b])
+                        expect(yield* client.backend.executeFunction("viaRecord", {})).toBe("ok");
+                })
+            );
+            const reopened = yield* east.get(who);
+            expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
+            expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
+        }).pipe(Effect.scoped, Effect.provide(environment))
 );
 
 it("pins canonical HTTPS destinations and never widens a path grant", () => {

@@ -1,8 +1,9 @@
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
+import { outboundHandler, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import { egress, egressMethods, permitsEgress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
-import { actionOwner, nodeOntology } from "@party-stack/ontology-storage/module";
+import { nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
@@ -27,10 +28,9 @@ import type {
 import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/module";
 import type { PlatformEgress } from "@party-stack/runtime";
 
-/** The exchange is an unforgeable, invocation-scoped input to a normal
- * authorized action. No transport ever receives backend access. */
+/** Only the transport can lend an exchange. There is no callable ontology action. */
 export type DispatchHttp = (
-    name: string,
+    slot: string,
     exchange: HttpDispatch,
     caller?: string | number
 ) => Effect.Effect<void, BackendError>;
@@ -73,13 +73,10 @@ export function approveEgress(graph: ReleaseGraph, network: Transport) {
                 throw new TypeError("Platform has not approved egress for " + slot + ".");
             used = true;
             if (edge.handler?.source) {
-                const { source, actionType } = edge.handler;
+                const { source } = edge.handler;
                 const impl = node.implementation;
                 if (impl.kind !== "owned" || !edge.reference)
                     throw new TypeError("HTTP handlers require a local owner.");
-                const { manifest } = graph.releases[impl.release]!;
-                if (actionOwner(manifest, { actionType }).id !== actionOwner(manifest, source).id)
-                    throw new TypeError("The HTTP handler must belong to the source implementation.");
                 const ir = nodeOntology(graph, node);
                 const property = ir.objectTypes
                     .find((t) => t.name === source.objectType)
@@ -96,6 +93,43 @@ export function approveEgress(graph: ReleaseGraph, network: Transport) {
         }
     return used ? network.version : undefined;
 }
+
+/** Resolve a reviewed artifact independently from action/function exports.
+ * Multiple destinations using the same handler share one loaded artifact. */
+export const resolveHandlers = Effect.fn("Host.egressHandlers")(function* (
+    graph: ReleaseGraph,
+    node: ReleaseNode,
+    load: FunctionResolvers["loadJavaScript"]
+) {
+    const entries = new Map<
+        string,
+        { runAs?: string | number; invoke: ReturnType<typeof outboundHandler> }
+    >();
+    const loaded = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const [slot, { handler }] of Object.entries(node.egress ?? {})) {
+        if (!handler) continue;
+        const { artifact, runAs } = handler;
+        const release = node.implementation.kind === "owned" && graph.releases[node.implementation.release];
+        const source = release && (release.artifacts[artifact] ?? graph.artifacts?.[artifact]);
+        if (!load || !release || !source)
+            return yield* failure("InvalidConfiguration", "Missing egress implementation.");
+        let exports = loaded.get(artifact);
+        if (!exports) {
+            exports = yield* load({ kind: "egress", id: artifact, source });
+            loaded.set(artifact, exports);
+        }
+        const handlerFn = Object.hasOwn(exports, handler.export) && exports[handler.export];
+        if (typeof handlerFn !== "function")
+            return yield* failure("InvalidConfiguration", "Missing egress export.");
+        const invoke = outboundHandler(
+            release.manifest,
+            handler,
+            handlerFn as Parameters<typeof outboundHandler>[2]
+        );
+        entries.set(slot, { runAs, invoke });
+    }
+    return entries;
+});
 
 const denied = () => failure("NotFound", "Resource not found.");
 const invalid = () => failure("InvalidRequest", "This request exceeds the egress grant.");
@@ -116,7 +150,7 @@ export type EgressCheck = (
 ) => Effect.Effect<void, BackendError>;
 
 /** A wake carries no connection to the opening caller. Its authority is
- * checked by the hosted projection and the handler's action policy. */
+ * checked by the hosted projection and the issuer's policy. */
 export function backgroundEgress(
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
@@ -188,7 +222,7 @@ export function bindEgress(
             return yield* denied();
         const invoke = (exchange: HttpDispatch) => {
             const apply = dispatch();
-            return handler && apply ? apply(handler.actionType, exchange, caller()) : Effect.fail(denied());
+            return handler && apply ? apply(slot, exchange, caller()) : Effect.fail(denied());
         };
         const check = ref ? issued.pipe(Effect.andThen(verify(ref, snapshot))) : Effect.void;
         yield* admit(check);

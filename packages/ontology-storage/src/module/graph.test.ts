@@ -331,14 +331,14 @@ test("assembly checks contracts and package versions before invoking trusted bui
     });
     if (false) {
         // @ts-expect-error Module inputs are exhaustive.
-        client({});
+        provide(client, {});
         // @ts-expect-error Unknown inputs cannot be injected.
-        client({ accounts: directory, unknown: app });
+        provide(client, { accounts: directory, unknown: app });
     }
-    expect(() => client({ accounts: app })).toThrow(/Incompatible/);
-    expect(() => client({ accounts: directory })).toThrow(/Unsatisfied/);
+    expect(() => provide(client, { accounts: app })).toThrow(/Incompatible/);
+    expect(() => provide(client, { accounts: directory })).toThrow(/Unsatisfied/);
     expect(builds).toBe(0);
-    const valid = client({
+    const valid = provide(client, {
         accounts: implementation(directory.ontology, { ...directory, version: "2.4.0" }),
     });
     const graph = build(valid.client);
@@ -373,7 +373,7 @@ test("assembly inputs preserve the typed contract across a composed export", () 
             return { home: compose({ id: "app", imports: { source } }) };
         },
     });
-    const assembled = consumer({
+    const assembled = provide(consumer, {
         source: implementation(data, { functions: directory.functions }),
     });
     type Model = typeof assembled.home.ontology.Type;
@@ -397,7 +397,7 @@ test("a module can project a supplied implementation, release or placed release 
     const release = buildModule(local);
     const expected = projected(data, fields);
     for (const source of [local, release, { release }]) {
-        const { preview } = pkg({ source });
+        const { preview } = provide(pkg, { source });
         const app = compose({ id: "preview", imports: { preview } });
         type Model = typeof app.ontology.Type;
         expectTypeOf<keyof Model["objectTypes"]["Entry"]["properties"]>().toEqualTypeOf<"id" | "text">();
@@ -427,17 +427,17 @@ test("assembly checks egress and ontology requirements before constructing expor
     const network = egress("https://service.example", { methods: ["POST"], pathPrefix: "/api" });
     if (false) {
         // @ts-expect-error An ontology cannot discharge an egress requirement.
-        importer({ network: directory, directory });
+        provide(importer, { network: directory, directory });
         // @ts-expect-error An egress binding cannot discharge an ontology requirement.
-        importer({ network, directory: network });
+        provide(importer, { network, directory: network });
     }
-    const assemble = (inputs: unknown) => importer(inputs as never);
+    const assemble = (inputs: unknown) => provide(importer, inputs as never);
     expect(() => assemble({ network: directory, directory })).toThrow(/egress input/);
     expect(() => assemble({ network, directory: network })).toThrow(/ontology input/);
     expect(() => assemble({ network: { ...network, pathPrefix: "../other" }, directory })).toThrow(/prefix/);
     expect(() => assemble({ network, directory, extra: directory })).toThrow(/Unknown/);
     expect(built).toBe(0);
-    const linked = importer({ network, directory });
+    const linked = provide(importer, { network, directory });
     expect(built).toBe(1);
     const graph = decodeGraph(encodeGraph(build(linked.adapter)));
     expect(graph.nodes[graph.root]!.egress?.rpc).toEqual(network);
@@ -481,7 +481,7 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
             return { config };
         },
     });
-    const { config } = service({
+    const { config } = provide(service, {
         lookup: egress("https://directory.example", {
             methods: ["GET", "POST"],
             pathPrefix: "/api",
@@ -495,12 +495,12 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
     const release = Object.values(g.releases)[0]!.manifest;
     expect(release.implementation.functions.find?.egress).toEqual(["lookup"]);
     expect(release.implementation.functions.other?.egress).toBeUndefined();
-    expect(() => service({ lookup: egress("https://directory.example", { pathPrefix: "/api/s" }) })).toThrow(
-        /exceeds/
-    );
-    expect(() => service({ lookup: egress("https://directory.example", { methods: ["POST"] }) })).toThrow(
-        /exceeds/
-    );
+    expect(() =>
+        provide(service, { lookup: egress("https://directory.example", { pathPrefix: "/api/s" }) })
+    ).toThrow(/exceeds/);
+    expect(() =>
+        provide(service, { lookup: egress("https://directory.example", { methods: ["POST"] }) })
+    ).toThrow(/exceeds/);
 });
 
 test("a router travels with the deployment, is pinned by review, and sees only public operations", () => {

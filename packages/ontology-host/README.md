@@ -159,6 +159,29 @@ exclusive activation. A plan carries no credentials. Only the reviewer can
 apply it. The host can also plan and install in one call with
 `yield* host.deploy("support", build(app), { credential: request })`.
 
+For an installer UI or CLI, `yield* openHosting(host, credential)` returns
+a binding for `hostingOntology`. The host retains the credential. A
+[typed client](../ontology/src/module-node.ts) uses the same function
+and action interfaces as any other ontology.
+
+```ts
+const install = Effect.gen(function* () {
+    const target = { name: "support", release: publishedId };
+    const { plan, review } = yield* client.functions.plan(target);
+    if (yield* confirmPlan(plan)) {
+        const { result } = yield* client.actions.deploy({ ...target, review });
+        return result;
+    }
+});
+```
+
+Publish the verified graph separately with `host.publish`. An installer
+can only select a published release by ID. A digest identifies what the
+installer reviewed. It conveys no authority. The action recomputes the plan
+and checks the current identity and permissions. On a stale review or a
+lost response, read the plan again before proceeding. The action has no
+durable receipt for automatic retries.
+
 Keep the host itself private to trusted deployment code. A host without
 `installation` supports local bootstrap without an installer identity. It
 rejects credentials, caller-supplied IDs and installs that need an owner.
@@ -193,11 +216,11 @@ the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 `process` gets its parameter types from the action declaration.
 
 ```ts
-import { implementation } from "@party-stack/ontology-spec";
+import { implementation, provide } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 import { workflows } from "@party-stack/workflows";
 
-const jobs = workflows();
+const jobs = provide(workflows);
 const support = implementation(ontology, {
     actionTypes: {
         process: jobs.workflow(({ query, parameters, applyAction, waitFor, sleep }) => {
@@ -516,7 +539,7 @@ no redirects. With no approved origins, ordinary URL grants fail at planning.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { egress, module, implementation } from "@party-stack/ontology/module";
+import { egress, module, implementation, provide } from "@party-stack/ontology/module";
 import { Platform } from "@party-stack/runtime";
 
 const origin = "https://directory.example";
@@ -540,11 +563,11 @@ const reader = module({
         };
     },
 });
-const app = reader({ service: egress(origin + "/api/status") });
+const app = provide(reader, { service: egress(origin + "/api/status") });
 ```
 
-A module is a build-time function. Call it once with the imports it
-requires. An implementation is the resulting behavior of one ontology.
+A module declares the imports that `provide` accepts at build time.
+An implementation supplies the behavior of one ontology.
 Use `provide` for its remaining reference targets or ontology bindings.
 A fixed grant can also go directly into a function's `imports` if the
 target is already known. No separate egress list is needed.
@@ -587,7 +610,7 @@ createObject("Source", {
 ```
 
 Import `createOntology` and `lookup` from `@party-stack/ontology-spec/program`.
-Calling a module during assembly builds its exports. Bind `cached` on the
+Providing a module’s imports builds its exports. Bind `cached` on the
 parent under the ID of `Directory`. At runtime `createOntology` allocates
 one logical instance of that ontology. Pass just the definition for a
 plain reference, or the provider and its inputs as above. Both forms
@@ -656,6 +679,12 @@ a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
 selected package must be self-contained. Owned packages cannot bring
 external handlers, background work, installer actions, named storage or
 service identities. Only packaged adapters can discover a dynamic schema.
+
+Use a string like `module({ exports: { ontology: "directory" } })` to
+require only a logical ID. A reviewed package can supply a fixed schema
+or discover it when an account opens. The installer still checks the
+exact input types, capabilities and approval for that release. An
+explicit schema, even an empty one, requires a matching fixed definition.
 
 A module reference selects an approved release by name, digest and
 generation. Call `instantiate` from the program builder to create an instance
@@ -752,37 +781,42 @@ and response uses a byte stream capped by the executor's `maxBytes` limit.
 A property such as `access: s.egressReference("saved")` declares an egress
 slot on each `Connection`. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egress(origin + "/api") })`.
-To customize forwarding, set `handler` on the destination. Its action runs
-in the issuing implementation. A caller cannot replace that action when
-importing or narrowing this grant.
+To customize forwarding, put a handler on the destination. The issuer owns the
+handler. Importing or narrowing the grant preserves that handler.
 
 ```ts
 const saved = egress(origin + "/api", {
     methods: ["GET", "POST"],
     requestHeaders: ["x-api-key"],
     handler: {
-        actionType: "handleEgress",
         source: { objectType: "Connection", property: "access" },
+        run: async (request, ctx) => {
+            if (request.kind !== "fetch" || !request.source) throw new Error("Expected a connection");
+            const key = await readKey(ctx, request.source.primaryKey);
+            await request.forward({ headers: { "x-api-key": key } });
+        },
     },
 });
 ```
 
-Declare `handleEgress` as a parameterless, void effect action. It receives
-an invocation-scoped `ctx.http`. A normal action submission cannot supply it.
-For a fetch, read `ctx.http.source`, then await `ctx.http.forward({ headers })`
-with the approved headers. The handler sees the status and public response
-headers. The caller receives the last forwarded response including its stream.
-Only bodyless GET and HEAD requests can be sent again. A WebSocket handler
-uses `ctx.http.upgrade` and can supply opaque state to request a fresh
-`check` on each use. Each rewrite still has to match the approved destination.
+Here `readKey` is the application's credential lookup. Bundle this handler
+with the deployment or supply `javascript` and `export` in place of `run`.
+The host dispatches each request directly to the packaged handler. It can
+read issuer state and use explicitly granted imports. It has no public action
+name, action receipt or client-supplied source.
+
+`request.forward` returns the status and public response headers. The
+caller receives the last response including its stream. Only bodyless GET
+and HEAD requests can be sent again. A WebSocket handler calls
+`request.upgrade` and can supply opaque state to request a fresh `check`
+on each use. Each rewrite still has to match the approved destination.
 [Hosted Connect](../connect/README.md#hosted-connect) implements credential
-renewal and socket invalidation this way. The action name is local to the
-issuer. A [custom handler](src/egress.test.ts) can rewrite the path, attach
-headers and select private subprotocols without using Connect. The platform
-owns the socket. The adapter gets a scoped channel and can multiplex its
-watches, send messages and interpret responses. To let a fixed token-exchange
-import send an authorization header, set `requestHeaders: ["authorization"]`
-on that specific destination.
+renewal and socket invalidation this way. A [custom handler](src/egress.test.ts)
+can rewrite the path, attach headers and select private subprotocols. The
+platform owns the socket. The adapter gets a scoped channel and can multiplex
+its watches, send messages and interpret responses. To let a fixed
+token-exchange import send an authorization header, set
+`requestHeaders: ["authorization"]` on that specific destination.
 
 The issuing ontology attaches the row key when projecting the property.
 Control access with the inventory's policy. For example, let a user read an
@@ -869,7 +903,7 @@ For example, an issue tracker can share its task data with a read-only view.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { build, implementation, module, projected } from "@party-stack/ontology/module";
+import { build, implementation, module, projected, provide } from "@party-stack/ontology/module";
 
 const tasks = s.ontology({
     id: "tasks",
@@ -888,11 +922,11 @@ const tracker = module({
     },
 });
 
-const installed = tracker({ source: implementation(tasks) });
+const installed = provide(tracker, { source: implementation(tasks) });
 const graph = build(installed.preview);
 ```
 
-Calling the module checks the contract before calling the builder. An import can also
+`provide` checks the contract before calling the builder. An import can also
 require a package version using `{ ontology: tasks, range: "^1.0.0" }`.
 Building the preview includes its dependency but exposes only the projected
 fields. Deploying two graphs separately creates separate installations.
@@ -905,6 +939,10 @@ Both sides take schema types. A named ontology declaration also pins its
 contract. An ID alone lets the installer choose a definition with that ID.
 Object reference fields validate the key type. Authorization and object
 existence are checked by the receiving ontology when the key is used.
+For installation policies, declare `manage: { type: "Expression" }` or
+`use: { type: "Expression", optional: true }`. The form receives the
+reachable expression IR declarations and can validate the input structure.
+The target ontology supplies the fields and bindings for semantic checks.
 
 ```ts
 const configured = module({

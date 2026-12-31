@@ -1,6 +1,4 @@
 import {
-    usesActionState,
-    schema as s,
     type InlineActionSource,
     type ActionSource,
     fixedEgress,
@@ -13,7 +11,7 @@ import {
     router,
     validate,
 } from "@party-stack/ontology-spec";
-import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
+import { OntologyIRSchema, QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import {
     referenceTargets,
     egressTargets,
@@ -30,7 +28,15 @@ import {
     type ReferenceOrigin,
 } from "./composition.js";
 import { fingerprint } from "./identity.js";
-import { describeModule, moduleFields, moduleInterfaceSchema, moduleOutputs } from "./interface.js";
+import {
+    describeModule,
+    moduleFields,
+    moduleInterfaceSchema,
+    moduleOutputs,
+    openContractId,
+    declaredOutput,
+} from "./interface.js";
+import { stateOwner } from "./operation.js";
 import {
     buildModule,
     verifyRelease,
@@ -145,7 +151,11 @@ const instance = Schema.Struct({
                 requestHeaders: Schema.optionalKey(names),
                 handler: Schema.optionalKey(
                     Schema.Struct({
-                        actionType: text,
+                        artifact: text,
+                        export: text,
+                        imports: Schema.optionalKey(names),
+                        runAs: Schema.optionalKey(Schema.Union([text, Schema.Int])),
+                        additionalObjects: Schema.optionalKey(QueryDocumentSchema),
                         source: Schema.optionalKey(Schema.Struct({ objectType: text, property: text })),
                     })
                 ),
@@ -219,6 +229,37 @@ type Contract = {
     readonly ontology: OntologyIR;
     readonly id: string;
 };
+// A forwarding node transparently inherits its source's shape. Keep
+// discovery distinct from promising a real, statically empty definition.
+function surfaceContract(node: ReleaseNode, ir: OntologyIR): Contract {
+    const ontology = exportedOntology(ir, node.exports);
+    const impl = node.implementation;
+    const open =
+        (impl.kind === "adapter" && impl.dynamic) ||
+        (impl.kind === "upstream" &&
+            impl.mode !== "export" &&
+            impl.mode !== "parentObject" &&
+            ir.id &&
+            node.imports.upstream?.contract === openContractId(ir.id));
+    if (open) {
+        if (
+            !ir.id ||
+            node.exports ||
+            ir.policy ||
+            ir.user ||
+            ir.context ||
+            ir.types.length ||
+            ir.linkTypes.length ||
+            ir.objectTypes.length ||
+            ir.actionTypes.length ||
+            ir.functions.length
+        )
+            throw new TypeError("Only an unprojected reference can discover its own ontology.");
+        return { ontology, id: openContractId(ir.id) };
+    }
+    return { ontology, id: contractId(ontology) };
+}
+
 // Only verified deep snapshots can share compiled signatures across requests.
 // A caller may mutate an untrusted graph between verification attempts.
 const verified = new WeakMap<ReleaseGraph, ReadonlyMap<string, Contract>>();
@@ -228,9 +269,7 @@ export function nodeContract(graph: ReleaseGraph, id = graph.root): Contract {
     if (known) return known;
     const node = Object.hasOwn(graph.nodes, id) && graph.nodes[id];
     if (!node) throw new TypeError("Unknown release node " + id);
-    const ir = nodeOntology(graph, node);
-    const ontology = exportedOntology(ir, node.exports);
-    return { ontology, id: contractId(ontology) };
+    return surfaceContract(node, nodeOntology(graph, node));
 }
 
 // Separate the reference namespace from every possible string import name.
@@ -317,7 +356,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 !node.imports.upstream ||
                 (impl.mode === "export"
                     ? !ir.id || node.imports.upstream.reference || ir.policy
-                    : node.imports.upstream.contract !== contractId(ir)))
+                    : node.imports.upstream.contract !== (node.exports ? contractId(ir) : contract.id)))
         )
             throw new TypeError("Expected one matching upstream.");
         if (impl.kind === "upstream" && impl.mode === "replica" && (node.exports || ir.policy))
@@ -353,22 +392,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             }
         }
         if (impl.kind === "adapter") {
-            if (impl.dynamic) {
-                if (
-                    (!origin && !standalone) ||
-                    !ir.id ||
-                    node.exports ||
-                    ir.policy ||
-                    ir.user ||
-                    ir.context ||
-                    ir.types.length ||
-                    ir.linkTypes.length ||
-                    ir.objectTypes.length ||
-                    ir.actionTypes.length ||
-                    ir.functions.length
-                )
-                    throw new TypeError("Only an unprojected reference can discover its own ontology.");
-            }
+            if (impl.dynamic && !origin && !standalone)
+                throw new TypeError("Only an unprojected reference can discover its own ontology.");
             if ("artifact" in impl) {
                 const source =
                     graph.artifacts &&
@@ -414,6 +439,8 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             manifest && declaredEgress(manifest.implementation.functions),
             manifest?.implementation.actionTypes
         );
+        for (const edge of Object.values(node.egress ?? {}))
+            for (const slot of edge.handler?.imports ?? []) destinations.add(slot);
         if (manifest && node.parameters) {
             for (const { name, type } of node.parameters.imports)
                 if (
@@ -428,21 +455,31 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             const byRow = egressProperties.delete(slot);
             const checked = egress(binding.origin, binding);
             if (binding.handler) {
-                const name = binding.handler.actionType;
-                const action = manifest?.implementation.actionTypes?.[name];
-                const def = ir.actionTypes.find((a) => a.name === name);
+                const { source, artifact, runAs, imports } = binding.handler;
                 if (
-                    byRow !== !!binding.handler.source ||
-                    !usesActionState(action) ||
-                    action.mode !== "effect" ||
-                    !def ||
-                    def.parameters.length ||
-                    def.returnType ||
-                    action.egress?.includes(slot)
+                    !manifest ||
+                    impl.kind !== "owned" ||
+                    byRow !== !!source ||
+                    (runAs !== undefined && (!manifest.ontology.policy || !manifest.ontology.user))
                 )
-                    throw new TypeError(
-                        "An HTTP binding needs a parameterless effect action with no return value."
-                    );
+                    throw new TypeError("An egress handler requires an owned issuer and a valid principal.");
+                stateOwner(manifest, source);
+                // An issuer can package several exports in one file. Its
+                // release has already authenticated those bytes.
+                if (!Object.hasOwn(releases[impl.release]!.artifacts, artifact)) {
+                    const code =
+                        graph.artifacts &&
+                        Object.hasOwn(graph.artifacts, artifact) &&
+                        graph.artifacts[artifact];
+                    if (!code || (!referenced.has(artifact) && contentId(code) !== artifact))
+                        throw new TypeError("Missing or invalid egress artifact.");
+                    referenced.add(artifact);
+                }
+                for (const dependency of imports ?? []) {
+                    const edge = Object.hasOwn(node.egress!, dependency) && node.egress![dependency];
+                    if (!edge || edge.handler || edge.reference)
+                        throw new TypeError("Handlers can only import fixed, direct egress.");
+                }
             } else if (binding.requestHeaders?.length && byRow)
                 throw new TypeError("A stored raw grant cannot accept custom request headers.");
             if (
@@ -491,7 +528,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 if (
                     !output ||
                     output.type.value.ontology !== target ||
-                    (output.contract ?? contractId(s.ontology({ id: target }))) !== edge.contract ||
+                    (output.contract ?? openContractId(target)) !== edge.contract ||
                     (requirement?.type && requirement.type.value.ontology !== target)
                 )
                     throw new TypeError("Incompatible module export for " + slot + " at " + id);
@@ -625,7 +662,7 @@ export function build(
 ): ReleaseGraph {
     const nodes = new Map<string, ReleaseNode>();
     const drivers = new Map<string, ModuleRelease["artifacts"][string]>();
-    const surfaces = new Map<string, OntologyIR>();
+    const surfaces = new Map<string, Contract>();
     const releases = new Map<string, ModuleRelease>();
     const active = new Set<ModuleNode>();
     function owned(
@@ -769,10 +806,15 @@ export function build(
             const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
             if (!binding || !("origin" in binding))
                 throw new TypeError("Missing egress binding " + slot + ".");
-            return [
-                slot,
-                { ...binding, ...(properties.has(slot) && { reference: "policy" as const }) },
-            ] as const;
+            const { handler, ...destination } = binding;
+            const reference = properties.has(slot) ? { reference: "policy" as const } : {};
+            if (!handler) return [slot, { ...destination, ...reference }] as const;
+            if (!("javascript" in handler))
+                throw new TypeError("Bundle inline egress handlers with bundleDeployment.");
+            const { javascript, ...options } = handler;
+            const artifact = contentId(javascript);
+            if (!bundle || !Object.hasOwn(bundle.artifacts, artifact)) drivers.set(artifact, javascript);
+            return [slot, { ...destination, ...reference, handler: { ...options, artifact } }] as const;
         });
         const edges = [...slots]
             .filter((slot) => !egress.has(slot))
@@ -789,8 +831,9 @@ export function build(
                         : undefined;
                 if ("signature" in child) {
                     if (!child.output) throw new TypeError("Select a named module export for " + slot + ".");
-                    const contract = contractId(child.target);
-                    if (declared && contractId(declared) !== contract)
+                    const expected = declaredOutput(child);
+                    const contract = expected.contract ?? openContractId(expected.type.value.ontology);
+                    if (declared && expected.contract && contractId(declared) !== contract)
                         throw new TypeError("Incompatible module signature for " + slot + ".");
                     return [
                         slot,
@@ -839,7 +882,11 @@ export function build(
                     required?.version ?? (declared && "ontology" in declared ? declared.range : undefined);
                 const contract =
                     required?.contract ??
-                    contractId(declared ?? ("lexical" in child ? child.ontology : surfaces.get(target)!));
+                    ("lexical" in child
+                        ? contractId(declared ?? child.ontology)
+                        : declared && implementation.kind !== "upstream"
+                          ? contractId(declared)
+                          : surfaces.get(target)!.id);
                 return [
                     slot,
                     {
@@ -868,11 +915,11 @@ export function build(
         for (const scope of scopes ?? []) lexical.delete(scope);
         surfaces.set(
             id,
-            exportedOntology(
+            surfaceContract(
+                node,
                 implementation.kind === "owned"
                     ? releases.get(implementation.release)!.manifest.ontology
-                    : implementation.ontology,
-                selection
+                    : implementation.ontology
             )
         );
         nodes.set(id, node);

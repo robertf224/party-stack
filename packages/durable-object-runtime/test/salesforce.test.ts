@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
+import { makeHost, openHosting, type BoundOntology } from "@party-stack/ontology-host";
 import { mount, serve } from "@party-stack/ontology-server/http";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { coalesce, eq, user, literal, field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -181,11 +181,23 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
             });
             // The application and Connect are already running. A later,
             // separately authenticated install supplies the approved code.
-            const { name, release, generation } = yield* host.deploy(
-                "lead-connector",
-                decodeGraph(bundles.SALESFORCE_ADAPTER),
-                { credential: "install", for: { deployment: "intake" } }
-            );
+            const installer = yield* openHosting(host, "install");
+            const targetRelease = {
+                name: "lead-connector",
+                release: yield* host.publish(decodeGraph(bundles.SALESFORCE_ADAPTER)),
+                for: { deployment: "intake" },
+            };
+            const proposal = yield* installer.backend.executeFunction("plan", targetRelease);
+            const { review } = Schema.decodeUnknownSync(Schema.Struct({ review: Schema.String }))(proposal);
+            const confirmed = yield* apply(installer, "deploy", { ...targetRelease, review });
+            const { name, release, generation } = Schema.decodeUnknownSync(
+                Schema.Struct({
+                    name: Schema.String,
+                    release: Schema.String,
+                    generation: Schema.Int,
+                })
+            )(confirmed.result);
+            expect(release).toBe(targetRelease.release);
             const registration = { id: "sales", deployment: { name, release, generation } };
             expect(yield* Effect.isFailure(apply(alice, "register", registration))).toBe(true);
             yield* apply(operator, "register", registration);

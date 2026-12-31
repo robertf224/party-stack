@@ -193,23 +193,66 @@ the target configuration. Local deployment updates a SQLite-backed namespace.
 The command exits after installation. Start serving separately.
 
 For a [hosted application](../ontology-host/README.md), default-export the
-application assembled with `provide` and configure a target such as
-`localTarget({ deployment: "books", dataDirectory: "./data" })`. The first
-build writes `ontology.lock` in the working directory. Commit this file.
+application assembled with `provide` and bind it to an authenticated host.
+The application's `installation` policy authenticates a credential and decides
+who can review and deploy. Supply an Effect that obtains a fresh credential for
+each command. Keep credentials out of the release and command line.
+
+```ts
+import { localTarget } from "@party-stack/ontology/module/node";
+import { installation, readCredential } from "./installer.js";
+
+export default {
+    targets: {
+        books: localTarget({
+            deployment: "books",
+            dataDirectory: "./data",
+            host: { installation },
+            credential: readCredential,
+        }),
+    },
+};
+```
+
+The first build writes `ontology.lock` in the working directory. Commit this file.
 A normal rebuild verifies the supplied dependencies against it. The CLI
 checks semantic ranges and pins the actual choices, including transitive
 imports. It does not fetch modules from a registry.
 
 ```sh
 ontology build --frozen-lockfile --out books.json
-ontology deploy --release books.json --target books
+ontology plan --release books.json --target books
+# Inspect the plan and supply its review digest.
+ontology deploy --release books.json --target books --review "$REVIEW_DIGEST"
+```
+
+`plan` stages the verified release in the host catalog without activating it.
+`deploy` rechecks the reviewer, target generation, release and grants. If any
+have changed, review a new plan. Both commands use the same typed SDK as an
+installer UI. Only the CLI's in-memory replica is discarded after each command.
+
+```ts
+import { makeOntologyReplica } from "@party-stack/ontology";
+import { hostingOntology } from "@party-stack/ontology-host";
+import { Effect } from "effect";
+
+const install = Effect.gen(function* () {
+    const installer = yield* makeOntologyReplica<typeof hostingOntology.Type>({
+        ir: hostingOntology,
+        client, // Authenticated client for the hosting ontology.
+    });
+    const target = { name: "books", release: publishedReleaseId };
+    const { plan, review } = yield* installer.functions.plan(target);
+    if (yield* confirmPlan(plan)) {
+        yield* installer.actions.deploy({ ...target, review });
+    }
+}).pipe(Effect.scoped);
 ```
 
 Use `--update-lockfile` after intentionally changing a dependency or to start
 a locked deployment with a single module. Removing the last dependency also
 requires an update. A module with unresolved imports can be packaged separately,
-but needs `provide` before installing it locally. Deployment
-reads the verified artifact alone. The host installs each partition lazily.
+but needs `provide` before installing it locally. The host installs each partition lazily.
 Keep the artifact private because it contains implementations and internal definitions.
 
 See the [module guide](../ontology-backend/MODULES.md) for projections, previews,

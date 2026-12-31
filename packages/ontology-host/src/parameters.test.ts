@@ -29,16 +29,18 @@ const remote = s.ontology({
         Person: s.objectType({ primaryKey: "id", properties: { id: s.string(), name: s.string() } }),
     },
 });
-const resources = module({
-    build: () => ({
-        data: adapter(remote, "people", {
-            imports: {
-                api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }),
-                version: s.string(),
-            },
+const resources = provide(
+    module({
+        build: () => ({
+            data: adapter(remote, "people", {
+                imports: {
+                    api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }),
+                    version: s.string(),
+                },
+            }),
         }),
-    }),
-})();
+    })
+);
 const account = { id: s.string(), access: s.egressReference("directoryApi") };
 const catalog = s.ontology({
     id: "catalog",

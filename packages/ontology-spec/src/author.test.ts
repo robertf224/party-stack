@@ -1,5 +1,4 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import canonical from "./ir/schema.js";
 import { createOntology, lookup, caseWhen as chooseEdits, deleteObject, updateObject } from "./program.js";
 import {
     ensureContent,
@@ -13,35 +12,10 @@ import {
     slice,
 } from "./query/index.js";
 import { validateQueryDocument } from "./query/ir.js";
-import { schema as s, Type as IRType, StringConstraint, validate, type Expression } from "./index.js";
+import { schema as s, Type as IRType, StringConstraint, validate } from "./index.js";
 import type { attachment, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
-    it("embeds only the reachable expression declarations once across fields", () => {
-        const app = s.ontology({
-            actionTypes: {
-                configure: s.actionType({
-                    parameters: { manage: s.expression(), use: s.optional(s.expression()) },
-                }),
-            },
-        });
-        expectTypeOf<typeof app.Type.actionTypes.configure.parameters>().toEqualTypeOf<{
-            manage: Expression;
-            use?: Expression | null;
-        }>();
-        expect(app.actionTypes[0]!.parameters[0]!.type).toEqual(IRType.reference("Expression"));
-        const names = app.types.map((type) => type.name);
-        expect(new Set(names).size).toBe(names.length);
-        expect(names).toContain("Expression");
-        expect(names).toContain("Query");
-        expect(names).not.toContain("IconName");
-        expect(names).not.toContain("OntologyIR");
-        for (const type of app.types) expect(type).toEqual(canonical.types.find((t) => t.name === type.name));
-        expect(() => s.ontology({ types: { Expression: s.string(), Rule: s.expression() } })).toThrow(
-            /Conflicting/
-        );
-    });
-
     it("preserves types on the present branch of an optional schema fragment", () => {
         const define = (enabled: boolean) =>
             s.ontology({
