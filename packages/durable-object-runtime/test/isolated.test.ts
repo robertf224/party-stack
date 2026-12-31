@@ -338,7 +338,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                 ...options.for,
                 release: plan.release,
                 generation: plan.generation,
-                bindings: { ontology: { slot: slot.node, node: provider.root } },
+                bindings: { directory: { slot: slot.node, node: provider.root } },
             });
             expect(
                 yield* Effect.isFailure(host.deploy("extension", digest, { ...options, credential: "other" }))

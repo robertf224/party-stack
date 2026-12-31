@@ -81,14 +81,32 @@ export function moduleReference<const M extends ModuleSignature>(signature: M) {
     return { ...value<ModuleReference<M>, Pin>(moduleReferenceType()), module: signature };
 }
 
-/** Reference an instance by its target's logical ID. A module supplies the matching implementation. */
-// When the caller supplied a contract the module linker can check it. Only
-// the logical ID enters a property or parameter in the ontology itself.
-export function ontologyReference<const T extends string | OntologyIR>(target: T) {
-    type Id = T extends string ? T : T extends { readonly id?: infer N extends string } ? N : string;
-    type Model = T extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition;
-    const ref = value<v.OntologyReference<Id, Model>>(IRType.ontologyReference(referenceTarget(target)));
-    return { ...ref, target };
+/** A dynamic reference stores the target ID on each handle. */
+export function ontologyReference(): Value<v.OntologyReference> & {
+    readonly ir: { readonly kind: "ontologyReference" };
+};
+/** A schema pins the target ID and preserves its model for typed clients. */
+export function ontologyReference<const T extends OntologyIR>(
+    target: T
+): Value<
+    v.OntologyReference<
+        T["id"] & string,
+        T extends TypedOntology<infer O extends OntologyDefinition> ? O : OntologyDefinition
+    >
+> & {
+    readonly ir: {
+        readonly kind: "ontologyReference";
+        readonly value: { readonly ontology: T["id"] & string };
+    };
+    readonly target: T;
+};
+export function ontologyReference(target?: OntologyIR) {
+    if (typeof target === "string") throw new TypeError("Expected an ontology schema or no target.");
+    const ir =
+        target === undefined
+            ? IRType.ontologyReference()
+            : IRType.ontologyReference({ ontology: referenceTarget(target) });
+    return { ...value<v.OntologyReference>(ir), ir, ...(target && { target }) };
 }
 
 /** On an object, name the issuing slot. On a module or adapter, the import

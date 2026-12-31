@@ -129,44 +129,50 @@ deployment, scope and readable source property without a network request.
 A subscription and its delivery progress are durable data. A live socket
 belongs to the running adapter and reopens on demand.
 
-## Scheduled actions
+## Publish and install a release
 
-A subscription belongs to a property on an object. Create that object through
-an authorized action or declare it in the module's `objects`. The host uses
-the same actions for installation and ordinary writes. For example, the
-[maintenance module](../ontology-subscriptions/README.md#define-the-owner)
-declares a `Job` with a ten-minute timer.
+Keep the host private. Configure publication and installation separately.
+The two policies can share a login while granting different permissions.
 
 ```ts
 const install = Effect.gen(function* () {
     const host = yield* makeHost({
+        publication: {
+            authenticate: (request: Request) => sessions.verify(request),
+            authorize: (user, release) => catalog.canPublish(user, release),
+        },
         installation: {
             // Use the control plane's existing login, independent of the module.
             authenticate: (request: Request) => sessions.verify(request),
             authorize: (user, plan, operation) => catalog.canInstall(user, plan, operation),
         },
     });
-    const plan = yield* host.plan("support", build(app), { credential: reviewRequest });
+    const plan = yield* host.plan("support", publishedId, { credential: reviewRequest });
     return yield* host.deploy(plan, { credential: approvalRequest });
 });
 ```
 
-The verifier returns a durable user ID or undefined. The policy reviews the
-exact target, release and outbound grants. It runs before code loads and again
-at activation, so check permission without side effects. Use a separate control
-plane for this check. Opening the installation under review can deadlock its
-exclusive activation. A plan carries no credentials. Only the reviewer can
-apply it. The host can also plan and install in one call with
-`yield* host.deploy("support", build(app), { credential: request })`.
+The verifier returns a durable user ID or undefined. The installation policy
+reviews the target, release and outbound grants. It runs before code loads
+and again at activation, so check permission without side effects. Use a
+separate control plane for this check. Opening the installation under
+review can deadlock its exclusive activation. A plan carries no credentials.
+Only the reviewer can apply it. The host can also plan and install in one call with
+`yield* host.deploy("support", publishedId, { credential: request })`.
 
-For an installer UI or CLI, `yield* openHosting(host, credential)` returns
-a binding for `hostingOntology`. The host retains the credential. A
-[typed client](../ontology/src/module-node.ts) uses the same function
-and action interfaces as any other ontology.
+For a UI or CLI, `yield* openRegistry(host, credential)` binds
+`registryOntology` and `yield* openHosting(host, credential)` binds
+`hostingOntology`. Expose each binding only to its caller. The host keeps
+credentials out of the graph, plan and action parameters. A
+[typed client](../ontology/src/module-node.ts) uses ordinary SDK operations.
 
 ```ts
 const install = Effect.gen(function* () {
-    const target = { name: "support", release: publishedId };
+    const { result: release } = yield* registry.actions.publish({
+        release: graph.id,
+        graph: new Blob([encodeGraph(graph)], { type: "application/json" }),
+    });
+    const target = { name: "support", release };
     const { plan, review } = yield* client.functions.plan(target);
     if (yield* confirmPlan(plan)) {
         const { result } = yield* client.actions.deploy({ ...target, review });
@@ -175,16 +181,32 @@ const install = Effect.gen(function* () {
 });
 ```
 
-Publish the verified graph separately with `host.publish`. An installer
-can only select a published release by ID. A digest identifies what the
-installer reviewed. It conveys no authority. The action recomputes the plan
-and checks the current identity and permissions. On a stale review or a
-lost response, read the plan again before proceeding. The action has no
-durable receipt for automatic retries.
+The [registry](src/registry.test.ts) rejects uploads without `publication`.
+It checks the publisher's permission for the claimed digest before reading
+the attachment and again after verifying the graph. Supply one UTF-8
+`encodeGraph` attachment of at most 64 MiB. Publication stores an immutable
+graph without executing it or moving a deployment. The only result is its
+digest. Repeating a publication requires current permission. A successful
+publication remains available if a subsequent installation is denied.
 
-Keep the host itself private to trusted deployment code. A host without
+The hosting client can only select a published release by ID. A review
+digest identifies what the installer reviewed. It conveys no authority.
+The action recomputes the plan and checks the current identity and
+permissions. On a stale review or a lost response, read the plan again
+before proceeding. The action has no durable receipt for automatic retries.
+
+Reserve `host.publish(graph)` and direct graph inputs to `host.plan` or
+`host.deploy` for trusted code. They bypass the registry. A host without
 `installation` supports local bootstrap without an installer identity. It
 rejects credentials, caller-supplied IDs and installs that need an owner.
+
+## Scheduled actions
+
+A subscription belongs to a property on an object. Create that object through
+an authorized action or declare it in the module's `objects`. The host uses
+the same actions for installation and ordinary writes. For example, the
+[maintenance module](../ontology-subscriptions/README.md#define-the-owner)
+declares a `Job` with a ten-minute timer.
 
 The installer owns subscriptions created by the module. A subscription
 created through a later action belongs to the user who ran that action.
@@ -680,9 +702,10 @@ selected package must be self-contained. Owned packages cannot bring
 external handlers, background work, installer actions, named storage or
 service identities. Only packaged adapters can discover a dynamic schema.
 
-Use a string like `module({ exports: { ontology: "directory" } })` to
-require only a logical ID. A reviewed package can supply a fixed schema
-or discover it when an account opens. The installer still checks the
+Use `module({ exports: { directory: s.ontologyReference() } })` when the
+schema is unknown. The export name `directory` identifies the binding.
+The action selects `instantiate(…).directory`. A reviewed package can supply
+a fixed schema or discover it when an account opens. The installer still checks the
 exact input types, capabilities and approval for that release. An
 explicit schema, even an empty one, requires a matching fixed definition.
 
@@ -765,8 +788,9 @@ const foundry = adapter(
 );
 ```
 
-Bind `foundry` behind a `s.ontologyReference("foundry")` field and create
-it with `createOntology(foundry, { api, ontologyId })`. Package this entry with
+Store `createOntology(foundry, { api, ontologyId })` in an `s.ontologyReference()`
+field. Each handle identifies its own target. The action selects the `foundry`
+binding, so the field can also hold other providers selected by other actions. Package this entry with
 `bundleDeployment`. The host validates the discovered definition and exposes
 it when opening the handle. A fixed contract can declare projections at
 installation. A discovered contract is available only after resolving its inputs.
@@ -1117,7 +1141,7 @@ between layouts requires an explicit transfer.
   become a fixed import by narrowing the public schema.
   The [bundler test](../ontology/src/bundle.test.ts) changes code in place
   while retaining the instance address. `encodeGraph` and `decodeGraph` carry
-  releases between trusted processes. Every published ontology needs an ID.
+  releases as portable data. Every published ontology needs an ID.
 - A module may declare a semantic `version` and require versions of its imports.
   Supply concrete dependency choices with `provide`. The [CLI](../ontology/README.md#pull-build-and-deploy)
   records them in `ontology.lock`. For programmatic builds, use `lockfile(graph)`
@@ -1133,7 +1157,9 @@ between layouts requires an explicit transfer.
   JavaScript, open a connection or enumerate future reference instances.
   Pass the result to `yield* host.deploy(plan)` on the same host. If someone
   deployed in between, review a fresh plan.
-- `host.publish(graph)` stores an immutable graph. `host.deploy(name, graphOrDigest)`
+- Use the [registry action](#publish-and-install-a-release) for authenticated
+  publication. Trusted deployment code can store an immutable graph directly
+  with `host.publish(graph)`. `host.deploy(name, graphOrDigest)`
   checks providers and function resolvers, then advances the active generation.
   Configure JavaScript loading only for trusted artifacts. Keep the full graph
   private. It contains implementations, history and private definitions.

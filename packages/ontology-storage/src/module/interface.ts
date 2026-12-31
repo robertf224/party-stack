@@ -94,7 +94,7 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
             if (!ontology.id) throw new TypeError("A module contract requires an ontology ID for " + name);
             return {
                 ...base,
-                type: Type.ontologyReference(ontology.id),
+                type: Type.ontologyReference({ ontology: ontology.id }),
                 contract: contractId(field),
                 ...("ontology" in field && { range: field.range }),
             };
@@ -128,7 +128,7 @@ export function releaseInterface(input: ModuleRelease): ModuleInterface {
             throw new TypeError("Missing or conflicting ontology ID on import " + name + ".");
         return {
             ...base,
-            type: Type.ontologyReference(id),
+            type: Type.ontologyReference({ ontology: id }),
             ...(entry && { contract: entry.contract }),
             ...(entry?.version && { range: entry.version }),
         };
@@ -139,7 +139,7 @@ export function releaseInterface(input: ModuleRelease): ModuleInterface {
             {
                 name: "ontology",
                 displayName: ontology.id,
-                type: Type.ontologyReference(ontology.id),
+                type: Type.ontologyReference({ ontology: ontology.id }),
                 contract: contractId(ontology),
             },
         ],
@@ -238,6 +238,12 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         }
         if ((field.range !== undefined || field.contract !== undefined) && type.kind !== "ontologyReference")
             throw new TypeError("A module contract requires an ontology input.");
+        if (
+            type.kind === "ontologyReference" &&
+            type.value.ontology === undefined &&
+            (field.contract !== undefined || field.range !== undefined)
+        )
+            throw new TypeError("A module contract requires a named ontology.");
         if (field.module) {
             const output = field.output && moduleOutputs(field.module).get(field.output);
             if (
@@ -300,13 +306,13 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
 export function moduleOutputs(ir: ModuleInterface) {
     const outputs = new Map<
         string,
-        ModuleField & { type: Extract<TypeDef, { kind: "ontologyReference" }> }
+        ModuleField & { type: { kind: "ontologyReference"; value: { ontology: string } } }
     >();
     const ids = new Set<string>();
     for (const field of moduleFields(ir, "exports").fields) {
         if (
             field.type.kind !== "ontologyReference" ||
-            !field.type.value.ontology.trim() ||
+            !field.type.value.ontology?.trim() ||
             field.type.value.ontology.trim() !== field.type.value.ontology ||
             field.name.trim() !== field.name ||
             field.range ||
@@ -315,7 +321,10 @@ export function moduleOutputs(ir: ModuleInterface) {
         )
             throw new TypeError("Expected named module exports with distinct ontology IDs.");
         ids.add(field.type.value.ontology);
-        outputs.set(field.name, { ...field, type: field.type });
+        outputs.set(field.name, {
+            ...field,
+            type: { kind: "ontologyReference", value: { ontology: field.type.value.ontology } },
+        });
     }
     if (!outputs.size) throw new TypeError("A runtime module must export at least one ontology.");
     if (moduleFields(ir, "imports").fields.some((f) => f.module))
@@ -352,8 +361,8 @@ export function matchesModuleInputs(expected: ModuleInterface, actual?: ModuleIn
     return signature(expected) === signature(actual);
 }
 
-/** A string target is an address within the deployment. It leaves the
- * schema open. A declared schema additionally requires an exact match. */
+/** A dynamic field can accept any named provider. A runtime export also
+ * checks its routing key. A declared schema requires the exact contract. */
 export function matchesOntology(
     target: Pick<ModuleField, "type" | "contract">,
     ontology: string | undefined,
@@ -361,7 +370,8 @@ export function matchesOntology(
 ) {
     return (
         target.type.kind === "ontologyReference" &&
-        target.type.value.ontology === ontology &&
+        !!ontology &&
+        (target.type.value.ontology === undefined || target.type.value.ontology === ontology) &&
         (target.contract === undefined || target.contract === contract)
     );
 }

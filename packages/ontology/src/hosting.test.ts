@@ -17,23 +17,39 @@ it.live(
                 ["ticket-a", "alice"],
                 ["ticket-b", "bob"],
             ]);
-            let current = "ticket-a";
+            const authenticate = (credential: string) => Effect.succeed(sessions.get(credential));
+            let current = "ticket-b";
+            let canPublish = true;
             const hosting = localTarget({
                 deployment: "office",
                 dataDirectory,
                 credential: Effect.sync(() => current),
                 host: {
+                    publication: {
+                        authenticate,
+                        authorize: (user, release) =>
+                            Effect.succeed(canPublish && user === "alice" && release === graph.id),
+                    },
                     installation: {
-                        authenticate: (credential: string) => Effect.succeed(sessions.get(credential)),
+                        authenticate,
                         authorize: () => Effect.succeed(true),
                     },
                 },
             });
             const plan = Effect.scoped(hosting.review(graph));
+            expect(yield* Effect.flip(plan)).toMatchObject({ kind: "Forbidden" });
+            // Even an installer with valid credentials cannot find the rejected release.
+            expect(yield* Effect.flip(Effect.scoped(hosting.deploy(graph, "stale")))).toMatchObject({
+                kind: "NotFound",
+            });
+            current = "revoked";
+            expect(yield* Effect.flip(plan)).toMatchObject({ kind: "Unauthenticated" });
+            current = "ticket-a";
             const proposal = yield* plan;
             expect(JSON.stringify(proposal)).not.toContain(current);
             expect(proposal.plan).toMatchObject({ release: graph.id, installedBy: "alice" });
             const deploy = Effect.scoped(hosting.deploy(graph, proposal.review));
+            canPublish = false;
             current = "ticket-b";
             expect(yield* Effect.flip(deploy)).toMatchObject({ kind: "Conflict" });
             current = "revoked";
@@ -41,6 +57,8 @@ it.live(
             current = "ticket-a";
             expect(yield* deploy).toEqual({ id: graph.id, changed: true });
             expect(yield* Effect.flip(deploy)).toMatchObject({ kind: "Conflict" });
+            expect(yield* Effect.flip(plan)).toMatchObject({ kind: "Forbidden" });
+            canPublish = true;
             const next = yield* plan;
             expect(next.review).not.toBe(proposal.review);
             expect(yield* Effect.scoped(hosting.deploy(graph, next.review))).toEqual({

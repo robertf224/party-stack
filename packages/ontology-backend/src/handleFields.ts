@@ -32,7 +32,10 @@ export function handleFields(
             Array.from(handleTypes(p.type, types)).some(
                 (h) =>
                     h.kind === kind &&
-                    (h.kind !== "ontologyReference" || !targets || targets.has(h.value.ontology))
+                    (h.kind !== "ontologyReference" ||
+                        !targets ||
+                        h.value.ontology === undefined ||
+                        targets.has(h.value.ontology))
             )
         );
         if (!properties.length) continue;

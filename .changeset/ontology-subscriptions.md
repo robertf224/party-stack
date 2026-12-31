@@ -55,6 +55,8 @@ Use schema types in module imports and exports. An installer can read `module(..
 
 Open one `makeFoundryAdapter` per connection and authorization scope. Hosted parameterized adapters share activations within that scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
 
+Use `s.ontologyReference()` for a dynamic target and `s.ontologyReference(schema)` for a known one. Replace string targets on reference fields and pass a schema or provider to `createOntology`. In a runtime module, replace `exports: { ontology: "crm" }` with `exports: { crm: s.ontologyReference() }` and select `instantiate(provider, inputs).crm`. Rebuild the application and review the updated module bindings. Existing stored handles keep their concrete ontology and instance IDs.
+
 Use `createOntology(definition)` or `createOntology(provider, inputs)` in an action to issue an ontology reference. The provider checks input types at authoring time. The host rechecks the stored reference and its grants, and can discover an account-specific schema on first open. Use `egress(url, { handler: { run } })` to handle HTTP requests and WebSocket upgrades directly. The handler receives the request and issuer context. Connect owns signing and renewal. Inbound routes map request fields to ordinary action or function parameters.
 
 Use `once` for a single scheduled or query-triggered delivery. Add `onResult` to save the typed result with a local action. After the external receipt commits, retries only deliver the saved result.
@@ -63,7 +65,7 @@ Use `makeSalesforceAdapter` from `@party-stack/salesforce-ontology/connect` to s
 
 Regenerate definitions and client code for the updated action IR. Replace `logic` with `program: { kind: "atomic", edits }`. Ordinary actions and durable programs now share the same atomic block. Use `prediction` for distinct client edits, including actions implemented by an adapter. Owned backends never execute a prediction as the authoritative program.
 
-For linked Node deployments, configure an installation policy and credential effect. Run `ontology plan`, inspect the plan and pass its digest to `ontology deploy --review`. The CLI and the HTTP installer use the hosting ontology’s `plan` function and `deploy` action. A new release, changed permissions or a different installer require a fresh review.
+For linked Node deployments, configure separate `publication` and `installation` policies and a credential effect. During planning the CLI calls the registry ontology’s `publish` action with a release digest and graph attachment. Publication verifies and stores the graph without executing it. Publishing alone grants no right to install it. Run `ontology plan`, inspect the plan and pass its digest to `ontology deploy --review`. The CLI and the HTTP installer use the hosting ontology’s `plan` function and `deploy` action. A new release, changed permissions or a different installer require a fresh review.
 
 Connect signs requests, renews credentials and checks socket access in its packaged outbound handler. Ordinary actions no longer receive `ctx.http`.
 

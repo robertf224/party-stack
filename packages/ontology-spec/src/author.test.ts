@@ -13,7 +13,7 @@ import {
 } from "./query/index.js";
 import { validateQueryDocument } from "./query/ir.js";
 import { schema as s, Type as IRType, StringConstraint, validate } from "./index.js";
-import type { attachment, timestamp } from "./utils/values.js";
+import type { attachment, OntologyReference, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
     it("preserves types on the present branch of an optional schema fragment", () => {
@@ -418,10 +418,63 @@ it("requires the matching named key for a branded foreign key in a separate frag
     }
 });
 
+it("accepts any concrete handle in dynamic fields without narrowing dynamic inputs to a schema", () => {
+    const editor = s.ontology({ id: "editor" });
+    const typed = s.ontologyReference(editor);
+    const dynamic = s.ontologyReference();
+    expect(dynamic.ir).toStrictEqual({ kind: "ontologyReference", value: {} });
+    expectTypeOf<typeof dynamic.Type>().toEqualTypeOf<OntologyReference>();
+    expectTypeOf<typeof typed.Type>().toEqualTypeOf<OntologyReference<"editor", typeof editor.Type>>();
+    expectTypeOf<typeof typed.Type>().toExtend<typeof dynamic.Type>();
+    expectTypeOf<typeof dynamic.Type>().not.toExtend<typeof typed.Type>();
+    // @ts-expect-error A typed property requires its schema.
+    expect(() => s.ontologyReference("editor")).toThrow(/schema/);
+
+    const objectTypes = {
+        Page: s.objectType({
+            primaryKey: "id",
+            properties: { id: s.string(), editor: typed, data: dynamic },
+        }),
+    };
+    const app = s.ontology({
+        objectTypes,
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { editor: typed },
+                program: ({ editor }) => [
+                    createObject("Page", { id: "p", editor, data: editor }),
+                    createObject("Page", {
+                        id: "q",
+                        editor,
+                        data: createOntology(s.ontology({ id: "directory" })),
+                    }),
+                ],
+            }),
+        }),
+    });
+    expect(validate(app).kind).toBe("ok");
+    expect(() =>
+        s.ontology({
+            objectTypes,
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({
+                    parameters: { data: dynamic },
+                    // @ts-expect-error A dynamic reference has no guarantee about the target.
+                    program: ({ data }) => [createObject("Page", { id: "p", editor: data, data })],
+                }),
+            }),
+        })
+    ).toThrow(/dynamic ontology reference.*editor ontology reference/);
+});
+
 it("requires a stable target and restricts allocation to assignments of the right ontology", () => {
     const target = s.ontology({ id: "editor" });
     expect(() => s.ontologyReference(s.ontology({}))).toThrow(/stable/);
-    expect(() => createOntology(" ")).toThrow(/stable/);
+    expect(() => createOntology(s.ontology({}))).toThrow(/stable/);
+    for (const ontology of ["", " ", " editor"]) {
+        const types = [{ name: "Data", type: IRType.ontologyReference({ ontology }) }];
+        expect(validate({ ...target, types }).kind).toBe("err");
+    }
     const type = s.ontologyReference(target);
     expect(type.ir).toEqual({ kind: "ontologyReference", value: { ontology: "editor" } });
     const objectTypes = {
@@ -433,8 +486,13 @@ it("requires a stable target and restricts allocation to assignments of the righ
             actionTypes: ({ createObject }) => ({
                 add: s.actionType({
                     parameters: {},
-                    // @ts-expect-error allocating a different ontology does not satisfy this property
-                    program: () => [createObject("Page", { id: "p", editor: createOntology("other") })],
+                    program: () => [
+                        createObject("Page", {
+                            id: "p",
+                            // @ts-expect-error allocating a different ontology does not satisfy this property
+                            editor: createOntology(s.ontology({ id: "other" })),
+                        }),
+                    ],
                 }),
             }),
         })

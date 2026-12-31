@@ -193,7 +193,7 @@ it.effect(
     ({ expect }) =>
         Effect.gen(function* () {
             const ir = definition();
-            ir.actionTypes[0]!.returnType = Type.ontologyReference("notes");
+            ir.actionTypes[0]!.returnType = Type.ontologyReference({ ontology: "notes" });
             const evaluation = actionExpressions({
                 ir,
                 request: { id: "first", name: "test", parameters: {} },
@@ -202,7 +202,12 @@ it.effect(
             });
             const notes = (yield* evaluation.evaluate(exportRef("notes"))) as OntologyReference;
             const archive = { ontology: "archive", id: notes.id };
-            const type = Type.ontologyReference("archive");
+            const type = Type.ontologyReference({ ontology: "archive" });
+            // Both exports have the same instance ID. A dynamic field must still
+            // require a separate grant for each export.
+            const dynamic = Type.ontologyReference();
+            expect(evaluation.grants!.canWrite(dynamic, notes)).toBe(true);
+            expect(evaluation.grants!.canWrite(dynamic, archive)).toBe(false);
             expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
             for (const bad of [
                 exportRef("archive", 0, q.literal({ ...pin, generation: 2 })),
@@ -219,6 +224,7 @@ it.effect(
             expect(evaluation.grants!.canWrite(type, archive)).toBe(false);
             expect(yield* evaluation.evaluate(exportRef("archive"))).toEqual(archive);
             expect(evaluation.grants!.canWrite(type, archive)).toBe(true);
+            expect(evaluation.grants!.canWrite(dynamic, archive)).toBe(true);
             expect(yield* evaluation.evaluate(exportRef("notes", 2))).not.toEqual(notes);
         })
 );

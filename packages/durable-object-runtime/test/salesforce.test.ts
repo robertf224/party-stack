@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeHost, openHosting, type BoundOntology } from "@party-stack/ontology-host";
+import { makeHost, openHosting, openRegistry, type BoundOntology } from "@party-stack/ontology-host";
 import { mount, serve } from "@party-stack/ontology-server/http";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { coalesce, eq, user, literal, field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -122,7 +122,13 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
         Effect.gen(function* () {
             const bundles = env as unknown as { SALESFORCE_GRAPH: string; SALESFORCE_ADAPTER: string };
             const graph = decodeGraph(bundles.SALESFORCE_GRAPH);
+            const approved = decodeGraph(bundles.SALESFORCE_ADAPTER).id;
             const host = yield* makeHost({
+                publication: {
+                    authenticate: (proof: string) =>
+                        Effect.succeed(proof === "publish" ? "author" : undefined),
+                    authorize: (user, release) => Effect.succeed(user === "author" && release === approved),
+                },
                 installation: {
                     authenticate: (proof: string) =>
                         Effect.succeed(proof === "install" ? "issuer" : undefined),
@@ -179,12 +185,21 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
                 expect(yield* Effect.promise(() => retry.json())).toEqual(result);
                 return yield* attach(operator, owner, result);
             });
-            // The application and Connect are already running. A later,
-            // separately authenticated install supplies the approved code.
+            // Publish a real customer bundle after the application is running.
+            // A separate installer must approve it for this particular application.
+            const registry = yield* openRegistry(host, "publish");
+            const attachment = { id: "salesforce-graph" };
+            const published = yield* registry.backend.applyAction({
+                name: "publish",
+                id: crypto.randomUUID(),
+                parameters: { release: approved, graph: attachment },
+                attachmentUploads: [{ attachment, blob: new Blob([bundles.SALESFORCE_ADAPTER]) }],
+            });
+            expect(published.result).toBe(approved);
             const installer = yield* openHosting(host, "install");
             const targetRelease = {
                 name: "lead-connector",
-                release: yield* host.publish(decodeGraph(bundles.SALESFORCE_ADAPTER)),
+                release: Schema.decodeUnknownSync(Schema.String)(published.result),
                 for: { deployment: "intake" },
             };
             const proposal = yield* installer.backend.executeFunction("plan", targetRelease);

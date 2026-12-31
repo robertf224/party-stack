@@ -7,7 +7,7 @@ export function session(user: string) {
     sessions.set(credential, user);
     return { credential };
 }
-export const authenticatedHost = (options: Omit<HostOptions, "installation"> = {}) =>
+export const authenticatedHost = (options: Omit<HostOptions<symbol>, "installation"> = {}) =>
     makeHost({
         ...options,
         installation: {

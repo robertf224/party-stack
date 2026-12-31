@@ -160,6 +160,18 @@ export function analyzeQueryDocument(
             y = identity(b).kind;
         return x === "unknown" || y === "unknown" || x === y || (isNumeric(a) && isNumeric(b));
     };
+    // Keep a reference's target only when every possible handle names it.
+    const resultType = (values: TypeDef[]): TypeDef => {
+        const first = values.find((t) => resolve(t).kind !== "unknown") ?? unknown;
+        const type = resolve(first);
+        if (type.kind === "ontologyReference")
+            for (const value of values) {
+                const other = resolve(value);
+                if (other.kind === "ontologyReference" && other.value.ontology !== type.value.ontology)
+                    return Type.ontologyReference();
+            }
+        return first;
+    };
     const expect = (type: TypeDef, kind: string, path: Path) => {
         if (![kind, "unknown"].includes(identity(type).kind)) issue(`Expected a ${kind} expression.`, path);
     };
@@ -303,7 +315,7 @@ export function analyzeQueryDocument(
                     if (e.value.inputs.kind !== "struct") issue("Expected named instance inputs.", path);
                     child(e.value.inputs, "inputs");
                 }
-                return Type.ontologyReference(e.value.ontology);
+                return Type.ontologyReference({ ontology: e.value.ontology });
             case "uuid":
             case "now":
                 if (options.execution === "action")
@@ -358,7 +370,7 @@ export function analyzeQueryDocument(
                 });
                 if (results.some((t) => !same(results[0]!, t)))
                     issue("CASE results have incompatible types.", path);
-                return results.find((t) => resolve(t).kind !== "unknown") ?? unknown;
+                return resultType(results);
             }
             case "concat":
             case "coalesce": {
@@ -369,9 +381,7 @@ export function analyzeQueryDocument(
                 if (e.kind === "concat") values.forEach((v) => expect(v, "string", path));
                 else if (values.some((v) => !same(values[0]!, v)))
                     issue("COALESCE operands have incompatible types.", path);
-                return e.kind === "concat"
-                    ? Type.string({})
-                    : (values.find((t) => resolve(t).kind !== "unknown") ?? unknown);
+                return e.kind === "concat" ? Type.string({}) : resultType(values);
             }
             case "count":
             case "sum":

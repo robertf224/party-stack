@@ -121,7 +121,7 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                     return () => ({ egress: value.value.egress });
                 case "ontologyReference": {
                     const prefix = ["seed", seed, ...[name, ...parts].map(encodeURIComponent), ""].join(":");
-                    return (i) => ({ ontology: value.value.ontology, id: prefix + i });
+                    return (i) => ({ ontology: value.value.ontology ?? name, id: prefix + i });
                 }
                 case "string": {
                     const { constraint, suggestions } = value.value;

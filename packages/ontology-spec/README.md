@@ -81,6 +81,14 @@ The action callback infers its type from the object declaration. Elsewhere, spec
 `s.objectReference("Task", "integer")` for a numeric key or `s.objectReference("User", reference("UserId"))`
 for a branded key. Schema assembly checks it.
 
+Use `s.ontologyReference(schema)` for an instance of a known ontology. The schema needs
+a stable ID, and the reference retains the schema's model for typed clients. Use
+`s.ontologyReference()` when the target can vary by row. Both values carry a concrete
+`{ ontology, id }` handle. A dynamic field can store a typed handle. A typed
+field rejects a dynamic reference or a handle targeting another ontology.
+The linker infers providers from typed properties and, for dynamic properties, from
+concrete targets selected by `createOntology` or `instantiate` in action programs.
+
 Programs compile to an atomic block of object edits. The callback supplies `createObject`
 and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
 `@party-stack/ontology-spec/program` to choose a group of edits.

@@ -22,7 +22,12 @@ import {
     ExpressionSchema,
     QueryDocumentSchema,
 } from "@party-stack/ontology-spec/effect";
-import { egressTargets, referenceTargets, resolveType } from "@party-stack/ontology-spec/utils";
+import {
+    egressTargets,
+    hasDynamicReferences,
+    referenceTargets,
+    resolveType,
+} from "@party-stack/ontology-spec/utils";
 import { Schema } from "effect";
 import { satisfies, valid, validRange } from "semver";
 import { ontologyDefinitionContractSignature } from "../definition.js";
@@ -406,7 +411,13 @@ export function readActivity(source: JavaScriptArtifact): PrivateModule {
         return definition;
     }
     const ir = state.ontology;
-    if (!ir.id || ir.functions.length || referenceTargets(ir).size || egressTargets(ir).size)
+    if (
+        !ir.id ||
+        ir.functions.length ||
+        hasDynamicReferences(ir) ||
+        referenceTargets(ir).size ||
+        egressTargets(ir).size
+    )
         throw new TypeError("A private receiver must be a closed, transactional ontology.");
     const owner = activityOwner(definition);
     if (selection) {
@@ -652,7 +663,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                         return [
                             name,
                             {
-                                ...(ir.id && { type: Type.ontologyReference(ir.id) }),
+                                ...(ir.id && { type: Type.ontologyReference({ ontology: ir.id }) }),
                                 contract: contractId(contract),
                                 ...objectSelection(contract),
                                 ...("ontology" in contract && { version: contract.range }),

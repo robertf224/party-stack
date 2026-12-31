@@ -57,7 +57,7 @@ const intake = module({
         instanceUrl: s.string(),
         clientId: s.string(),
     },
-    exports: { connections: s.ontologyReference("party-stack.connect") },
+    exports: { connections: s.ontologyReference() },
     build({ serviceUser, admin, instanceUrl, clientId }) {
         const { connections } = provide(connectModule, {
             manage: eq(user(), literal(admin)),

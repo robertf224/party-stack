@@ -130,9 +130,9 @@ it.effect(
             expect(yield* Effect.isFailure(host.bind("acme", directory))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
-it.effect("ID-only approval permits fixed or discovered schemas and still checks every grant", ({ expect }) =>
+it.effect("a dynamic export permits fixed or discovered schemas and still checks every grant", ({ expect }) =>
     Effect.gen(function* () {
-        const idOnly = module({ imports: inputs, exports: { ontology: "directory" } });
+        const discovered = module({ imports: inputs, exports: { directory: s.ontologyReference() } });
         const parent = implementation(
             s.ontology({
                 id: "catalog",
@@ -140,14 +140,29 @@ it.effect("ID-only approval permits fixed or discovered schemas and still checks
                 objectTypes: {
                     Source: s.objectType({
                         primaryKey: "id",
-                        properties: { id: s.string(), data: s.ontologyReference("directory") },
+                        properties: { id: s.string(), data: s.ontologyReference() },
                     }),
                 },
+                actionTypes: ({ createObject }) => ({
+                    add: s.actionType({
+                        parameters: {
+                            id: s.string(),
+                            api: s.egressReference("network"),
+                            deployment: moduleReference(discovered),
+                        },
+                        program: ({ id, api, deployment }) => [
+                            createObject("Source", {
+                                id,
+                                data: instantiate(deployment, { version: id, api }).directory,
+                            }),
+                        ],
+                    }),
+                }),
             })
         );
         const consumer = (directory: ModuleOutput) => build(provide(parent, { directory }));
         const host = yield* authenticatedHost();
-        yield* host.deploy("directory-app", consumer(idOnly), installer);
+        yield* host.deploy("directory-app", consumer(discovered), installer);
         const dynamic = build(adapter("directory", code, { imports: inputs }));
         const empty = s.ontology({ id: "directory" });
         const fixed = build(adapter(empty, code, { imports: inputs }));
@@ -164,7 +179,7 @@ it.effect("ID-only approval permits fixed or discovered schemas and still checks
         }
         yield* host.deploy(
             "directory-app",
-            consumer(module({ imports: inputs, exports: { ontology: empty } })),
+            consumer(module({ imports: inputs, exports: { directory: empty } })),
             installer
         );
         expect((yield* Effect.flip(host.plan("connector", dynamic, target))).kind).toBe(

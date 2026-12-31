@@ -2,6 +2,15 @@ import * as s from "../author.js";
 import { cast, now } from "../expression.js";
 import { StringConstraint } from "../ir/generated/builders.js";
 import { updateObject, deleteObject } from "../program.js";
+// A generated definition carries the target ID without embedding the target's model.
+const editor = {
+    id: "editor" as const,
+    types: [],
+    objectTypes: [],
+    linkTypes: [],
+    actionTypes: [],
+    functions: [],
+};
 const address = s.struct({ city: s.string(), extra: s.optional(s.string()) });
 const image = s.image(["image/png", "image/jpeg"]);
 export const board = s.ontology({
@@ -26,7 +35,7 @@ export const board = s.ontology({
                 priority: s.integer(),
                 status: s.oneOf(["open", "done"]),
                 thumbnail: s.optional(image),
-                editor: s.optional(s.ontologyReference("editor")),
+                editor: s.optional(s.ontologyReference(editor)),
                 directory: s.optional(s.egressReference("directory")),
                 tags: s.list(s.string()),
                 address: reference("Address"),

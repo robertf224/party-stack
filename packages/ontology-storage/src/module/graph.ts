@@ -1049,7 +1049,8 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
         function collect(edge: ReleaseNode["imports"][string]) {
             if (!edge.module) return visit(edge.target);
             const output = edge.module.exports?.find((entry) => entry.name === edge.output)?.type;
-            if (output?.kind !== "ontologyReference") throw new TypeError("Missing module export.");
+            if (output?.kind !== "ontologyReference" || !output.value.ontology)
+                throw new TypeError("Missing module export.");
             const id = output.value.ontology;
             const name = moduleInput(id);
             parameters(edge.module);
@@ -1078,6 +1079,8 @@ export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
         for (const field of fields.values()) {
             if (field.type.kind !== "ontologyReference") continue;
             const name = field.type.value.ontology;
+            // Dynamic inputs are checked against the actual sourced handle on allocation and open.
+            if (name === undefined) continue;
             const binding = Object.hasOwn(owner.imports, name) && owner.imports[name];
             if (
                 !binding ||

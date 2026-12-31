@@ -1,9 +1,12 @@
 import { expect, expectTypeOf, it } from "vitest";
 import { board } from "./generate/parityFixture.js";
 import { createOntology } from "./program.js";
-import { exprIr } from "./query/typed.js";
+import { coalesce, exprIr } from "./query/typed.js";
+import { hasDynamicReferences, referenceTargets } from "./utils/index.js";
 import {
     implementation,
+    moduleSlots,
+    Expression,
     adapter,
     exportedOntology,
     provide,
@@ -15,6 +18,11 @@ import {
     egress,
     schema as s,
     type ContractIR,
+    type ModuleArguments,
+    type ModuleEnvironment,
+    type ModuleInputs,
+    type ModuleProvider,
+    type OntologyReferenceTargets,
 } from "./index.js";
 
 const home = s.ontology({
@@ -60,6 +68,69 @@ it("retains outstanding imports through nested and partial provision", () => {
     implementation(home, { external: true, indexes: [] });
     // @ts-expect-error Unknown call.
     implementation(board, { exports: { actionTypes: ["publish"] } });
+});
+
+it("links typed fields and dynamic allocations without granting access through declarations or data", () => {
+    const editor = s.ontology({ id: "editor" });
+    const directory = s.ontology({ id: "directory" });
+    const app = s.ontology({
+        types: { Target: s.ontologyReference() },
+        objectTypes: ({ reference }) => ({
+            Page: s.objectType({
+                primaryKey: "id",
+                properties: {
+                    id: s.string(),
+                    editor: s.optional(s.list(s.ontologyReference(editor))),
+                    data: s.optional(reference("Target")),
+                    metadata: s.unknown(),
+                },
+            }),
+        }),
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { previous: s.optional(s.ontologyReference()) },
+                program: ({ previous }) => [
+                    createObject("Page", {
+                        id: "p",
+                        data: coalesce(previous, createOntology(directory)),
+                        metadata: { kind: "createOntology", value: { ontology: "literal" } },
+                    }),
+                ],
+                prediction: () => [
+                    createObject("Page", {
+                        id: "p",
+                        data: createOntology(s.ontology({ id: "prediction" })),
+                        metadata: null,
+                    }),
+                ],
+            }),
+        }),
+    });
+    const imports = { editor, fixed: home };
+    const root = implementation(app, { imports });
+    expectTypeOf<OntologyReferenceTargets<typeof app>>().toEqualTypeOf<"editor">();
+    expectTypeOf<keyof ModuleEnvironment<typeof imports, typeof app>>().toEqualTypeOf<"fixed">();
+    expect(hasDynamicReferences(app)).toBe(true);
+    expect(referenceTargets(app)).toEqual(new Set(["directory", "editor"]));
+    expect(moduleSlots(root).targets).toEqual(new Set(["directory", "editor"]));
+    expect(referenceTargets(exportedOntology(app))).toEqual(new Set(["editor"]));
+    const partial = provide(root, { directory: implementation(directory) });
+    expect(requirements(partial)).toEqual([["editor"], ["fixed"]]);
+    // @ts-expect-error Dynamic allocations still take ontology providers.
+    expect(() => provide(root, { directory: egress("https://public.example") })).toThrow(/binding kind/);
+    // @ts-expect-error A slot cannot be provided twice.
+    expect(() => provide(partial, { directory: implementation(directory) })).toThrow(/Already provided/);
+    expect(() => provide(root, { literal: implementation(directory) })).toThrow(/Unknown import/);
+
+    const other = s.ontology({
+        actionTypes: { use: s.actionType({ parameters: { data: s.ontologyReference() } }) },
+    });
+    expect(hasDynamicReferences(other)).toBe(false);
+    expect(referenceTargets(other)).toEqual(new Set());
+    // @ts-expect-error A dynamic parameter alone does not declare a dependency.
+    expect(() => provide(implementation(other), { directory: implementation(directory) })).toThrow(
+        /Unknown import/
+    );
 });
 
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
@@ -221,6 +292,20 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
     expect(() => provide(remote, { service: egress("https://other.example") })).toThrow();
 });
 
+it("binds dynamic references to providers at assembly and handles at instance creation", () => {
+    const imports = { data: s.ontologyReference() };
+    expectTypeOf<ModuleArguments<typeof imports>["data"]>().toEqualTypeOf<ModuleProvider>();
+    expectTypeOf<ModuleInputs<typeof imports>["data"]>().toEqualTypeOf<ModuleProvider>();
+    const provider = adapter(home, "remote", { imports });
+    const handle = { ontology: "directory", id: "1" };
+    const data = { name: "data", value: Expression.literal({ value: handle }) };
+    expect(createOntology(provider, { data: handle })[exprIr]).toEqual(
+        Expression.createOntology({ ontology: "home", inputs: Expression.struct([data]) })
+    );
+    // @ts-expect-error A dynamic handle must identify its ontology.
+    createOntology(provider, { data: { id: "1" } });
+});
+
 it("instance arguments follow the adapter through a cache and exclude fixed bindings", () => {
     const remote = adapter(home, "remote", {
         imports: { api: s.egressReference(), server: s.string(), status: egress("https://public.example") },
@@ -237,11 +322,10 @@ it("instance arguments follow the adapter through a cache and exclude fixed bind
     const fixed = createOntology(adapter(home, "fixed"));
     expectTypeOf(fixed).toEqualTypeOf(plain);
     expect(fixed[exprIr]).toEqual(plain[exprIr]);
-    expect(plain[exprIr]).toEqual(createOntology("home")[exprIr]);
+    // @ts-expect-error A routing name alone does not describe an allocation.
+    expect(() => createOntology("home")).toThrow(/schema or provider/);
     // @ts-expect-error The provider requires instance inputs even through a proxy.
     createOntology(data);
-    // @ts-expect-error A bare ID cannot declare how inputs should be checked.
-    expect(() => createOntology("home", { api, server: "test" })).toThrow(/provider/);
     // @ts-expect-error A bare definition does not describe the provider's imports.
     expect(() => createOntology(home, { api, server: "test" })).toThrow(/provider/);
     // @ts-expect-error A missing grant cannot be silently supplied by the platform.

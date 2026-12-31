@@ -18,7 +18,7 @@ import { ownedFixture } from "./testing.js";
 
 const namespace = "inputs";
 const guest = adapter("directory", "books", { imports: { version: s.string() } });
-const ref = s.ontologyReference("directory");
+const ref = s.ontologyReference();
 const ir = s.ontology({
     id: "app",
     objectTypes: {
@@ -171,7 +171,7 @@ it.effect(
 
 const suite = module({
     imports: { serial: s.string() },
-    exports: { notes: "notes", archive: "archive" },
+    exports: { notes: s.ontologyReference(), archive: s.ontologyReference() },
 });
 const app = s.ontology({
     id: "suite",
@@ -180,14 +180,14 @@ const app = s.ontology({
             primaryKey: "id",
             properties: {
                 id: s.string(),
-                notes: s.ontologyReference("notes"),
-                copy: s.ontologyReference("notes"),
-                other: s.ontologyReference("notes"),
+                notes: s.ontologyReference(),
+                copy: s.ontologyReference(),
+                other: s.ontologyReference(),
             },
         }),
         Vault: s.objectType({
             primaryKey: "id",
-            properties: { id: s.string(), archive: s.ontologyReference("archive") },
+            properties: { id: s.string(), archive: s.ontologyReference() },
         }),
     },
     actionTypes: ({ createObject }) => ({

@@ -4,7 +4,7 @@ import { moduleReference, module, egress, implementation, provide } from "@party
 
 // The app ships before the adapter. Only its requirements are fixed here.
 const directory = module({
-    exports: { ontology: "directory" },
+    exports: { directory: s.ontologyReference() },
     imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() },
 });
 const key = { id: s.string(), api: s.egressReference("network") };
@@ -15,7 +15,7 @@ const app = s.ontology({
         Account: s.objectType({ primaryKey: "id", properties: key }),
         Source: s.objectType({
             primaryKey: "id",
-            properties: { id: s.string(), data: s.ontologyReference("directory") },
+            properties: { id: s.string(), data: s.ontologyReference() },
         }),
     },
     actionTypes: ({ createObject, objectReference }) => ({
@@ -33,7 +33,7 @@ const app = s.ontology({
             program: ({ account, version, deployment }) => [
                 createObject("Source", {
                     id: version,
-                    data: instantiate(deployment, { api: lookup(account).api, version }).ontology,
+                    data: instantiate(deployment, { api: lookup(account).api, version }).directory,
                 }),
             ],
         }),

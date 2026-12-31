@@ -224,8 +224,10 @@ it("locks a complete application and deploys the verified graph across processes
             'import {localTarget} from "@party-stack/ontology/module/node";',
             'import { Effect } from "effect";',
             'const tickets = new Map([["private-ticket", "installer"]]);',
-            "const installation = {authenticate: c => Effect.succeed(tickets.get(c)), authorize: () => Effect.succeed(true)};",
-            'export default {targets:{demo:localTarget({deployment:"test",dataDirectory:"./demo",host:{installation},credential:Effect.succeed("private-ticket")})}};',
+            "const authenticate = c => Effect.succeed(tickets.get(c));",
+            "const publication = {authenticate, authorize: user => Effect.succeed(user === 'installer')};",
+            "const installation = {authenticate, authorize: () => Effect.succeed(true)};",
+            'export default {targets:{demo:localTarget({deployment:"test",dataDirectory:"./demo",host:{publication,installation},credential:Effect.succeed("private-ticket")})}};',
         ].join("\n")
     );
     await source("2.1.1", "one");

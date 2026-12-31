@@ -45,7 +45,8 @@ function compile(declaration: ModuleInterface) {
                     : Schema.decodeUnknownSync(SourcedEgressReference)(value);
             if (
                 type.kind === "ontologyReference" &&
-                (!("ontology" in ref) || ref.ontology !== type.value.ontology)
+                (!("ontology" in ref) ||
+                    (type.value.ontology !== undefined && ref.ontology !== type.value.ontology))
             )
                 throw invalid();
             return { name, ref };

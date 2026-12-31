@@ -146,7 +146,7 @@ test("still assigns file sources and strips private encryption metadata on looka
 it.effect("a shared ontology handle stores only its identity, even inside nested named types", () =>
     Effect.gen(function* () {
         const ir = s.ontology({
-            types: { Target: s.union({ editor: s.ontologyReference("editor"), label: s.string() }) },
+            types: { Target: s.union({ editor: s.ontologyReference(), label: s.string() }) },
             objectTypes: ({ reference }) => ({
                 Page: s.objectType({
                     primaryKey: "id",
@@ -184,14 +184,16 @@ it.effect("a shared ontology handle stores only its identity, even inside nested
             ...object,
             links: links({ ...identity, source: { ...source, primaryKey: 2 } }),
         });
-        const matches = (name: string) =>
+        const matches = (name: string, ref = original) =>
             containsOntologyReference(
                 ir,
                 objectType.properties.find((p) => p.name === name)!.type,
                 stored[name],
-                original
+                ref
             );
         expect(matches("links")).toBe(true);
+        expect(matches("links", { ...original, ontology: "other" })).toBe(false);
+        expect(matches("links", { ...original, id: "other" })).toBe(false);
         expect(matches("metadata")).toBe(false);
     })
 );

@@ -228,7 +228,7 @@ test("a registry can inspect and install a published implementation with no acce
                 primaryKey: "id",
                 properties: {
                     id: s.string(),
-                    chat: s.ontologyReference("room"),
+                    chat: s.ontologyReference(s.ontology({ id: "room" })),
                     profile: s.egressReference("profile"),
                 },
             }),
@@ -498,5 +498,7 @@ test("one signature supplies typed named outputs and retains their identities wh
     expect(() => alter("unknown")).toThrow(/Incompatible module export/);
     expect(() => alter()).toThrow(/select a named export/);
     expect(() => mod({ exports: {} })).toThrow(/at least one/);
-    expect(() => mod({ exports: { left: order, right: "orders" } })).toThrow(/distinct/);
+    // @ts-expect-error A string is neither a contract nor a dynamic reference.
+    expect(() => mod({ exports: { orders: "orders" } })).toThrow(/ontology export/);
+    expect(() => mod({ exports: { left: order, orders: s.ontologyReference() } })).toThrow(/distinct/);
 });

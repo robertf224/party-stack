@@ -17,6 +17,7 @@ export function typeDisplayName(type: TypeDef): string {
         case "egressReference":
             return `Egress reference to ${type.value.egress}`;
         case "ontologyReference":
+            if (!type.value.ontology) return "Ontology reference";
             return `Ontology reference to ${type.value.ontology}`;
         case "objectReference":
             return `${type.value.objectType} reference`;

@@ -550,10 +550,10 @@ export type EgressReferenceTypeDef = {
     egress: string;
 };
 
-/** An opaque reference to an instance of the named ontology within this deployment. */
+/** An opaque reference to an ontology instance within this deployment. */
 export type OntologyReferenceTypeDef = {
-    /** The logical ontology ID, independent of the implementation. */
-    ontology: string;
+    /** The logical ontology ID. Omit for a dynamic reference whose target is determined by the stored handle. */
+    ontology?: string;
 };
 
 /** A reference to an ontology object type. */

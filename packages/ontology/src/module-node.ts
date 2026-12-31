@@ -4,11 +4,15 @@ import {
     hostingOntology,
     makeHost,
     openHosting,
+    openRegistry,
+    registryOntology,
     type HostOptions,
     type InstallationPolicy,
     type InstallationTarget,
+    type PublicationPolicy,
 } from "@party-stack/ontology-host";
 import { requirements } from "@party-stack/ontology-spec";
+import { encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { Effect, type Scope } from "effect";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
@@ -21,13 +25,19 @@ type Single = Local & { readonly owner: string; readonly namespace: string } & F
 type Hosted<C> = Local & {
     readonly deployment: string;
     readonly for?: InstallationTarget;
-    readonly host: HostOptions<C> & { readonly installation: InstallationPolicy<C> };
+    readonly host: HostOptions<C> & {
+        readonly installation: InstallationPolicy<C>;
+        readonly publication: PublicationPolicy<C>;
+    };
     /** Read when the command runs, outside of release and plan serialization. */
     readonly credential: Effect.Effect<C, unknown, Scope.Scope>;
 };
 
 function hostedTarget<C>(options: Hosted<C>): Required<Pick<OntologyTarget, "review" | "deploy">> {
     const platform = nodePlatform({ dataDirectory: options.dataDirectory });
+    // The catalog persists. The CLI's replicas, uploads and action outboxes
+    // must never survive the authenticated command.
+    const memory = Platform.layer(MemoryRuntime.layer);
     const open = Effect.gen(function* () {
         if (!options.host?.installation || !Effect.isEffect(options.credential))
             return yield* Effect.fail(
@@ -38,13 +48,11 @@ function hostedTarget<C>(options: Hosted<C>): Required<Pick<OntologyTarget, "rev
         );
         const host = yield* makeHost(options.host);
         const { backend } = yield* openHosting(host, credential);
-        // The host catalog persists. The CLI's own replica and its action
-        // outbox must never survive this authenticated command.
         const client = yield* makeOntologyReplica<typeof hostingOntology.Type>({
             ir: hostingOntology,
             backend,
-        }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)));
-        return { host, client };
+        }).pipe(Effect.provide(memory));
+        return { host, credential, client };
     });
     const target = { name: options.deployment, ...(options.for && { for: options.for }) };
     const invalid = () => Effect.fail(new Error("A hosted target requires a linked release graph."));
@@ -52,9 +60,17 @@ function hostedTarget<C>(options: Hosted<C>): Required<Pick<OntologyTarget, "rev
         review: (release) =>
             Effect.gen(function* () {
                 if (!("nodes" in release)) return yield* invalid();
-                const { host, client } = yield* open;
-                const id = yield* host.publish(release);
-                return yield* client.functions.plan({ ...target, release: id });
+                const { host, credential, client } = yield* open;
+                const { backend } = yield* openRegistry(host, credential);
+                const registry = yield* makeOntologyReplica<typeof registryOntology.Type>({
+                    ir: registryOntology,
+                    backend,
+                }).pipe(Effect.provide(memory));
+                const graph = yield* Effect.try(
+                    () => new Blob([encodeGraph(release)], { type: "application/json" })
+                );
+                const { result } = yield* registry.actions.publish({ release: release.id, graph });
+                return yield* client.functions.plan({ ...target, release: result });
             }).pipe(Effect.provide(platform)),
         deploy: (release, review) =>
             Effect.gen(function* () {

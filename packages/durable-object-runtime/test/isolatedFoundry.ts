@@ -56,7 +56,7 @@ const directory = s.ontology({
     objectTypes: {
         Source: s.objectType({
             primaryKey: "account",
-            properties: { account: s.string(), data: s.ontologyReference("foundry") },
+            properties: { account: s.string(), data: s.ontologyReference() },
         }),
     },
     actionTypes: ({ createObject }) => ({

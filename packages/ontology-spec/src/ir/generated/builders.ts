@@ -109,11 +109,10 @@ export const TypeDef = {
         "objectType",
         Extract<t.TypeDef, { kind: "objectReference" }>["value"]
     >("objectReference", "objectType"),
-    ontologyReference: singleVariant<
+    ontologyReference: emptyVariant<
         "ontologyReference",
-        "ontology",
         Extract<t.TypeDef, { kind: "ontologyReference" }>["value"]
-    >("ontologyReference", "ontology"),
+    >("ontologyReference"),
     egressReference: singleVariant<
         "egressReference",
         "egress",

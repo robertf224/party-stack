@@ -119,7 +119,9 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
             case "egressReference":
                 return `__Values.EgressReference(${literal(type.value.egress)})`;
             case "ontologyReference":
-                return `__Values.OntologyReference(${literal(type.value.ontology)})`;
+                return type.value.ontology === undefined
+                    ? "__Values.OntologyReference()"
+                    : `__Values.OntologyReference(${literal(type.value.ontology)})`;
             case "attachment": {
                 const content = type.value.constraint?.content;
                 const mediaType =

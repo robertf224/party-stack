@@ -57,6 +57,7 @@ import { describePlan, type DeploymentPlan } from "./plan.js";
 import { validateContext } from "./policyDefinition.js";
 import { makeInstancePool } from "./pool.js";
 import { indexProviders, type HostProvider } from "./providers.js";
+import { makePublisher, type PublicationPolicy } from "./registry.js";
 import { replicaBackend } from "./replica.js";
 import { activateModule, openModuleOutput, checkInstallation, requiresPersistence } from "./subscriptions.js";
 import type {
@@ -90,6 +91,8 @@ export interface InstallationPolicy<C> {
 export interface HostOptions<C = never> extends Pick<FunctionResolvers, "loadJavaScript"> {
     /** Without a policy only local bootstrap without a user is possible. */
     readonly installation?: InstallationPolicy<C>;
+    /** Without this policy, the registry cannot accept uploads. */
+    readonly publication?: PublicationPolicy<C>;
     readonly deployments?: Deployments;
     readonly providers?: readonly HostProvider[];
     readonly idleRetentionMs?: number;
@@ -102,8 +105,10 @@ interface Target<C> extends Install<C> {
     readonly for?: InstallationTarget;
 }
 export interface Host<C = never> {
-    /** Store immutable build output without changing a running deployment. */
+    /** Trusted bootstrap only. Store immutable build output without changing a running deployment. */
     readonly publish: Deployments["publish"];
+    /** Accept an untrusted upload only through the publication policy. */
+    readonly publishUpload: ReturnType<typeof makePublisher<C>>;
     readonly current: Deployments["current"];
     /** Validate the entire graph against the current target, without activating it. */
     readonly plan: (
@@ -258,7 +263,16 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
 ): Effect.fn.Return<Host<C>, BackendError, Scope.Scope | Platform> {
     // Reject stale JavaScript callers rather than silently ignoring an admission policy.
     for (const key of Object.keys(options))
-        if (!["deployments", "installation", "providers", "loadJavaScript", "idleRetentionMs"].includes(key))
+        if (
+            ![
+                "deployments",
+                "installation",
+                "publication",
+                "providers",
+                "loadJavaScript",
+                "idleRetentionMs",
+            ].includes(key)
+        )
             return yield* failure("InvalidConfiguration", "Unknown host option " + key + ".");
     const ttl = options.idleRetentionMs ?? 60_000;
     if (!Number.isSafeInteger(ttl) || ttl < 0)
@@ -1108,5 +1122,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                       );
             return { get } as OntologyBinding<C>;
         });
-    return { publish: catalog.publish, current: catalog.current, plan, deploy, bind };
+    return {
+        publish: catalog.publish,
+        publishUpload: makePublisher(catalog.publish, options.publication),
+        current: catalog.current,
+        plan,
+        deploy,
+        bind,
+    };
 });

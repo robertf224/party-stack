@@ -19,10 +19,10 @@ const directory = s.ontology({
 const code = { javascript: "export default () => {}" };
 const unknown = adapter("directory", code);
 
-test("an ID-only module slot accepts static or discovered schemas, while an actual empty schema is pinned", () => {
-    const open = module({ exports: { ontology: "directory" } });
+test("a dynamic module export accepts static or discovered schemas, while an actual empty schema is pinned", () => {
+    const open = module({ exports: { directory: s.ontologyReference() } });
     const pinned = module({ exports: { ontology: empty } });
-    expect(open.exports.ontology.target).toBe("directory");
+    expect(open.exports.directory.target).toBe("directory");
     expect(pinned.exports.ontology.target).toEqual(empty);
     const inputs = module({
         imports: { open, pinned, account: s.ontologyReference(empty) },
@@ -53,13 +53,19 @@ test("proxying a discovered schema cannot satisfy an empty static contract", () 
         objectTypes: {
             Source: s.objectType({
                 primaryKey: "id",
-                properties: { id: s.string(), handle: s.ontologyReference("directory") },
+                properties: { id: s.string(), handle: s.ontologyReference() },
             }),
         },
+        actionTypes: ({ createObject }) => ({
+            add: s.actionType({
+                parameters: { id: s.string() },
+                program: ({ id }) => [createObject("Source", { id, handle: createOntology(unknown) })],
+            }),
+        }),
     });
     const consumer = implementation(app);
     const requiresEmpty = implementation(app, { imports: { directory: empty } });
-    const slot = module({ exports: { ontology: "directory" } });
+    const slot = module({ exports: { directory: s.ontologyReference() } });
     const dynamic = nodeContract(build(unknown)).id;
     expect(dynamic).not.toBe(contractId(empty));
     for (const directory of [

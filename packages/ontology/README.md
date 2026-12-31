@@ -194,20 +194,22 @@ The command exits after installation. Start serving separately.
 
 For a [hosted application](../ontology-host/README.md), default-export the
 application assembled with `provide` and bind it to an authenticated host.
-The application's `installation` policy authenticates a credential and decides
-who can review and deploy. Supply an Effect that obtains a fresh credential for
-each command. Keep credentials out of the release and command line.
+The [registry and installer](../ontology-host/README.md#publish-and-install-a-release)
+authenticate independently. The `publication` policy decides who can store a
+release. The `installation` policy decides who can review and deploy it.
+Supply an Effect that obtains a fresh credential for each command. Keep
+credentials out of the release and command line.
 
 ```ts
 import { localTarget } from "@party-stack/ontology/module/node";
-import { installation, readCredential } from "./installer.js";
+import { installation, publication, readCredential } from "./installer.js";
 
 export default {
     targets: {
         books: localTarget({
             deployment: "books",
             dataDirectory: "./data",
-            host: { installation },
+            host: { publication, installation },
             credential: readCredential,
         }),
     },
@@ -226,22 +228,34 @@ ontology plan --release books.json --target books
 ontology deploy --release books.json --target books --review "$REVIEW_DIGEST"
 ```
 
-`plan` stages the verified release in the host catalog without activating it.
-`deploy` rechecks the reviewer, target generation, release and grants. If any
-have changed, review a new plan. Both commands use the same typed SDK as an
-installer UI. Only the CLI's in-memory replica is discarded after each command.
+`plan` first calls the registry's `publish` action with the expected digest
+and an encoded graph attachment of at most 64 MiB. It then requests a plan
+for the published ID. Publication persists even if the installer denies the
+plan. `deploy` uses the published ID without uploading again. It rechecks
+the reviewer, target generation, release and grants. If any have changed,
+review a new plan. Both commands use the same typed SDK as an installer UI.
+The CLI discards its in-memory replicas and outboxes after each command.
 
 ```ts
 import { makeOntologyReplica } from "@party-stack/ontology";
-import { hostingOntology } from "@party-stack/ontology-host";
+import { hostingOntology, registryOntology } from "@party-stack/ontology-host";
+import { encodeGraph } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 
 const install = Effect.gen(function* () {
+    const registry = yield* makeOntologyReplica<typeof registryOntology.Type>({
+        ir: registryOntology,
+        client: registryClient,
+    });
+    const { result: release } = yield* registry.actions.publish({
+        release: graph.id,
+        graph: new Blob([encodeGraph(graph)], { type: "application/json" }),
+    });
     const installer = yield* makeOntologyReplica<typeof hostingOntology.Type>({
         ir: hostingOntology,
         client, // Authenticated client for the hosting ontology.
     });
-    const target = { name: "books", release: publishedReleaseId };
+    const target = { name: "books", release };
     const { plan, review } = yield* installer.functions.plan(target);
     if (yield* confirmPlan(plan)) {
         yield* installer.actions.deploy({ ...target, review });

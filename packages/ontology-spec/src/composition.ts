@@ -56,8 +56,9 @@ export type ContractIR<C extends ModuleContract> = C extends { readonly ontology
     : C;
 export type ModuleImports = Readonly<Record<string, ModuleContract>>;
 
-/** Ordinary imports and reference targets are supplied together. A stored
- * reference declares a lazy requirement named by its target ontology ID. */
+/** Ordinary imports and reference targets are supplied together. A typed
+ * property declares a lazy requirement by ID. For dynamic properties,
+ * allocations in action programs supply the IDs. */
 export interface ModuleComposition<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
     readonly exports?: ModuleExports<IR>;
@@ -377,7 +378,7 @@ type Argument<T> = T extends ExpressionInput
       ? ModuleProvider
       : T extends { ir: { kind: "egressReference" } }
         ? EgressBinding
-        : T extends ModuleContract | { target: string | OntologyIR }
+        : T extends ModuleContract | { ir: { kind: "ontologyReference" } }
           ? ModuleProvider
           : T extends Value
             ? T["Type"]
@@ -681,11 +682,16 @@ export type ModuleNode = (
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
-type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []> =
+type ReferenceKind = "ontology" | "dynamic" | "egress";
+type ReferenceIds<T, Kind extends ReferenceKind, Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>
-        ? Kind extends "ontology"
-            ? Id
-            : never
+        ? string extends Id
+            ? Kind extends "dynamic"
+                ? true
+                : never
+            : Kind extends "ontology"
+              ? Id
+              : never
         : T extends EgressReference<infer Egress>
           ? Kind extends "egress"
               ? Egress
@@ -695,10 +701,10 @@ type ReferenceIds<T, Kind extends "ontology" | "egress", Depth extends 1[] = []>
             : T extends ReadonlyArray<infer V>
               ? ReferenceIds<V, Kind, [1, ...Depth]>
               : T extends object
-                ? { [P in keyof T]: ReferenceIds<T[P], Kind, [1, ...Depth]> }[keyof T]
+                ? { [P in keyof T]-?: ReferenceIds<T[P], Kind, [1, ...Depth]> }[keyof T]
                 : never;
 /** Ontology IDs declared by reference-valued properties, including nested records. */
-type Targets<I, Kind extends "ontology" | "egress"> =
+type Targets<I, Kind extends ReferenceKind> =
     I extends TypedOntology<infer O extends OntologyDefinition>
         ? {
               [K in keyof O["objectTypes"]]: ReferenceIds<O["objectTypes"][K]["properties"], Kind>;
@@ -713,6 +719,10 @@ type FixedSlots<M> = M extends { readonly egress: infer E }
           ? E[keyof E][number]
           : never
     : never;
+// Concrete allocation targets for dynamic references exist only in the
+// action IR. Check those names in provide().
+type PropertySlots<O> =
+    true extends Targets<O, "dynamic"> ? string : OntologyReferenceTargets<O> | EgressReferenceTargets<O>;
 type Slots<M> =
     | FixedSlots<M>
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
@@ -721,13 +731,11 @@ type Slots<M> =
           : M extends { readonly release: ModuleRelease }
             ? string
             : M extends { readonly ontology: infer O }
-              ? OntologyReferenceTargets<O> | EgressReferenceTargets<O>
+              ? PropertySlots<O>
               : never);
-type Unbound<M> = Exclude<
-    Slots<M>,
+type Bound<M> =
     | (M extends { readonly bindings: infer P } ? Keys<P> : never)
-    | (M extends { readonly parameters: infer P } ? Keys<P> : never)
->;
+    | (M extends { readonly parameters: infer P } ? Keys<P> : never);
 
 /** The same slot map drives partial provision, resolution and the loader.
  * An inferred slot can also carry an explicit version/contract. */
@@ -800,7 +808,9 @@ type SelectionFor<M> = M extends { readonly ontology: infer IR extends OntologyI
     : M extends { readonly release: ModuleRelease<infer IR> }
       ? IR
       : OntologyIR;
-type CheckedBindings<M, B> = B & { [K in keyof B]: K extends Unbound<M> ? BindingFor<M, K> : never };
+type CheckedBindings<M, B> = B & {
+    [K in keyof B]: K extends Bound<M> ? never : K extends Slots<M> ? BindingFor<M, K> : never;
+};
 
 /** Capture an ordinary variable reused inside a nested assembly. The canonical
  * binding must be a fixed slot of this scope. Never hoist reference instances

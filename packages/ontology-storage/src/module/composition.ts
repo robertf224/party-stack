@@ -1,5 +1,10 @@
 import { exportedOntology } from "@party-stack/ontology-spec";
-import { aliasSurface, referenceTargets, type ContractAliases } from "@party-stack/ontology-spec/utils";
+import {
+    aliasSurface,
+    hasDynamicReferences,
+    referenceTargets,
+    type ContractAliases,
+} from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionContractSignature } from "../definition.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -116,6 +121,7 @@ export function verifyParentObject(ir: OntologyIR, origin?: ReferenceOrigin) {
         ir.actionTypes.length ||
         ir.functions.length ||
         ir.linkTypes.length ||
+        hasDynamicReferences(ir) ||
         referenceTargets(ir).size
     )
         throw new TypeError("A referring object requires a single read-only object on a reference path.");

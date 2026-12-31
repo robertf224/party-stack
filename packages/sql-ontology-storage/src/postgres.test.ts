@@ -2306,7 +2306,7 @@ test("two transactions releasing the last owners of one instance cannot strand i
                 objectTypes: {
                     Entry: s.objectType({
                         primaryKey: "id",
-                        properties: { id: s.string(), data: s.ontologyReference("directory") },
+                        properties: { id: s.string(), data: s.ontologyReference() },
                     }),
                 },
                 actionTypes: ({ createObject }) => ({

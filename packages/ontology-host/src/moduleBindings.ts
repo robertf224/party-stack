@@ -39,7 +39,8 @@ function imports(graph: ReleaseGraph) {
         for (const edge of Object.values(node.imports)) {
             if (!edge.module) continue;
             const output = edge.module.exports?.find((entry) => entry.name === edge.output);
-            if (output?.type.kind !== "ontologyReference") throw new TypeError("Invalid module export.");
+            if (output?.type.kind !== "ontologyReference" || !output.type.value.ontology)
+                throw new TypeError("Invalid module export.");
             slots.set(edge.target, {
                 ontology: output.type.value.ontology,
                 name: output.name,
@@ -106,7 +107,9 @@ function matchExports(parent: ReleaseGraph, graph: ReleaseGraph) {
         for (const { modules } of instanceParameters(parent, owner).values()) {
             for (const slot of modules.values()) {
                 const entry = slots.get(slot)!;
-                const output = outputs.get(entry.name);
+                // A bare implementation has no export name. Its ID still has
+                // to match the declared slot. Named bundles must match every name.
+                const output = outputs.get(graph.outputs ? entry.name : "ontology");
                 if (
                     !output ||
                     entry.signature.exports?.length !== outputs.size ||

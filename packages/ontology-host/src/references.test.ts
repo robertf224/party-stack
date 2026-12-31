@@ -143,6 +143,56 @@ it("the property declares a reference without giving the application a selector 
     expect(() => build(provide(workspace, { editor: other }))).toThrow(/Unexpected reference target/);
 });
 
+it.effect("one dynamic property opens two providers and rejects a substituted target on open and share", () =>
+    Effect.gen(function* () {
+        const archive = s.ontology({ id: "archive", user: s.string() });
+        const entry = { id: s.string(), target: s.ontologyReference() };
+        const catalog = s.ontology({
+            id: "catalog",
+            user: s.string(),
+            objectTypes: { Entry: s.objectType({ primaryKey: "id", properties: entry }) },
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({
+                    parameters: {},
+                    program: () => [
+                        createObject("Entry", { id: "a", target: createOntology(editor) }),
+                        createObject("Entry", { id: "b", target: createOntology(archive) }),
+                    ],
+                }),
+                share: s.actionType({
+                    parameters: entry,
+                    program: (args) => [createObject("Entry", args)],
+                }),
+            }),
+        });
+        const root = implementation(catalog);
+        expect(() => provide(root, { unrelated: editing })).toThrow(/Unknown import/);
+        const release = decodeGraph(
+            encodeGraph(build(provide(root, { editor: editing, archive: implementation(archive) })))
+        );
+        const host = yield* makeHost();
+        yield* host.deploy("sources", release);
+        const view = yield* (yield* host.bind("sources", catalog)).get({ user: "alice" });
+        yield* view.backend.applyAction({ name: "add", id: "add", parameters: {} });
+        const { entries } = yield* view.backend.query({
+            select: [sub("entries", publicFields("Entry", ["id", "target"]))],
+        });
+        const rows = entries as { id: string; target: OntologyReference }[];
+        const first = rows.find((row) => row.id === "a")!.target;
+        const second = rows.find((row) => row.id === "b")!.target;
+        expect((yield* view.open(first)).ir.id).toBe("editor");
+        expect((yield* view.open(second)).ir.id).toBe("archive");
+        // Keep the locator and instance ID intact. Swapping just the
+        // provider cannot open another view or mint a new grant.
+        const forged = { ...first, ontology: second.ontology };
+        expect(yield* Effect.isFailure(view.open(forged))).toBe(true);
+        const share = (id: string, target: OntologyReference) =>
+            view.backend.applyAction({ id, name: "share", parameters: { id, target } });
+        expect(yield* Effect.isFailure(share("c", forged))).toBe(true);
+        yield* share("d", second);
+    }).pipe(Effect.scoped, Effect.provide(memory))
+);
+
 it.effect(
     "allocates in an action, opens once on demand, and keeps current grants and child policy independent",
     () => {

@@ -91,7 +91,9 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
         case "egressReference":
             return `v.EgressReference<${JSON.stringify(type.value.egress)}>`;
         case "ontologyReference":
-            return `v.OntologyReference<${JSON.stringify(type.value.ontology)}>`;
+            return type.value.ontology === undefined
+                ? "v.OntologyReference"
+                : `v.OntologyReference<${JSON.stringify(type.value.ontology)}>`;
 
         case "attachment": {
             const content = type.value.constraint?.content;

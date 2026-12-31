@@ -2,7 +2,8 @@ import {
     immutableDefinition,
     providerOntology,
     restrictEgress,
-    schema as s,
+    type schema as s,
+    Type,
 } from "@party-stack/ontology-spec";
 import { fingerprint } from "./identity.js";
 import {
@@ -41,7 +42,7 @@ type Factory<I extends ModuleRequirements, E extends ModuleRequirements | undefi
             ? ModuleArguments<E> & Record<Exclude<keyof Out, keyof E>, never>
             : unknown);
 };
-// Forwarders inherit their upstream's schema, including an ID-only slot.
+// Forwarders preserve the upstream's choice of fixed or discovered schema.
 // The empty IR in a dynamic adapter is never a promise of an empty schema.
 function providerSurface(provider: ModuleProvider) {
     const seen = new Set<ModuleProvider>();
@@ -130,17 +131,24 @@ export function checkModuleInputs(ir: ModuleInterface, inputs: Exports) {
     return checker(ir, "imports")(inputs);
 }
 
-type Signature<I extends RuntimeInputs, E extends ModuleTargets> = {
+type Outputs = Readonly<
+    Record<
+        string,
+        | OntologyIR
+        | (s.Value & { readonly ir: { readonly kind: "ontologyReference" }; readonly target?: OntologyIR })
+    >
+>;
+type Signature<I extends RuntimeInputs, E extends Outputs> = {
     readonly imports?: I;
     readonly exports: E;
     readonly build?: never;
 };
-type Targets<E extends ModuleTargets> = {
-    readonly [K in keyof E]: E[K] extends string
-        ? E[K]
-        : E[K] extends OntologyIR
-          ? E[K] & { readonly id: NonNullable<E[K]["id"]> }
-          : never;
+type Targets<E extends Outputs> = {
+    readonly [K in keyof E]: E[K] extends OntologyIR
+        ? E[K] & { readonly id: NonNullable<E[K]["id"]> }
+        : E[K] extends { readonly target: infer T extends OntologyIR }
+          ? T
+          : K & string;
 };
 type SingleName<E> = string extends keyof E
     ? never
@@ -151,7 +159,7 @@ type DeclaredModule<I extends RuntimeInputs, E extends ModuleTargets> = ModuleSi
     ([SingleName<E>] extends [never] ? unknown : ModuleSignature<I, E>["exports"][SingleName<E>]);
 // A signature without a build function describes the required package.
 // A module with just one export can also stand in for that projection.
-export function module<const I extends RuntimeInputs = {}, const E extends ModuleTargets = ModuleTargets>(
+export function module<const I extends RuntimeInputs = {}, const E extends Outputs = Outputs>(
     definition: Signature<I, E>
 ): DeclaredModule<I, Targets<E>>;
 /** Providing inputs constructs a lexical instance. Reusing an export shares that instance. */
@@ -164,28 +172,32 @@ export function module<
     I extends ModuleRequirements,
     E extends ModuleRequirements | undefined,
     Out extends Exports,
->(definition: Factory<I, E, Out> | Signature<RuntimeInputs, ModuleTargets>): unknown {
+>(definition: Factory<I, E, Out> | Signature<RuntimeInputs, Outputs>): unknown {
     if (!definition.build) {
         const parameters = definition.imports ?? {};
+        // A dynamic export uses its public name as the routing key. An
+        // explicitly supplied schema carries its own ID and contract.
         const entries = Object.keys(definition.exports)
             .sort()
-            .map((name) => [name, definition.exports[name]!] as const);
+            .map((output) => {
+                const field = definition.exports[output]!;
+                if (!field || typeof field !== "object") throw new TypeError("Expected an ontology export.");
+                if (!("ir" in field)) return { output, target: field, field };
+                if (field.ir.kind !== "ontologyReference")
+                    throw new TypeError("Expected an ontology export.");
+                if (field.target) return { output, target: field.target, field: field.target };
+                return {
+                    output,
+                    target: output,
+                    field: { ...field, ir: Type.ontologyReference({ ontology: output }) },
+                };
+            });
         const signature = describeModule(
             parameters,
-            Object.fromEntries(
-                entries.map(([name, target]) => [
-                    name,
-                    typeof target === "string" ? s.ontologyReference(target) : target,
-                ])
-            )
+            Object.fromEntries(entries.map(({ output, field }) => [output, field]))
         );
         moduleOutputs(signature);
-        const outputs = entries.map(([output, target]) => ({
-            output,
-            signature,
-            parameters,
-            target,
-        }));
+        const outputs = entries.map(({ output, target }) => ({ output, signature, parameters, target }));
         return immutableDefinition({
             signature,
             parameters,

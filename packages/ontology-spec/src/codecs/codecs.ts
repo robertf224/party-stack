@@ -40,20 +40,26 @@ export const HandleSource = Schema.Struct({
     property: Schema.String,
 });
 
+const ontologyId = Schema.NonEmptyString.check(Schema.isTrimmed());
+
 /** Opening a reference requires the owning property even for an otherwise valid handle. */
 export const SourcedOntologyReference = Schema.Struct({
-    ontology: Schema.NonEmptyString,
+    ontology: ontologyId,
     id: Schema.NonEmptyString,
     source: HandleSource,
 });
 
-/** A stored handle has no source until an object read supplies it. */
-export const OntologyReference = <const Id extends string>(ontology: Id) =>
-    Schema.Struct({
-        ontology: Schema.Literal(ontology),
-        id: Schema.NonEmptyString,
-        source: Schema.optional(HandleSource),
-    });
+const storedReference = <S extends Schema.Top>(ontology: S) =>
+    Schema.Struct({ ontology, id: Schema.NonEmptyString, source: Schema.optional(HandleSource) });
+
+/** A stored handle always names its target, even when the property leaves it open. */
+export function OntologyReference<const Id extends string>(
+    ontology: Id
+): ReturnType<typeof storedReference<Schema.Literal<Id>>>;
+export function OntologyReference(ontology?: string): ReturnType<typeof storedReference<typeof ontologyId>>;
+export function OntologyReference(ontology?: string) {
+    return storedReference(ontology === undefined ? ontologyId : Schema.Literal(ontology));
+}
 
 export const Subscription = Schema.Struct({ subscriptionId: Schema.NonEmptyString });
 

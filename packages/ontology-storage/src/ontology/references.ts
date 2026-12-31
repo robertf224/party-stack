@@ -119,7 +119,8 @@ export function mapSources(
         if (!Predicate.isObject(item)) return item;
         if (
             type.kind === "ontologyReference" &&
-            item.ontology === type.value.ontology &&
+            typeof item.ontology === "string" &&
+            (type.value.ontology === undefined || item.ontology === type.value.ontology) &&
             typeof item.id === "string"
         )
             return { ontology: item.ontology, id: item.id, ...(source && { source }) };
@@ -142,7 +143,7 @@ export function containsOntologyReference(
     return (
         collectReferences(ir, type, value, (field, item) =>
             field.kind === "ontologyReference" &&
-            field.value.ontology === ref.ontology &&
+            (field.value.ontology === undefined || field.value.ontology === ref.ontology) &&
             Predicate.isObject(item) &&
             item.ontology === ref.ontology &&
             item.id === ref.id

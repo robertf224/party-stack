@@ -54,7 +54,10 @@ export const bindParameters = Effect.fnUntraced(function* (
                 if (type.kind !== "egressReference") return yield* invalid();
                 fixed[name] = Effect.map(args.egress(ref), (client) => restrict(client, limits));
             } else {
-                if (type.kind !== "ontologyReference" || ref.ontology !== type.value.ontology)
+                if (
+                    type.kind !== "ontologyReference" ||
+                    (type.value.ontology !== undefined && ref.ontology !== type.value.ontology)
+                )
                     return yield* invalid();
                 const handle = Object.freeze({ ontology: ref.ontology, id: ref.id });
                 data[name] = handle;

@@ -46,25 +46,58 @@ export function* handleTypes(
     }
 }
 
-/** The public schema itself declares which kinds of instance can be opened. */
-export function referenceTargets(ir: OntologyIR): Set<string> {
+function* propertyHandles(ir: OntologyIR) {
     const types = new Map(ir.types.map((t) => [t.name, t.type]));
-    const targets = new Set<string>();
     for (const object of ir.objectTypes)
-        for (const property of object.properties)
-            for (const handle of handleTypes(property.type, types))
-                if (handle.kind === "ontologyReference") targets.add(handle.value.ontology);
+        for (const property of object.properties) yield* handleTypes(property.type, types);
+}
+
+/** A dynamic parameter alone never grants access to instances. */
+export function hasDynamicReferences(ir: OntologyIR): boolean {
+    for (const handle of propertyHandles(ir))
+        if (handle.kind === "ontologyReference" && handle.value.ontology === undefined) return true;
+    return false;
+}
+
+/** An action can select concrete providers for a dynamic property. Never
+ * interpret data inside a literal as an allocation instruction. */
+function allocationTargets(node: unknown, targets: Set<string>) {
+    if (!node || typeof node !== "object") return;
+    if ("kind" in node) {
+        if (node.kind === "literal") return;
+        if (node.kind === "createOntology" && "value" in node) {
+            const value = node.value;
+            if (
+                value &&
+                typeof value === "object" &&
+                "ontology" in value &&
+                typeof value.ontology === "string"
+            )
+                targets.add(value.ontology);
+        }
+    }
+    for (const child of Object.values(node)) allocationTargets(child, targets);
+}
+
+/** Typed properties declare their provider directly. Dynamic properties
+ * require only providers selected by the ontology's action programs. */
+export function referenceTargets(ir: OntologyIR): Set<string> {
+    const targets = new Set<string>();
+    let dynamic = false;
+    for (const handle of propertyHandles(ir)) {
+        if (handle.kind !== "ontologyReference") continue;
+        if (handle.value.ontology === undefined) dynamic = true;
+        else targets.add(handle.value.ontology);
+    }
+    if (dynamic) for (const action of ir.actionTypes) allocationTargets(action.program, targets);
     return targets;
 }
 
 /** Egress references, like ontology references, infer their binding from
  * reachable properties. A parameter alone never grants access. */
 export function egressTargets(ir: OntologyIR): Set<string> {
-    const types = new Map(ir.types.map((t) => [t.name, t.type]));
     const targets = new Set<string>();
-    for (const object of ir.objectTypes)
-        for (const property of object.properties)
-            for (const handle of handleTypes(property.type, types))
-                if (handle.kind === "egressReference") targets.add(handle.value.egress);
+    for (const handle of propertyHandles(ir))
+        if (handle.kind === "egressReference") targets.add(handle.value.egress);
     return targets;
 }

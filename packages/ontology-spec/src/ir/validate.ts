@@ -111,7 +111,8 @@ function validateTypeDef(
                 ? []
                 : [{ message: "Expected an egress binding name.", path: [...path, "egress"] }];
         case "ontologyReference":
-            return type.value.ontology && type.value.ontology.trim() === type.value.ontology
+            return type.value.ontology === undefined ||
+                (type.value.ontology && type.value.ontology.trim() === type.value.ontology)
                 ? []
                 : [{ message: "Expected a stable target ontology ID.", path: [...path, "ontology"] }];
         case "objectReference":
@@ -404,7 +405,9 @@ function areValueTypesCompatible(
     if (targetType.kind === "egressReference" && sourceType.kind === "egressReference")
         return targetType.value.egress === sourceType.value.egress;
     if (targetType.kind === "ontologyReference" && sourceType.kind === "ontologyReference")
-        return targetType.value.ontology === sourceType.value.ontology;
+        return (
+            targetType.value.ontology === undefined || targetType.value.ontology === sourceType.value.ontology
+        );
     if (targetType.kind === "objectReference" && sourceType.kind === "objectReference") {
         return targetType.value.objectType === sourceType.value.objectType;
     }
@@ -530,7 +533,7 @@ function describeType(type: TypeDef): string {
             case "egressReference":
                 return `${type.value.egress} egress reference`;
             case "ontologyReference":
-                return `${type.value.ontology} ontology reference`;
+                return `${type.value.ontology ?? "dynamic"} ontology reference`;
             case "objectReference":
                 return `${type.value.objectType} reference`;
             default:

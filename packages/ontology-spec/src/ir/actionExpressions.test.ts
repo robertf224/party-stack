@@ -21,6 +21,25 @@ const definition = (expression: Expression, type: TypeDef = Type.unknown({})): O
     ],
 });
 
+test("an expression with a dynamic branch cannot fill a typed reference", () => {
+    const editor = Type.ontologyReference({ ontology: "editor" });
+    const dynamic = Type.ontologyReference();
+    for (const expression of [
+        IRExpression.coalesce([q.input("editor"), q.input("data")]),
+        q.caseExpression({
+            branches: [{ condition: q.literal(true), result: q.input("data") }],
+            else: q.input("editor"),
+        }),
+    ]) {
+        const ir = definition(expression, editor);
+        const parameters = ir.actionTypes[0]!.parameters;
+        parameters.unshift(parameter("editor", editor), parameter("data", dynamic));
+        expect(validate(ir)).toMatchObject({ kind: "err", value: [{ code: "IncompatibleDefault" }] });
+        parameters.at(-1)!.type = dynamic;
+        expect(validate(ir).kind).toBe("ok");
+    }
+});
+
 test("action defaults share scalar typing, including numeric result constraints and CASE", () => {
     const expression = q.caseExpression({
         branches: [

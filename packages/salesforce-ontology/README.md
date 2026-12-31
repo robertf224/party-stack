@@ -41,7 +41,7 @@ const crm = adapter(
 Use `provide(app, { crm })` before bundling the deployment. In an owned
 action, `createOntology(crm, { api })` takes the handle from an authorized
 `OAuthConnection.access` property. Save the result in an
-`s.ontologyReference("crm")` field. The form can open the saved reference
+`s.ontologyReference()` field. The form can open the saved reference
 to query `Lead` or apply `createLead`. It never receives an OAuth token.
 
 The connector can also ship after the form. Declare the allowed inputs
@@ -55,13 +55,13 @@ import { module } from "@party-stack/ontology/module";
 
 const crm = module({
     imports: { api: s.egressReference() },
-    exports: { ontology: "crm" },
+    exports: { crm: s.ontologyReference() },
 });
 const connector = { id: s.string(), deployment: s.moduleReference(crm) };
 
 // Supply { crm } to provide. Inside the action's program,
 // connectorRef identifies an installer-approved Connector object.
-const { ontology: data } = instantiate(lookup(connectorRef).deployment, { api });
+const { crm: data } = instantiate(lookup(connectorRef).deployment, { api });
 ```
 
 The [Worker integration test](../durable-object-runtime/test/salesforce.test.ts)

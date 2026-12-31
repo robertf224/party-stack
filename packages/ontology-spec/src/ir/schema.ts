@@ -617,14 +617,15 @@ export default {
         },
         {
             name: "OntologyReferenceTypeDef",
-            description: "An opaque reference to an instance of the named ontology within this deployment.",
+            description: "An opaque reference to an ontology instance within this deployment.",
             type: IRType.struct({
                 fields: [
                     {
                         name: "ontology",
                         displayName: "Ontology",
-                        type: IRType.string({}),
-                        description: "The logical ontology ID, independent of the implementation.",
+                        type: IRType.optional({ type: IRType.string({}) }),
+                        description:
+                            "The logical ontology ID. Omit for a dynamic reference whose target is determined by the stored handle.",
                     },
                 ],
             }),

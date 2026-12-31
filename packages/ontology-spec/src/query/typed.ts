@@ -336,16 +336,13 @@ type InstanceArgument<V> = V extends { readonly ir: { readonly kind: "egressRefe
 type InstanceArguments<P> = ProvidedInputs<{
     [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
 }>;
-/** Allocate an ontology reference in an action. A definition or ID suffices
- * for a plain reference. Pass the provider when capturing typed instance
- * inputs. Only the inputs and target ID enter the program. Opening the
- * reference starts the provider selected by the deployment. */
+/** Allocate from a schema or a provider in an action. Only the provider
+ * describes typed instance inputs. The program carries the inputs and
+ * target ID. Opening the reference starts the deployed implementation. */
 export function createOntology<
     const Id extends string,
     Model extends OntologyDefinition = OntologyDefinition,
->(
-    target: Id | (OntologyIR & { readonly id?: Id; readonly Type?: Model })
-): Expr<OntologyReference<Id, Model>>;
+>(target: OntologyIR & { readonly id?: Id; readonly Type?: Model }): Expr<OntologyReference<Id, Model>>;
 export function createOntology<
     const P extends { readonly ontology: OntologyIR },
     const A extends InstanceArguments<P>,
@@ -361,12 +358,13 @@ export function createOntology<
     >
 >;
 export function createOntology(
-    target: string | OntologyIR | { readonly ontology: OntologyIR },
+    target: OntologyIR | { readonly ontology: OntologyIR },
     inputs?: Readonly<Record<string, unknown>>
 ): Expr<OntologyReference> {
-    if (typeof target === "object" && ("signature" in target || exprIr in target))
-        throw new TypeError("Select a module with instantiate().");
-    const provider = typeof target === "object" && "ontology" in target;
+    if (!target || typeof target !== "object")
+        throw new TypeError("Expected an ontology schema or provider.");
+    if ("signature" in target || exprIr in target) throw new TypeError("Select a module with instantiate().");
+    const provider = "ontology" in target;
     if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
     return allocate(referenceTarget(provider ? target.ontology : target), inputs);
 }

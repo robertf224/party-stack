@@ -56,7 +56,7 @@ const { connections, callbackRouter } = provide(connectModule, {
 // Neither a URL, account credential nor connector code is required to
 // author a form. The installer approves a separate package for this slot.
 const crm = module({
-    exports: { ontology: "crm" },
+    exports: { crm: s.ontologyReference() },
     imports: { api: s.egressReference() },
 });
 const connector = { id: s.string(), deployment: moduleReference(crm) };
@@ -70,7 +70,7 @@ const forms = s.ontology({
         Form: s.objectType({ primaryKey: "id", properties: fields, lifecycle: { create: "publish" } }),
         Target: s.objectType({
             primaryKey: "owner",
-            properties: { owner: s.string(), data: s.ontologyReference("crm") },
+            properties: { owner: s.string(), data: s.ontologyReference() },
         }),
     },
     actionTypes: (actions) => ({
@@ -91,7 +91,7 @@ const forms = s.ontology({
             program: ({ owner, api, connector }) => [
                 actions.createObject("Target", {
                     owner,
-                    data: instantiate(lookup(connector).deployment, { api }).ontology,
+                    data: instantiate(lookup(connector).deployment, { api }).crm,
                 }),
             ],
             prediction: () => [],

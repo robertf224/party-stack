@@ -24,3 +24,4 @@ export { makeInstancePool } from "./pool.js";
 export type { UpstreamAddress } from "./upstream.js";
 
 export { hostingOntology, openHosting } from "./hosting.js";
+export { registryOntology, openRegistry, type PublicationPolicy } from "./registry.js";
