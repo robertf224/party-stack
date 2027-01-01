@@ -15,7 +15,7 @@ import {
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
-import { Effect, Stream } from "effect";
+import { Deferred, Effect, Fiber, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { mount, serve, installations } from "./http.js";
 
@@ -587,5 +587,41 @@ test("a stream projection holds the caller's view until the last frame, cancella
             const next = yield* Effect.promise(() => reader.read().catch(() => undefined));
             expect(next?.value).toBeUndefined();
             expect(closed).toBe(3);
+        })
+    ));
+
+test("leaving during publication review releases the lookup and never starts the handler", () =>
+    run(
+        Effect.gen(function* () {
+            const started = yield* Deferred.make<void>();
+            const cancelled = new AbortController();
+            let finalized = 0;
+            let handled = 0;
+            const publication = Effect.gen(function* () {
+                yield* Effect.addFinalizer(() =>
+                    Effect.sync(() => {
+                        finalized++;
+                    })
+                );
+                yield* Deferred.succeed(started, undefined);
+                return yield* Effect.never;
+            });
+            const http = yield* serve(access, {
+                "/download": {
+                    publication,
+                    fetch() {
+                        handled++;
+                        return new Response("unexpected");
+                    },
+                },
+            });
+            const response = yield* Effect.forkScoped(
+                http(new Request(origin + "/download", { signal: cancelled.signal }))
+            );
+            yield* Deferred.await(started);
+            cancelled.abort();
+            expect((yield* Fiber.join(response).pipe(Effect.timeout(1500))).status).toBe(503);
+            expect(finalized).toBe(1);
+            expect(handled).toBe(0);
         })
     ));

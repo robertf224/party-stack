@@ -225,7 +225,6 @@ export function serve(permission: IngressReference, site: Site) {
                                   if (!permitsIngress(root, grant) || !allows(grant)) return yield* denied();
                               })
                           ).pipe(Effect.mapError(denied));
-                yield* check;
                 const scope = yield* Scope.fork(listener);
                 const close = Scope.close(scope, Exit.void);
                 const stop = new AbortController();
@@ -234,15 +233,30 @@ export function serve(permission: IngressReference, site: Site) {
                     Effect.sync(() => stop.abort())
                 );
                 const signal = AbortSignal.any([request.signal, stop.signal]);
+                // Include publication lookups in the request lifetime. A client
+                // can leave before the handler starts or during the second
+                // check immediately before an upgrade.
+                const connected = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+                    Effect.raceFirst(
+                        work,
+                        disconnected(signal).pipe(Effect.andThen(() => Effect.fail(unavailable())))
+                    );
+                const active = Effect.suspend(() =>
+                    signal.aborted ? Effect.fail(unavailable()) : Effect.void
+                );
                 let transferred = false;
                 return yield* Effect.gen(function* () {
-                    const result = yield* Effect.raceFirst(
-                        fetchResponse(handler, request, {
-                            params,
-                            ...(country && { country }),
-                            upgrade: (run) => ({ run }),
-                        }),
-                        disconnected(signal).pipe(Effect.andThen(() => Effect.fail(unavailable())))
+                    const result = yield* connected(
+                        check.pipe(
+                            Effect.andThen(active),
+                            Effect.andThen(
+                                fetchResponse(handler, request, {
+                                    params,
+                                    ...(country && { country }),
+                                    upgrade: (run) => ({ run }),
+                                })
+                            )
+                        )
                     );
                     if (result instanceof Response) {
                         if (result.status === 101) return error(403);
@@ -271,7 +285,8 @@ export function serve(permission: IngressReference, site: Site) {
                         return reply;
                     }
                     if (!upgrade || !acceptWebSocket) return error(426);
-                    yield* check;
+                    yield* connected(check);
+                    yield* active;
                     const { response, socket } = yield* Effect.try({
                         try: acceptWebSocket,
                         catch: unavailable,
