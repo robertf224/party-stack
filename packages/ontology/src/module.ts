@@ -9,6 +9,7 @@ export {
 } from "@party-stack/workflows";
 import { makeAdapterBuilder, type AdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";
+export { egressAccessModule } from "./egressAccess.js";
 
 /** Inline implementations are extracted by bundleDeployment at build time. */
 export const adapter: AdapterBuilder<BackendAdapter["open"]> = makeAdapterBuilder<BackendAdapter["open"]>();
@@ -79,6 +80,7 @@ export {
     type ModuleInterface,
     type ModuleField,
     type ModuleNode,
+    type NamedPackage,
     type ModuleContract,
     type ModuleProvider,
     type ContractIR,

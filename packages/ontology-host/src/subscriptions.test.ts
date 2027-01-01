@@ -1,11 +1,28 @@
 import { it } from "@effect/vitest";
 import { CurrentExecutionContext, CurrentUser } from "@party-stack/ontology-backend/policy";
-import { liveQuery, materializeQuery, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
+import {
+    liveQuery,
+    materializeQuery,
+    objectDocument,
+    type LiveQueryBatch,
+} from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { onEnter, egress, provide } from "@party-stack/ontology-spec";
+import {
+    onEnter,
+    egress,
+    provide,
+    moduleReference,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import { implementation, owned, memory, schema as s } from "@party-stack/ontology-spec";
-import { deriveEgress, updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
+import {
+    deriveEgress,
+    updateObject,
+    deleteObject,
+    instantiate,
+    subscribe,
+} from "@party-stack/ontology-spec/program";
 import { and, eq, lte, now, queryBuilder, compileQuery, count } from "@party-stack/ontology-spec/query";
 import {
     and as all,
@@ -20,7 +37,7 @@ import {
     selectField,
     sub,
 } from "@party-stack/ontology-spec/query/ir";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Stream } from "effect";
@@ -28,7 +45,7 @@ import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { authenticatedHost, session } from "./installation.fixture.js";
 import { functionProvider } from "./index.js";
-import { makeHost } from "./index.js";
+import { makeDeployments, makeHost } from "./index.js";
 
 const fields = { id: s.string(), owner: s.string(), at: s.timestamp(), sent: s.boolean() };
 const ontology = s.ontology({
@@ -197,6 +214,94 @@ it.effect(
             yield* TestClock.adjust(60_000);
             expect(yield* sent).toEqual(["robot"]);
         }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+    "installed automations use their creator's policy and stop at the consumer's generation",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const timers = module({ exports: { timers: ontology } });
+            const app = s.ontology({
+                id: "team",
+                user: s.string(),
+                objectTypes: {
+                    Team: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), tasks: s.ontologyReference(ontology) },
+                    }),
+                },
+                actionTypes: ({ createObject }) => ({
+                    create: s.actionType({
+                        parameters: { id: s.string(), source: moduleReference(timers) },
+                        program: ({ id, source }) => [
+                            createObject("Team", { id, tasks: instantiate(source).timers }),
+                        ],
+                    }),
+                }),
+            });
+            const team = (version: string) =>
+                build(provide(implementation(app, { version }), { timed: timers }));
+            const runtime = yield* Platform;
+            const deployments = makeDeployments(
+                (yield* runtime.acquire({ namespace: "host", owner: "deployments" })).tables
+            );
+            const host = yield* authenticatedHost({ deployments });
+            const owner = session("owner");
+            const approval = { ...owner, for: { deployment: "team" } };
+            yield* host.deploy("team", team("1.0.0"), owner);
+            // Managed rows would install a subscription under the installer.
+            expect((yield* Effect.flip(host.plan("tasks", graph, approval))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            const installed = yield* host.deploy("tasks", build(scheduled), approval);
+            const { name, generation, release } = installed;
+            const root = yield* host.bind("team", app);
+            const editor = yield* root.get({ user: "editor" });
+            yield* editor.backend.applyAction({
+                id: "one",
+                name: "create",
+                parameters: { id: "team", source: { name, release, generation } },
+            });
+            const { rows } = yield* editor.backend.query(objectDocument(objectSubset("Team"), ["tasks"]));
+            const [{ tasks }] = rows as [{ tasks: OntologyReference }];
+            const view = yield* editor.open(tasks);
+            expect(yield* Effect.isFailure(view.openExport(workflowOntology))).toBe(true);
+            const robot = yield* (yield* root.get({ user: "robot" })).open(tasks);
+            yield* robot.backend.applyAction({
+                id: "register",
+                name: "register",
+                parameters: { id: "notify", definition: onEnter(due, { actionType: "finish" }) },
+            });
+            for (const user of ["robot", "editor"])
+                yield* view.backend.applyAction({
+                    id: user,
+                    name: "add",
+                    parameters: {
+                        id: user,
+                        owner: user,
+                        at: Temporal.Instant.fromEpochMilliseconds(100),
+                        sent: false,
+                    },
+                });
+            yield* TestClock.adjust(100);
+            const sent = Effect.map(view.backend.query(objectSubset("Task")), (r) =>
+                r.rows.filter((t) => t.value.sent).map((t) => t.key)
+            );
+            expect(yield* settled(sent, (rows) => rows.length > 0)).toEqual(["robot"]);
+            yield* host.deploy("team", team("1.0.1"), owner);
+            expect(yield* Effect.isFailure(deployments.check(installed))).toBe(true);
+            expect(yield* Effect.isFailure(sent)).toBe(true);
+        }).pipe(
+            Effect.provide(
+                Platform.layer(MemoryRuntime.layer, {
+                    executor: {
+                        inspect: () => Effect.die("unexpected inspection"),
+                        invoke: () => Effect.die("unexpected invocation"),
+                        stream: () => Stream.die("unexpected stream"),
+                    },
+                })
+            )
+        )
 );
 
 it.effect(

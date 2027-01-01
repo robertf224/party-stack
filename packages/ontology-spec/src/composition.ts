@@ -122,6 +122,11 @@ type Adapted<M, E extends GrantInputs> = Omit<M, "adapter" | "egress"> & {
 };
 
 export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
+    /** In a named package, the export name supplies the dynamic ontology ID. */
+    <const E extends GrantInputs = {}>(
+        implementation: Exclude<AdapterSource, string> | WithEnvironment<Open, OntologyIR, {}, E>,
+        options?: AdapterOptions<E>
+    ): Adapted<{ readonly dynamic: true }, E>;
     /** Supply a logical identifier when the authority describes its own schema on open. */
     <const Id extends string, const E extends GrantInputs = {}>(
         id: Id,
@@ -165,14 +170,17 @@ function providerContract(contract: OntologyIR | Adaptable | string) {
 }
 
 function adapterModule(
-    contract: OntologyIR | Adaptable | string,
-    implementation: AdapterInput,
-    options?: AdapterOptions<GrantInputs>
+    first: OntologyIR | Adaptable | AdapterInput,
+    second?: AdapterInput | AdapterOptions<GrantInputs>,
+    third?: AdapterOptions<GrantInputs>
 ) {
-    if (typeof implementation === "string" && !implementation.trim())
+    const implicit = typeof first === "function" || (typeof first === "object" && "javascript" in first);
+    const module = implicit ? { dynamic: true as const } : providerContract(first);
+    const implementation = implicit ? first : second;
+    const options = implicit ? second : third;
+    if (!implementation || (typeof implementation === "string" && !implementation.trim()))
         throw new TypeError("An adapter must have a binding name.");
-    const module = providerContract(contract);
-    if (options && !("imports" in options))
+    if (options !== undefined && (typeof options !== "object" || !("imports" in options)))
         throw new TypeError("Declare adapter imports beside the handler.");
     const fixed: Record<string, EgressBinding> = Object.create(null);
     const parameters: Record<string, EgressRequirement | Value> = Object.create(null);
@@ -682,6 +690,25 @@ export type ModuleNode = (
     };
 export type ModuleBinding = ModuleProvider | EgressBinding;
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
+
+/** Only a named export can supply the ID of an otherwise anonymous adapter. */
+type AdapterExport = Pick<AdapterModule, "adapter" | "egress" | "parameters"> & {
+    readonly dynamic: true;
+    readonly bindings: Readonly<Record<string, EgressBinding>>;
+};
+export interface NamedPackage {
+    readonly exports: Readonly<Record<string, ModuleNode | ModuleRelease | AdapterExport>>;
+}
+export function packageExport(
+    name: string,
+    output: NamedPackage["exports"][string]
+): ModuleNode | ModuleRelease {
+    if ("ontology" in output || "release" in output || "manifest" in output) return output;
+    if (!("adapter" in output) || output.dynamic !== true)
+        throw new TypeError("Expected an implementation for export " + name + ".");
+    return { ...output, ...providerContract(name) };
+}
+
 type ReferenceKind = "ontology" | "dynamic" | "egress";
 type ReferenceIds<T, Kind extends ReferenceKind, Depth extends 1[] = []> =
     T extends OntologyReference<infer Id>

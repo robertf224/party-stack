@@ -275,6 +275,33 @@ host imports, guards and online upgrades. Pass the installed manifest as
 The [Tasks test](src/module.test.ts) closes a SQLite replica while offline, migrates
 a pending edit, reconnects and checks the data again after reopening the file.
 
+### Review outbound access
+
+Install one `egressAccessModule` per tenant and destination. The platform must
+already allow the destination. The supplied reviewers are authenticated user IDs.
+
+```ts
+import { build, egress, egressAccessModule, provide } from "@party-stack/ontology/module";
+
+const { access } = provide(egressAccessModule, {
+    destination: egress("https://reports.example/reports", { methods: ["GET"] }),
+    reviewers: ["reviewer"],
+});
+const release = build(access);
+```
+
+A signed-in user applies `request` with no parameters. Their user ID becomes the key
+of a pending `EgressRequest`. A reviewer can call `approve({ recipient })`. The reviewer
+sees the recipient and approval state. Only the recipient sees the resulting `access`
+property and can use that handle. A reviewer cannot approve their own request.
+`revoke({ recipient })` deletes the request and invalidates the issued handle.
+A new approval requires a new request. Updating the reviewer list changes the
+ontology policy, so include a migration when updating an existing deployment.
+
+Keep the grant on its source object. When a customer adapter needs it, supply the
+handle as an instance input. The host rechecks the original user's access to the
+source. This module grants use within one tenant and has no delegation action.
+
 Build-time generators live under `@party-stack/ontology-spec/generate`. The
 standalone `ontology-spec generate --no-live` command emits models without a live
 factory. After building the SDK, run `node bench/authoring.ts 500 25` from this

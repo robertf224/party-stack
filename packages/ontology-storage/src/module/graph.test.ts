@@ -530,7 +530,29 @@ test("a router travels with the deployment, is pinned by review, and sees only p
     expect(() => replaceRoutes({ "/moved": { function: "audit" } })).toThrow(/digest/);
 });
 
-test("named packages pin every self-contained root, including the first, independent of export order", () => {
+test("a named adapter derives its dynamic ontology ID only when the contract is omitted", () => {
+    const code = { javascript: "export default () => {}" };
+    const options = { imports: { api: s.egressReference() } };
+    const inferred = adapter(code, options);
+    // @ts-expect-error A standalone adapter needs its own contract.
+    expect(() => build(inferred)).toThrow(/ID or a named export/);
+    const explicit = build({ exports: { crm: adapter("crm", code, options) } });
+    const graph = build({ exports: { crm: inferred } }, { lock: lockfile(explicit) });
+    expect(graph).toEqual(explicit);
+    expect(nodeContract(graph).ontology.id).toBe("crm");
+    const declared = build({
+        exports: {
+            crm: adapter("directory", code),
+            records: adapter(s.ontology({ id: "items" }), code),
+        },
+    });
+    expect(nodeContract(declared, declared.outputs!.crm).ontology.id).toBe("directory");
+    expect(nodeContract(declared, declared.outputs!.records).id).toBe(
+        contractId(s.ontology({ id: "items" }))
+    );
+});
+
+test("named packages pin every dependency of each root, including the first, independent of export order", () => {
     const profile = implementation(home, { version: "1.0.0" });
     const code = { javascript: "export default () => {}" };
     const crm = adapter("crm", code);
@@ -572,7 +594,9 @@ test("named packages pin every self-contained root, including the first, indepen
         })
     ).toThrow(/digest/);
     expect(() => build({ exports: { profile, duplicate: profile } })).toThrow(/distinct/);
-    expect(() => build({ exports: { crm: adapter("crm", "trusted") } })).toThrow(/self-contained/);
+    expect(() => build({ exports: { crm: adapter("crm", "trusted") } })).toThrow(
+        /host adapter|ontology reference/
+    );
     expect(() =>
         build({
             exports: {
@@ -580,8 +604,10 @@ test("named packages pin every self-contained root, including the first, indepen
                 crm: adapter("crm", code, { imports: { api: egress("https://crm.example") } }),
             },
         })
-    ).toThrow(/self-contained/);
-    expect(() => build({ exports: { profile, app: together } })).toThrow(/self-contained/);
+    ).toThrow(/egress/);
+    const nested = build({ exports: { crm, app: together } });
+    expect(decodeGraph(encodeGraph(nested), nested.id)).toEqual(nested);
+    expect(Object.keys(nested.nodes)).toHaveLength(3);
     expect(() => build({ exports: {} })).toThrow(/at least one/);
     const ignoredGrant = { exports: { profile }, grants: { api: egress("https://crm.example") } };
     expect(() => build(ignoredGrant)).toThrow(/only/);

@@ -3,10 +3,10 @@ import { resolve } from "node:path";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { schema as s } from "@party-stack/ontology-spec";
+import { type EgressReference, schema as s } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { expect, test } from "vite-plus/test";
+import { expect, expectTypeOf, test } from "vite-plus/test";
 import { bundleDeployment } from "./bundle.js";
 import { loadTrustedJavaScript } from "./module-node.js";
 import { adapter, build, decodeGraph, encodeGraph, verifyGraph, lockfile, provide, proxy } from "./module.js";
@@ -32,6 +32,60 @@ test("an inline provider must be packaged rather than serialized as a closure", 
         )
     );
     expect(() => build(binding)).toThrow("bundleDeployment");
+});
+
+test("a named dynamic adapter infers its handler environment from the declared imports", () => {
+    const crm = adapter(
+        ({ env }) => {
+            expectTypeOf<keyof typeof env>().toEqualTypeOf<"api" | "region">();
+            expectTypeOf(env.api).toEqualTypeOf<EgressReference<"api">>();
+            expectTypeOf(env.region).toEqualTypeOf<string>();
+            return Effect.die("test");
+        },
+        { imports: { api: s.egressReference(), region: s.string() } }
+    );
+    expect(() => build({ exports: { crm } })).toThrow("bundleDeployment");
+});
+
+test("a named package bundles the right handler for each adapter overload", async () => {
+    const dir = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
+    try {
+        const entry = resolve(dir, "app.ts");
+        await writeFile(
+            entry,
+            [
+                'import {adapter} from "@party-stack/ontology/module";',
+                'import * as s from "@party-stack/ontology/schema";',
+                "const options = { imports: { api: s.egressReference() } };",
+                'const open = ({env}) => "first-" + env.api.egress;',
+                "const crm = adapter(open, options);",
+                'export default {exports: {crm, "shared-catalog": adapter("books", () => "second")}};',
+            ].join("\n")
+        );
+        const graph = await Effect.runPromise(bundleDeployment(entry));
+        if (!("nodes" in graph) || !graph.outputs) throw new Error("Expected a named package");
+        const crm = graph.nodes[graph.outputs.crm!]!;
+        expect(crm.parameters?.imports.map((field) => field.name)).toEqual(["api"]);
+        for (const [name, id, result] of [
+            ["crm", "crm", "first-api"],
+            ["shared-catalog", "books", "second"],
+        ] as const) {
+            const impl = graph.nodes[graph.outputs[name]!]!.implementation;
+            if (impl.kind !== "adapter" || !("artifact" in impl)) throw new Error("Expected adapter");
+            expect(impl.ontology.id).toBe(id);
+            const loaded = await Effect.runPromise(
+                loadTrustedJavaScript({
+                    kind: "adapter",
+                    id: impl.artifact,
+                    source: graph.artifacts![impl.artifact]!,
+                })
+            );
+            const open = loaded.default as (request: { env: { api: { egress: string } } }) => string;
+            expect(open({ env: { api: { egress: "api" } } })).toBe(result);
+        }
+    } finally {
+        await rm(dir, { force: true, recursive: true });
+    }
 });
 
 test("a graph verifies and pins a self-contained adapter, then opens it against each caller", async () => {

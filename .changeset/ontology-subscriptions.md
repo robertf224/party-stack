@@ -76,6 +76,8 @@ The workflows package compiles control flow into private module actions. The sub
 
 Declare a runtime signature with `module({ imports, exports })`. Supply its named outputs to `provide` and deploy the matching `build({ exports })` package with `for: { deployment }`. Use `moduleReference(signature)` on an object or action parameter and `instantiate(provider, inputs)` in an action to get the named ontology references. Each call shares its inputs and instance ID across the selected outputs. Keep `createOntology` for fixed providers. The application fixes the contracts and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
 
+A named export can infer the dynamic adapter ID with `{ exports: { crm: adapter(handler, options) } }`. Customer packages can include private dependencies and receive separately approved packages through module references. Each installation pins its consumer and checks the full chain on use. Network access must come from declared inputs. Use `egressAccessModule` from `@party-stack/ontology/module` to let reviewers approve and revoke access to a tenant destination.
+
 Retire private instance inputs transactionally when the last stored reference disappears. Copies, moves and rollback preserve live instances. On first open, existing records are matched against the current objects. The storage helper `beforeCommitBatch` groups work across writers in the same transaction.
 
 A deployment graph can export an HTTP router. Locks, graph verification and installation review include the request mappings. A server still mounts the routes explicitly and authenticates each request.

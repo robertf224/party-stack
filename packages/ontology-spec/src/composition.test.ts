@@ -8,6 +8,7 @@ import {
     moduleSlots,
     Expression,
     adapter,
+    packageExport,
     exportedOntology,
     provide,
     projected,
@@ -276,6 +277,19 @@ it("disambiguates imported names without changing the versioned provider contrac
         work.ontology.objectTypes.find((o) => o.name === "Task")?.properties.find((p) => p.name === "owner")
             ?.type
     ).toMatchObject({ kind: "objectReference", value: { objectType: "Agent" } });
+});
+
+it("binds a dynamic adapter to each export independently", () => {
+    const source = { javascript: "export default () => {}" };
+    const options = { imports: { api: s.egressReference() } };
+    const template = adapter(source, options);
+    expectTypeOf(template.parameters).toEqualTypeOf<Readonly<typeof options.imports>>();
+    expect(packageExport("primary", template)).toEqual(adapter("primary", source, options));
+    expect(packageExport("secondary", template)).toEqual(adapter("secondary", source, options));
+    expect(template).not.toHaveProperty("ontology");
+    expect(() => packageExport(" ", template)).toThrow(/ontology ID/);
+    // @ts-expect-error Adapter options require a record of imports.
+    expect(() => adapter(source, { egress: ["api"] })).toThrow(/imports/);
 });
 
 it("adapters distinguish fixed imports from typed inputs to a future instance", () => {

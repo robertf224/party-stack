@@ -152,6 +152,8 @@ type Edge = ReleaseNode["imports"][string];
 // The path needed to reconstruct a grant is serializable. It contains
 // neither a caller's live scope nor an open backend or HTTP transport.
 interface Issuer {
+    readonly deployment: Deployment;
+    readonly claims?: Values;
     readonly node: string;
     readonly owner: string;
     readonly storageOwner: string;
@@ -174,6 +176,9 @@ interface Path {
     readonly deployment: Deployment;
     readonly node: string;
     readonly principal: Values;
+    /** Only claims declared by the consuming application's public contract
+     * may reach a package's private providers, including after detachment. */
+    readonly claims?: Values;
     readonly reference?: Invocation["reference"];
     /** Only crossing a reference introduces a new address. Imports inherit it. */
     readonly crossed?: true;
@@ -515,22 +520,37 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 .check(path.deployment)
                 .pipe(Effect.andThen(path.parentAccess ?? Effect.void));
             yield* access;
-            const linked = yield* modules.load(path.deployment, path.graph, path.node, path.args?.values);
+            const { fixed, ...linked } = yield* modules.load(
+                path.deployment,
+                path.graph,
+                path.node,
+                path.args?.values
+            );
             path = {
                 ...path,
                 ...linked,
+                claims: fixed
+                    ? delegateContext(
+                          nodeContract(linked.graph, linked.node).ontology,
+                          path.claims ?? path.principal
+                      )
+                    : {},
                 enclosing: undefined,
+                grant: undefined,
                 lock: yield* RcMap.get(locks, linked.deployment.name),
                 parentAccess: access,
             };
         }
-        const { graph, deployment, principal, lock } = path;
+        const { graph, deployment, principal, claims, lock } = path;
         const node = graph.nodes[path.node]!;
         const ir = nodeOntology(graph, node);
         const { context, actor } = immutableDefinition(
             path.node === graph.root && !deployment.for
                 ? yield* rootContext(ir, principal)
-                : { context: yield* validateContext(ir, delegateContext(ir, principal)), actor: principal }
+                : {
+                      context: yield* validateContext(ir, delegateContext(ir, claims ?? principal)),
+                      actor: principal,
+                  }
         );
         const { owner, key, partition } = yield* address({ ...path, principal: actor });
         const reference = path.reference;
@@ -567,7 +587,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         // then verify the whole chain of grants in the same admission.
         // A revoked module pin is indistinguishable from an absent resource.
         // Check its issuing grant before disclosing the provider generation.
-        const check = imported
+        const check = deployment.for
             ? access.pipe(Effect.andThen(catalog.check(deployment)))
             : catalog.check(deployment).pipe(Effect.andThen(access));
         yield* check;
@@ -578,6 +598,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             lock,
             parentAccess: access,
             principal: actor,
+            claims,
             reference,
             enclosing: frame,
             detached: path.detached,
@@ -704,7 +725,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             upstreamEgress = composed.egress;
         } else if (
             impl.kind === "adapter" &&
-            (impl.dynamic || params || imported) &&
+            (impl.dynamic || params || deployment.for) &&
             path.issuers &&
             !path.detached
         ) {
@@ -713,6 +734,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const shared = yield* referenceInstances.get({
                 deployment: origin.deployment,
                 principal: actor,
+                claims: origin.claims,
                 node: origin.node,
                 inherited: owner,
                 storageOwner: partition.owner,
@@ -816,7 +838,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             dispatchHttp = instance.dispatchHttp;
             readInputs = instance.instanceInputs;
             const outputs = instance.outputs;
-            if (!node.exports && outputs?.size && user !== undefined)
+            // Private activity dashboards remain usable by explicit internal
+            // export edges. They are not additional public package outputs.
+            if (
+                !node.exports &&
+                outputs?.size &&
+                user !== undefined &&
+                !Object.values(deployment.for?.bindings ?? {}).some((binding) => binding.node === path.node)
+            )
                 openExport = (contract) => openModuleOutput(outputs, contract, user, guard);
             // Memory receipts cannot deduplicate retries after the instance exits.
             backend =
@@ -870,8 +899,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     // Retain the installation lock for as long as the upstream is live.
                     const upstreamLock = yield* RcMap.get(locks, deployment.name);
                     const restored =
-                        issuers && path.args
-                            ? yield* restore(graph, deployment, upstreamLock, actor, issuers)
+                        issuers && (path.args || deployment.for)
+                            ? yield* restore(deployment, actor, issuers)
                             : undefined;
                     const {
                         view,
@@ -885,6 +914,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                         deployment,
                         node: target,
                         principal: actor,
+                        claims,
                         reference: upstreamReference,
                         inherited,
                         storageOwner,
@@ -917,7 +947,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         }
         if (!source.policy) surface ??= source;
         const visibleContext =
-            source === ir ? context : yield* validateContext(source, delegateContext(source, actor));
+            source === ir
+                ? context
+                : yield* validateContext(source, delegateContext(source, claims ?? actor));
         const projection = { backend, ir: source, surface, context: visibleContext, guard };
         const projected = yield* projectOntologyBackend(
             projection,
@@ -961,7 +993,15 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 parentAccess,
                 issuers: [
                     ...(path.issuers ?? []),
-                    { node: path.node, reference, owner, storageOwner: partition.owner, ref },
+                    {
+                        deployment,
+                        claims,
+                        node: path.node,
+                        reference,
+                        owner,
+                        storageOwner: partition.owner,
+                        ref,
+                    },
                 ],
                 ...(inputs && {
                     args: {
@@ -1002,6 +1042,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     node: edge.target,
                     lock,
                     principal: actor,
+                    claims,
                     enclosing: frame,
                     crossed: true,
                     ...(yield* issue(ref, outer, snapshot)),
@@ -1040,20 +1081,22 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
     // Rebuild each authority in the activation's own scope. A saved handle
     // identifies a path, never permission to bypass any link on that path.
     function restore(
-        graph: ReleaseGraph,
         deployment: Deployment,
-        lock: Admission,
         principal: Values,
         issuers: readonly Issuer[]
     ): Effect.Effect<Issued, BackendError, Scope.Scope> {
         return Effect.gen(function* () {
             let issued: Issued = {};
-            for (const entry of issuers) {
+            for (const [index, entry] of issuers.entries()) {
+                // A package's private nodes can be opened from a different
+                // release than the one that holds their reference and inputs.
+                // Paths alone are ambiguous, even for two roots.
                 const parent = yield* open({
-                    graph,
-                    deployment,
-                    lock,
+                    graph: yield* catalog.resolve(entry.deployment.release),
+                    deployment: entry.deployment,
+                    lock: yield* RcMap.get(locks, entry.deployment.name),
                     principal,
+                    claims: entry.claims,
                     node: entry.node,
                     inherited: entry.owner,
                     storageOwner: entry.storageOwner,
@@ -1062,13 +1105,15 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     ...issued,
                 });
                 issued = yield* parent.issue(entry.ref);
+                const next = issuers[index + 1]?.deployment ?? deployment;
+                if (entry.deployment.name !== next.name) issued = { ...issued, grant: undefined };
             }
             return issued;
         });
     }
     type ReferenceAddress = Pick<
         Path,
-        "deployment" | "principal" | "node" | "inherited" | "storageOwner" | "reference"
+        "deployment" | "principal" | "claims" | "node" | "inherited" | "storageOwner" | "reference"
     > & { readonly issuers: readonly Issuer[] };
     const referenceInstances = yield* makeInstancePool(
         (input: ReferenceAddress) =>
@@ -1077,7 +1122,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 const lock = yield* RcMap.get(locks, deployment.name);
                 yield* catalog.check(deployment);
                 const graph = yield* catalog.resolve(deployment.release);
-                const args = yield* restore(graph, deployment, lock, principal, issuers);
+                const args = yield* restore(deployment, principal, issuers);
                 return yield* open({ ...input, graph, lock, detached: true, ...args });
             }),
         { idleRetentionMs: ttl }

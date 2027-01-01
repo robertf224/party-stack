@@ -671,8 +671,16 @@ const { ontology: data } = instantiate(lookup(connectorRef).provider, {
     version,
 });
 
-// On the host, after deploying "app". The customer supplies a standalone
-// bundled adapter with the same contract and inputs.
+// The customer packages a replica and its private adapter together.
+const customerGraph = build({
+    exports: {
+        ontology: provide(replica(Directory), {
+            upstream: adapter(Directory, directoryAdapter, { imports }),
+        }),
+    },
+});
+
+// On the host, after deploying "app".
 const approveConnector = Effect.gen(function* () {
     const plan = yield* host.plan("directory-extension", customerGraph, {
         credential,
@@ -686,9 +694,12 @@ const approveConnector = Effect.gen(function* () {
 A customer package needs an isolated executor. Its build runs separately
 from the host. The host takes a verified release graph and never evaluates
 customer build scripts. The authenticated application installer approves
-one matching module signature in one generation of the application. The package cannot
-bring other imports or destinations. The adapter receives `api` and `version`.
-The release coordinates stay with the host. Access requires a current
+one matching module signature in one generation of the application. The host
+checks the combined inputs of the export's fixed dependencies. Here the
+private adapter receives `api` and `version`. The host keeps the release
+coordinates and the calling row's identity private. Only context fields
+declared by the application's export contract can reach the package.
+Access requires a current
 installation, a readable reference and its underlying grants. Replacing the
 adapter invalidates existing references. A new application generation needs
 fresh approval. HTTP installers include the same `for` target at review and
@@ -698,9 +709,22 @@ The same import can accept a separately installed owned ontology. For example,
 `module({ exports: { ontology: Notes } })` accepts either `build(implementation(Notes))` or
 a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
 `instantiate(lookup(bookRef).provider).ontology` creates a distinct instance. The
-selected package must be self-contained. Owned packages cannot bring
-external handlers, background work, installer actions, named storage or
-service identities. Only packaged adapters can discover a dynamic schema.
+package can compose owned implementations, bundled adapters, proxies,
+replicas and projections. Routers appear in the deployment plan. A package
+still opens through an authorized reference. Including a router does not
+publish a public endpoint.
+
+An installed package may declare its own module reference. The same
+installer reviews the next package with `for: { deployment: "directory-extension" }`
+when that deployment contains the new reference. Each approval pins its
+immediate consumer. Replacing any ancestor invalidates the chain.
+
+Use instance inputs for network access. Packages cannot select a fixed
+destination, native provider, external handler, named or pooled store,
+managed installer action, or service identity. Persistent owned providers
+can run subscriptions and workflows as their creators. These providers
+cannot take instance inputs. Background work receives no session claims and
+checks the installation chain on each wake.
 
 Use `module({ exports: { directory: s.ontologyReference() } })` when the
 schema is unknown. The export name `directory` identifies the binding.
@@ -708,6 +732,15 @@ The action selects `instantiate(…).directory`. A reviewed package can supply
 a fixed schema or discover it when an account opens. The installer still checks the
 exact input types, capabilities and approval for that release. An
 explicit schema, even an empty one, requires a matching fixed definition.
+For a named dynamic export, the adapter can take its ontology ID from the
+export name. The following adapter discovers `directory` and takes no inputs.
+
+```ts
+const discovered = build({ exports: { directory: adapter(discoverDirectory) } });
+```
+
+Supply an explicit ID for a standalone dynamic adapter, as in
+`build(adapter("directory", discoverDirectory))`.
 
 A module reference selects an approved release by name, digest and
 generation. Call `instantiate` from the program builder to create an instance

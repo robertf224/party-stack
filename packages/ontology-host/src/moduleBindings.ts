@@ -1,11 +1,14 @@
 import { moduleInput } from "@party-stack/ontology-spec/utils";
 import {
+    contractId,
+    implementationInputs,
     instanceParameters,
     matchesModuleInputs,
     matchesOntology,
     nodeContract,
     moduleObjects,
     moduleFingerprint,
+    validateInstallable,
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
@@ -17,7 +20,6 @@ import {
     type Deployment,
     type Deployments,
 } from "./deployments.js";
-import { requiresPersistence } from "./subscriptions.js";
 import type { ModuleField, ModuleInterface } from "@party-stack/ontology-spec";
 
 const denied = () => failure("NotFound", "Ontology installation unavailable.");
@@ -52,53 +54,42 @@ function imports(graph: ReleaseGraph) {
     return slots;
 }
 
-function packaged(graph: ReleaseGraph, id: string) {
-    const root = graph.nodes[id]!;
-    const impl = root.implementation;
-    if (
-        root.exports ||
-        root.router ||
-        Object.keys(root.imports).length ||
-        Object.keys(root.egress ?? {}).length
-    )
-        throw new TypeError("Install a standalone ontology with only instance inputs.");
-    if (impl.kind === "adapter" && "artifact" in impl) return root;
-    // A separately reviewed package must not acquire the installing user's
-    // identity, persistent background access, or ambient host capabilities.
-    if (impl.kind === "owned") {
+// Check private dependencies too. Local subscriptions can run as their
+// creators, but a package cannot enlist the installer or host providers.
+function checkPackage(graph: ReleaseGraph) {
+    validateInstallable(graph);
+    for (const { implementation: impl } of Object.values(graph.nodes)) {
+        if (impl.kind !== "owned") continue;
         const { manifest } = graph.releases[impl.release]!;
         const { functions, actionTypes } = manifest.implementation ?? {};
         if (
-            (!impl.storage || impl.storage === "memory") &&
-            !requiresPersistence(manifest) &&
-            !moduleObjects(manifest).length &&
-            Object.values(functions ?? {}).every((f) => !f.external) &&
-            Object.values(actionTypes ?? {}).every((a) => a.kind !== "external" && !("runAs" in a))
+            (impl.storage && impl.storage !== "memory") ||
+            moduleObjects(manifest).length ||
+            Object.values(functions ?? {}).some((f) => f.external) ||
+            Object.values(actionTypes ?? {}).some((a) => a.kind === "external" || "runAs" in a)
         )
-            return root;
+            throw new TypeError("An installed package cannot use host or installer privileges.");
     }
-    throw new TypeError("Only self-contained ontology implementations can be installed.");
 }
 
 // An installation supplies a whole signature to a single owning ontology.
 // Grants on different owners must never be combined to satisfy a package.
 function matchExports(parent: ReleaseGraph, graph: ReleaseGraph) {
+    checkPackage(graph);
     const slots = imports(parent);
     const outputs = new Map(
-        Object.entries(graph.outputs ?? { ontology: graph.root }).map(([name, node]) => {
-            const output = packaged(graph, node);
-            return [
-                name,
-                {
-                    node,
-                    contract: nodeContract(graph, node),
-                    parameters: output.parameters,
-                },
-            ] as const;
-        })
+        Object.entries(graph.outputs ?? { ontology: graph.root }).map(
+            ([name, node]) =>
+                [
+                    name,
+                    {
+                        node,
+                        contract: nodeContract(graph, node),
+                        parameters: implementationInputs(graph, node),
+                    },
+                ] as const
+        )
     );
-    if (outputs.size !== Object.keys(graph.nodes).length)
-        throw new TypeError("Unexpected module implementation.");
     type Binding = { slot: string; node: string };
     const matches: Record<string, Binding>[] = [];
     for (const owner of Object.values(parent.nodes)) {
@@ -137,12 +128,12 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
         target?: InstallationTarget,
         user?: Deployment["installedBy"]
     ) {
-        const node = graph.nodes[graph.root]!;
         if (!target) {
+            const root = nodeContract(graph);
             if (
                 graph.outputs ||
-                node.parameters ||
-                (node.implementation.kind === "adapter" && node.implementation.dynamic)
+                root.id !== contractId(root.ontology) ||
+                implementationInputs(graph, graph.root)
             )
                 return yield* failure(
                     "InvalidConfiguration",
@@ -154,7 +145,7 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
             return yield* failure("InvalidConfiguration", "Customer packages require an isolated executor.");
         if (user === undefined) return yield* failure("Unauthenticated", "Sign in to install an ontology.");
         const consumer = yield* catalog.current(target.deployment);
-        if (consumer.for || consumer.installedBy !== user)
+        if (consumer.installedBy !== user)
             return yield* failure("Forbidden", "Only the application installer can approve an ontology.");
         const parent = yield* catalog.resolve(consumer.release);
         return yield* attempt(() => {
@@ -220,7 +211,7 @@ export function moduleBindings(catalog: Deployments, isolated: boolean) {
         if (!slot || !values) return yield* denied();
         const provider = yield* resolve(deployment, node, values[moduleInput(slot.ontology)]);
         const graph = yield* catalog.resolve(provider.deployment.release);
-        return { graph, ...provider };
+        return { graph, ...provider, fixed: slot.target.contract !== undefined };
     });
     return { approve, parameters, load };
 }

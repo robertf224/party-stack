@@ -2,21 +2,27 @@
 // installation and admission paths, independently of the nested Vite build.
 import "./guestSource.js";
 import { it } from "@effect/vitest";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
+    cachedProxy,
+    compose,
     moduleReference,
     egress,
     implementation,
     provide,
+    proxy,
     replica,
+    router,
     schema as s,
     type OntologyReference,
     type ModuleOutput,
 } from "@party-stack/ontology-spec";
-import { deriveEgress, instantiate, lookup } from "@party-stack/ontology-spec/program";
+import { deleteObject, deriveEgress, instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { authenticatedHost, session } from "./installation.fixture.js";
@@ -36,6 +42,7 @@ const slot = module({ imports: inputs, exports: { ontology: directory } });
 const app = s.ontology({
     id: "app",
     user: s.string(),
+    context: { type: s.struct({ privateClaim: s.optional(s.string()) }) },
     objectTypes: {
         Account: s.objectType({
             primaryKey: "id",
@@ -50,6 +57,10 @@ const app = s.ontology({
         enroll: s.actionType({
             parameters: { id: s.string() },
             program: ({ id }) => [createObject("Account", { id, api: deriveEgress("network") })],
+        }),
+        revoke: s.actionType({
+            parameters: { account: objectReference("Account") },
+            program: ({ account }) => [deleteObject(account)],
         }),
         add: s.actionType({
             parameters: {
@@ -89,6 +100,144 @@ const platform = Platform.layer(MemoryRuntime.layer, {
     },
     egress: { version: "1", allow: ["https://example.org"], fetch: () => Effect.die("unexpected fetch") },
 });
+
+it.live.each(["proxy", "cachedProxy", "replica"])(
+    "a package's %s reopens its private adapter with only the instance grants and approved claims",
+    (mode, { expect }) =>
+        Effect.gen(function* () {
+            const opens: string[] = [];
+            const wire = Table.make<unknown>({ name: "ontology-worker" });
+            const host = yield* authenticatedHost().pipe(
+                Effect.updateService(Platform, (p) => ({
+                    ...p,
+                    executor: {
+                        ...p.executor!,
+                        invoke: (_code, _method, value, dispatch) =>
+                            Effect.gen(function* () {
+                                const { env, context, parentObject, operation } = wire.decode(value) as {
+                                    env: { version: string };
+                                    context: { user: string };
+                                    parentObject: unknown;
+                                    operation: { kind: string };
+                                };
+                                expect(env).toEqual({ api: { egress: "api" }, version: env.version });
+                                expect(context).toEqual({ user: context.user });
+                                expect(parentObject).toBeNull();
+                                const id = context.user + "/" + env.version;
+                                if (operation.kind === "open") {
+                                    const handle = yield* dispatch!(
+                                        wire.encode({ kind: "egress", port: 0, slot: "api" })
+                                    );
+                                    expect(typeof handle).toBe("string");
+                                    expect(
+                                        yield* Effect.isFailure(
+                                            dispatch!(
+                                                wire.encode({
+                                                    kind: "fetch",
+                                                    handle: wire.decode(handle as string),
+                                                    path: "/private",
+                                                    method: "GET",
+                                                    headers: {},
+                                                })
+                                            )
+                                        )
+                                    ).toBe(true);
+                                    opens.push(id);
+                                    return wire.encode({ watches: [false] });
+                                }
+                                expect(operation.kind).toBe("query");
+                                return wire.encode({ complete: true, rows: [{ key: id, value: { id } }] });
+                            }),
+                    },
+                }))
+            );
+            yield* host.deploy(
+                "directory-app",
+                build(
+                    provide(implementation(app), {
+                        directory: slot,
+                        network: egress("https://example.org"),
+                    })
+                ),
+                installer
+            );
+            const local = s.ontology({
+                id: "private",
+                user: s.string(),
+                context: { type: s.struct({ privateClaim: s.optional(s.string()) }) },
+                objectTypes: {
+                    Person: s.objectType({ primaryKey: "id", properties: { id: s.string() } }),
+                },
+            });
+            const wrap = mode === "proxy" ? proxy : mode === "cachedProxy" ? cachedProxy : replica;
+            const bundle = (extra = false) =>
+                build({
+                    exports: {
+                        ontology: provide(wrap(directory), {
+                            upstream: compose({
+                                ontology: directory,
+                                imports: {
+                                    service: adapter(local, code, {
+                                        imports: extra ? { ...inputs, secret: s.string() } : inputs,
+                                    }),
+                                },
+                            }),
+                        }),
+                    },
+                });
+            expect((yield* Effect.flip(host.plan("provider", bundle(true), target))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            const plan = yield* host.plan("provider", decodeGraph(encodeGraph(bundle())), target);
+            expect(plan.nodes.map((node) => node.implementation)).toEqual(
+                expect.arrayContaining([mode, "composed", "adapter"])
+            );
+            const { name, release, generation } = yield* host.deploy(plan, installer);
+            const application = yield* host.bind("directory-app", app);
+            const alice = yield* application.get({ user: "alice", privateClaim: "hidden" });
+            yield* alice.backend.applyAction({
+                id: "account",
+                name: "enroll",
+                parameters: { id: "account" },
+            });
+            for (const version of ["one", "two"])
+                yield* alice.backend.applyAction({
+                    id: version,
+                    name: "add",
+                    parameters: {
+                        version,
+                        account: "account",
+                        deployment: { name, release, generation },
+                    },
+                });
+            const { rows } = yield* alice.backend.query(
+                objectDocument(objectSubset("Source"), ["id", "data"])
+            );
+            const references = new Map(
+                (rows as { id: string; data: OntologyReference }[]).map(({ id, data }) => [id, data])
+            );
+            const people = objectSubset("Person");
+            const first = references.get("one")!;
+            const scope = yield* Scope.make();
+            const opened = yield* Scope.provide(alice.open(first), scope);
+            expect((yield* opened.backend.query(people)).rows[0]?.key).toBe("alice/one");
+            const again = yield* alice.open(first);
+            yield* Scope.close(scope, Exit.void);
+            expect((yield* again.backend.query(people)).rows[0]?.key).toBe("alice/one");
+            const second = yield* alice.open(references.get("two")!);
+            expect((yield* second.backend.query(people)).rows[0]?.key).toBe("alice/two");
+            const bob = yield* (yield* application.get({ user: "bob" })).open(first);
+            expect((yield* bob.backend.query(people)).rows[0]?.key).toBe("bob/one");
+            expect(opens).toEqual(["alice/one", "alice/two", "bob/one"]);
+            yield* alice.backend.applyAction({
+                id: "revoke",
+                name: "revoke",
+                parameters: { account: "account" },
+            });
+            for (const saved of [again, second, bob])
+                expect(yield* Effect.isFailure(saved.backend.query(people))).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(platform))
+);
 it.effect(
     "approval checks the exact imports and contract of a packaged upstream before it can receive a grant",
     ({ expect }) =>
@@ -166,7 +315,13 @@ it.effect("a dynamic export permits fixed or discovered schemas and still checks
         const dynamic = build(adapter("directory", code, { imports: inputs }));
         const empty = s.ontology({ id: "directory" });
         const fixed = build(adapter(empty, code, { imports: inputs }));
-        for (const source of [dynamic, fixed, vendor]) {
+        const nested = build(
+            provide(cachedProxy(empty), { upstream: adapter("directory", code, { imports: inputs }) })
+        );
+        expect((yield* Effect.flip(host.plan("connector", nested, installer))).kind).toBe(
+            "InvalidConfiguration"
+        );
+        for (const source of [dynamic, fixed, vendor, nested]) {
             expect((yield* host.plan("connector", source, target)).for?.deployment).toBe("directory-app");
         }
         for (const source of [
@@ -182,9 +337,10 @@ it.effect("a dynamic export permits fixed or discovered schemas and still checks
             consumer(module({ imports: inputs, exports: { directory: empty } })),
             installer
         );
-        expect((yield* Effect.flip(host.plan("connector", dynamic, target))).kind).toBe(
-            "InvalidConfiguration"
-        );
+        for (const source of [dynamic, nested])
+            expect((yield* Effect.flip(host.plan("connector", source, target))).kind).toBe(
+                "InvalidConfiguration"
+            );
         expect((yield* host.plan("connector", fixed, target)).for?.deployment).toBe("directory-app");
     }).pipe(Effect.scoped, Effect.provide(platform))
 );
@@ -294,18 +450,22 @@ it.effect(
             const application = build(provide(implementation(notebooks), { notes: provider }));
             yield* host.deploy("library", application, installer);
             const approval = { ...installer, for: { deployment: "library" } };
-            const unapproved = build(
-                implementation(notes, { actionTypes: { add: { external: "administrator", version: "1" } } })
-            );
-            expect((yield* Effect.flip(host.plan("unsafe", unapproved, approval))).kind).toBe(
-                "InvalidConfiguration"
-            );
+            const unapproved = implementation(notes, {
+                actionTypes: { add: { external: "administrator", version: "1" } },
+            });
+            for (const source of [unapproved, provide(proxy(notes), { upstream: unapproved })])
+                expect((yield* Effect.flip(host.plan("unsafe", build(source), approval))).kind).toBe(
+                    "InvalidConfiguration"
+                );
             const local = provide(
                 module({
                     build: () => ({ notes: implementation(notes) }),
                 })
             );
-            const { name, release, generation } = yield* host.deploy("local", build(local.notes), approval);
+            const routes = router(notes, { "/add": { actionType: "add" } });
+            const plan = yield* host.plan("local", build({ ...local.notes, router: routes }), approval);
+            expect(plan.nodes[0]!.router).toEqual(routes);
+            const { name, release, generation } = yield* host.deploy(plan, installer);
             yield* host.deploy("remote", build(adapter(notes, code)), approval);
             expect(yield* Effect.isFailure(host.bind("local", notes))).toBe(true);
             const books = yield* Scope.provide(

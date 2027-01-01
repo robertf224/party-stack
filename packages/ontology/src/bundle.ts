@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { packageExport } from "@party-stack/ontology-spec";
 import {
     build as link,
     buildModule,
@@ -14,7 +15,9 @@ import type {
     ActionSource,
     FunctionSource,
     ModuleNode,
+    ModuleRelease,
     ModuleBinding,
+    NamedPackage,
     InlineActionSource,
 } from "@party-stack/ontology-spec";
 import type { SourceFile } from "ts-morph";
@@ -48,6 +51,14 @@ function initializer(node: Node | undefined) {
     if (Node.isPropertyAssignment(node)) return node.getInitializer();
     if (Node.isShorthandPropertyAssignment(node)) return node.getNameNode();
     return;
+}
+function staticProperty(record: ReturnType<typeof literal> | undefined, name: string | undefined) {
+    return record?.getProperties().find((property) => {
+        if (!Node.isPropertyAssignment(property) && !Node.isShorthandPropertyAssignment(property))
+            return false;
+        const key = property.getNameNode();
+        return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
+    });
 }
 /** A lexical callback is evaluated only by trusted module construction.
  * Locate its single static return without including assembly code in a handler. */
@@ -86,7 +97,8 @@ function validateRecord(record: ReturnType<typeof literal>, allowBuild = false) 
 }
 /** Resolve a handler through a chain of static provide calls. A dynamic
  * choice of deployment may bind compiled releases, never capture its closure. */
-function entries(path: string, route: readonly string[], outbound = false) {
+function entries(path: string, route: readonly string[], kind?: "egress" | "implicitAdapter") {
+    const outbound = kind === "egress";
     const project = new Project({
         useInMemoryFileSystem: true,
         compilerOptions: { noLib: true, noResolve: true },
@@ -182,6 +194,10 @@ function entries(path: string, route: readonly string[], outbound = false) {
                 .find((n) => (n.getAliasNode() ?? n.getNameNode()).getText() === name);
             source = load(createJiti(source.getFilePath()).resolve(imported.getModuleSpecifierValue()));
             node = named ? source.getVariableDeclaration(named.getName())?.getInitializer() : main(source);
+        } else if (Node.isObjectLiteralExpression(node) && route[0] === "exports" && next < 2) {
+            // A named package starts at { exports: { name: implementation } }.
+            validateRecord(node);
+            node = initializer(staticProperty(node, route[next++]));
         } else if (Node.isCallExpression(node)) {
             const args = node.getArguments();
             const callee = node.getExpression().getText();
@@ -271,11 +287,11 @@ function entries(path: string, route: readonly string[], outbound = false) {
     }
     if (next !== route.length || output !== undefined)
         throw new Error("Cannot statically resolve inline functions for " + route.join("."));
-    // In adapter(contract, open), the factory takes the same path through
-    // capture analysis and bundling as a named function on a module.
+    // Locate the handler using the same overload the builder selected, even
+    // when both the handler and its options are named constants.
     const adapter =
         node && Node.isCallExpression(node) && node.getExpression().getText() === "adapter"
-            ? node.getArguments()[1]
+            ? node.getArguments()[kind === "implicitAdapter" ? 0 : 1]
             : undefined;
     const destination =
         outbound && Node.isCallExpression(node) && node.getExpression().getText() === "egress"
@@ -300,11 +316,7 @@ function entries(path: string, route: readonly string[], outbound = false) {
         kind: "functions" | "actionTypes" = "functions",
         action?: InlineActionSource
     ) => {
-        const property = (kind === "functions" ? functions : actionTypes)?.getProperties().find((p) => {
-            if (!Node.isPropertyAssignment(p) && !Node.isShorthandPropertyAssignment(p)) return false;
-            const key = p.getNameNode();
-            return (Node.isStringLiteral(key) ? key.getLiteralText() : key.getText()) === name;
-        });
+        const property = staticProperty(kind === "functions" ? functions : actionTypes, name);
         let root = handler
             ? initializer(handler.getProperty("run"))
             : name === undefined
@@ -437,13 +449,31 @@ const loadEntry = Effect.fnUntraced(function* (entry: string) {
         catch: buildError,
         try: async () => {
             const { default: mod } = await createJiti(import.meta.url, { moduleCache: false }).import<{
-                default?: ModuleNode;
+                default?: ModuleNode | NamedPackage;
             }>(path);
             if (!mod) throw new Error("Expected a default export from " + path);
             return mod;
         },
     });
-    return yield* packageNode(path, input, []);
+    if ("ontology" in input || "release" in input) return yield* packageNode(path, input, []);
+    if (!input.exports)
+        return yield* Effect.fail(
+            new Error("Expected a module or named package. A standalone adapter needs an ID.")
+        );
+    const exports: Record<string, ModuleNode | ModuleRelease> = Object.create(null);
+    for (const [name, output] of Object.entries(input.exports)) {
+        const provider = yield* Effect.try({ try: () => packageExport(name, output), catch: buildError });
+        exports[name] =
+            "manifest" in provider
+                ? provider
+                : yield* packageNode(
+                      path,
+                      provider,
+                      ["exports", name],
+                      "adapter" in output && !("ontology" in output)
+                  );
+    }
+    return { ...input, exports };
 });
 
 // Treat standard Wasm named imports like ordinary ESM dependencies. The
@@ -491,7 +521,8 @@ type Compiled = ModuleNode & {
 const packageNode = Effect.fnUntraced(function* (
     entry: string,
     input: ModuleNode,
-    route: readonly string[]
+    route: readonly string[],
+    implicitAdapter = false
 ): Effect.fn.Return<Compiled, Error> {
     if (input.locals) {
         const locals: Record<string, NonNullable<ModuleNode["locals"]>[string]> = Object.create(null);
@@ -517,8 +548,8 @@ const packageNode = Effect.fnUntraced(function* (
             catch: buildError,
             try: async () => {
                 const selected = slot
-                    ? entries(entry, [...route, slot], true)
-                    : (select ??= entries(entry, route));
+                    ? entries(entry, [...route, slot], "egress")
+                    : (select ??= entries(entry, route, implicitAdapter ? "implicitAdapter" : undefined));
                 const { path } = selected;
                 const libraries = new Set<string>();
                 const result = await build({
@@ -603,7 +634,6 @@ const packageNode = Effect.fnUntraced(function* (
 /** Build a single distributable module with its dependency requirements. */
 export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string) {
     const input = yield* loadEntry(entry);
-    if (input.router) return yield* Effect.fail(new Error("Use bundleDeployment to export a router."));
     if (
         !("ontology" in input) ||
         "adapter" in input ||
@@ -612,6 +642,7 @@ export const bundleModule = Effect.fn("Module.bundle")(function* (entry: string)
         "compose" in input
     )
         return yield* Effect.fail(new Error("Expected a source module."));
+    if (input.router) return yield* Effect.fail(new Error("Use bundleDeployment to export a router."));
     return yield* Effect.try({ try: () => buildModule(input), catch: buildError });
 });
 
@@ -626,10 +657,10 @@ export const bundleDeployment = Effect.fn("Module.package")(function* (
     // Otherwise a change to a standalone entry could skip lock verification.
     if (
         lock !== undefined ||
+        !("ontology" in input) ||
         input.bindings ||
         input.exports ||
         input.router ||
-        "release" in input ||
         "compose" in input ||
         "adapter" in input ||
         "parameters" in input ||

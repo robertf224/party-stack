@@ -3,7 +3,7 @@ export { guestEgress, guestAction, stateOwner, type OperationInput } from "./ope
 export { moduleInventory, type ManagedObject } from "./inventory.js";
 export { fingerprint as moduleFingerprint } from "./identity.js";
 export { supportedRevision } from "./components.js";
-export { instanceParameters } from "./graph.js";
+export { instanceParameters, implementationInputs, validateInstallable } from "./graph.js";
 export { releaseInterface, moduleFields, matchesModuleInputs, matchesOntology } from "./interface.js";
 export { module, checkModuleInputs } from "./assembly.js";
 export { dependencyLayers } from "./dependencies.js";

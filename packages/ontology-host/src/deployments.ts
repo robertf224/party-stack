@@ -13,7 +13,7 @@ import {
     verifyGraph,
     type ReleaseGraph,
 } from "@party-stack/ontology-storage/module";
-import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
+import { Table, type TablesService, type Transaction } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted } from "effect";
 
 export function failure(kind: BackendError["kind"], message: string, cause?: unknown) {
@@ -114,10 +114,34 @@ export function makeDeployments(tables: TablesService) {
         if (!head) return yield* failure("NotFound", "Unknown deployment.");
         return immutableDefinition(head);
     });
+    // An installation can itself consume another customer package. All the
+    // approvals belong to the same installer and pin exact generations. Check
+    // them on detached work too, where there is no caller to follow upstream.
+    const checkApprovals = Effect.fnUntraced(function* (
+        tx: Transaction,
+        name: string,
+        approval: InstallationApproval,
+        installedBy: Deployment["installedBy"],
+        forUpdate: boolean
+    ) {
+        const seen = new Set([name]);
+        let link: InstallationApproval | undefined = approval;
+        while (link) {
+            if (seen.has(link.deployment)) return yield* stale();
+            seen.add(link.deployment);
+            const consumer: Deployment | undefined = yield* tx.get(heads, link.deployment, { forUpdate });
+            if (!consumer || consumer.generation !== link.generation || consumer.release !== link.release)
+                return yield* stale();
+            if (installedBy === undefined || consumer.installedBy !== installedBy)
+                return yield* failure("Forbidden", "Only the application installer can approve an ontology.");
+            link = consumer.for;
+        }
+    });
     const check = Effect.fnUntraced(function* (deployment: Deployment) {
         const head = yield* current(deployment.name);
         if (head.generation !== deployment.generation || head.release !== deployment.release)
             return yield* stale();
+        if (head.for) yield* protect(checkApprovals(tables, head.name, head.for, head.installedBy, false));
     });
     // Planning and activation run the same lineage and migration checks.
     // Only activation writes history, together with the new deployment head.
@@ -178,22 +202,7 @@ export function makeDeployments(tables: TablesService) {
         return yield* protect(
             tables.transaction((tx) =>
                 Effect.gen(function* () {
-                    if (approval) {
-                        const consumer = yield* tx.get(heads, approval.deployment, { forUpdate: apply });
-                        if (
-                            !consumer ||
-                            consumer.for ||
-                            approval.deployment === name ||
-                            consumer.generation !== approval.generation ||
-                            consumer.release !== approval.release
-                        )
-                            return yield* stale();
-                        if (installedBy === undefined || consumer.installedBy !== installedBy)
-                            return yield* failure(
-                                "Forbidden",
-                                "Only the application installer can approve an ontology."
-                            );
-                    }
+                    if (approval) yield* checkApprovals(tx, name, approval, installedBy, apply);
                     const previous = yield* tx.get(heads, name, { forUpdate: apply });
                     if (
                         previous &&
