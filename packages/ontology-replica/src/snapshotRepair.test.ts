@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, gt, inValues } from "@party-stack/ontology-storage";
@@ -60,13 +60,14 @@ test("bounded snapshot repair protects later optimistic windows from stale rows 
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
                         executeFunction: () => Effect.void,
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             compileObjectSubset(ir, request).pipe(
                                 Effect.map((subset) => {
                                     requests.push(subset.query ?? {});
                                     return { rows: evaluateQuery(source, subset.query), complete: true };
                                 })
-                            ),
+                            )
+                        ),
                     }),
                 });
                 const initial = yield* Scope.make();
@@ -147,7 +148,7 @@ test("a window reads back only the cached rows it displaces, keeps the other row
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
                         executeFunction: () => Effect.void,
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 if (subset.query?.where?.kind === "in")
@@ -169,7 +170,8 @@ test("a window reads back only the cached rows it displaces, keeps the other row
                                         .pipe(Effect.orDie);
                                 }
                                 return { rows: evaluateQuery(source, subset.query), complete: true };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 const initial = yield* Scope.make();

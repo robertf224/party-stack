@@ -1,3 +1,4 @@
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -58,12 +59,12 @@ test("an older contract reads and writes through the current principal's project
                     id: "c",
                     parameters: { id: "a", content: "original" },
                 });
-                expect(yield* backend.query(request)).toEqual({ rows: [{ id: "a", body: "original" }] });
+                expect(yield* queryData(backend, request)).toEqual({ rows: [{ id: "a", body: "original" }] });
                 const edit = { name: "edit", id: "e", parameters: { note: "a", body: "visible" } };
                 yield* backend.applyAction(edit);
-                expect(yield* backend.query(request)).toEqual({ rows: [{ id: "a", body: "visible" }] });
+                expect(yield* queryData(backend, request)).toEqual({ rows: [{ id: "a", body: "visible" }] });
                 yield* current.applyAction({ name: "pin", id: "p", parameters: { note: "a" } });
-                expect(yield* backend.query(request)).toEqual({ rows: [] });
+                expect(yield* queryData(backend, request)).toEqual({ rows: [] });
                 expect(
                     (yield* Effect.flip(
                         backend.applyAction({
@@ -83,7 +84,7 @@ test("an older contract reads and writes through the current principal's project
                         })
                     )).kind
                 ).toBe("NotFound");
-                expect((yield* current.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+                expect((yield* readObjects(current, objectSubset("Note"))).rows[0]?.value).toEqual({
                     id: "a",
                     content: "visible",
                     pinned: true,

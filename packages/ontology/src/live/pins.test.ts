@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as typedEq, queryBuilder } from "@party-stack/ontology-spec/query";
@@ -45,8 +45,9 @@ test("pin entries use ordinary optimistic replica writes before the owner confir
                     name: "notes",
                     sourceId: "notes",
                     supportsIdempotency: true,
-                    scan: () =>
-                        Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
+                    execute: objectExecutor(() =>
+                        Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] })
+                    ),
                     applyAction: () => Effect.die("Unexpected application action"),
                     executeFunction: () => Effect.void,
                 });
@@ -139,7 +140,9 @@ test("applications can join typed pin inputs to objects and command the family w
         name: "notes",
         sourceId: "notes",
         supportsIdempotency: true,
-        scan: () => Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
+        execute: objectExecutor(() =>
+            Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] })
+        ),
         applyAction: () => Effect.die("Unexpected application action"),
         executeFunction: () => Effect.void,
     });

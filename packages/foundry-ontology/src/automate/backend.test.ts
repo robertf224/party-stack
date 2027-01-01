@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { implementation, schema as s, onSchedule, onEnter } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -195,7 +196,7 @@ it.effect(
             });
             for (const version of [2, 3]) {
                 const selection = objectSubset("Automation", { where: eq(field("id"), rid) });
-                const { rows } = yield* backend.query(selection);
+                const { rows } = yield* readObjects(backend, selection);
                 expect(rows).toEqual([
                     {
                         key: rid,
@@ -332,16 +333,17 @@ it.effect(
                 { monitors: {} }
             );
             const backend = yield* makeFoundryAutomateBackend(options);
-            const list = yield* backend.query(read);
+            const list = yield* readObjects(backend, read);
             expect(new URL(calls[1]!.url).searchParams.get("pageToken")).toBe("continue");
             expect(list.rows.map((r) => r.key)).toEqual([rid]);
-            const both = yield* backend.query(
+            const both = yield* readObjects(
+                backend,
                 objectSubset("Automation", { where: inArray(field("id"), [rid, nextRid]) })
             );
             expect(both.rows).toEqual(list.rows);
             for (const i of [2, 4])
                 expect(yield* Effect.promise(() => calls[i]!.json())).toEqual({ monitorRids: [rid] });
-            expect((yield* backend.query(read)).rows).toEqual([]);
+            expect((yield* readObjects(backend, read)).rows).toEqual([]);
         })
 );
 it.effect(
@@ -360,7 +362,7 @@ it.effect(
             ]) {
                 const { options, calls } = setup(...replies);
                 const backend = yield* makeFoundryAutomateBackend({ ...options, maxUnboundedRows: 1 });
-                expect(yield* Effect.flip(backend.query(read))).toMatchObject({
+                expect(yield* Effect.flip(readObjects(backend, read))).toMatchObject({
                     kind: "InvalidResponse",
                     retryable: false,
                 });
@@ -368,7 +370,7 @@ it.effect(
             }
             const { options, calls } = setup({ data: [resource, resource] });
             const backend = yield* makeFoundryAutomateBackend({ ...options, maxUnboundedRows: 1 });
-            expect(yield* Effect.flip(backend.query(read))).toMatchObject({ kind: "NotImplemented" });
+            expect(yield* Effect.flip(readObjects(backend, read))).toMatchObject({ kind: "NotImplemented" });
             expect(calls).toHaveLength(1);
         })
 );

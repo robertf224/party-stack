@@ -1,5 +1,12 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    queryData,
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
@@ -48,23 +55,31 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
             });
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            query: queryHandler(
-                (document, settings) =>
-                    offline
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage)
+                    return coverageSelection(requestDocument, requestSettings).pipe(
+                        Effect.flatMap((subset) => {
+                            return Effect.suspend(() => {
+                                if (offline) return Effect.fail(unavailable());
+                                const objectType = subset.from.source.objectType;
+                                reads.push(objectType);
+                                const load = readObjects(makeMetadataBackend(current), subset);
+                                // After an edit, this type's metadata arrives later than the rest.
+                                return edited && objectType === options.slow
+                                    ? Effect.delay(load, "300 millis")
+                                    : load;
+                            });
+                        }),
+                        Effect.map((snapshot) => objectResult(snapshot))
+                    );
+                return (() => {
+                    const document = requestDocument;
+                    const settings = requestSettings;
+                    return offline
                         ? Effect.fail(unavailable())
-                        : makeMetadataBackend(current).query(document, settings),
-                (subset) =>
-                    Effect.suspend(() => {
-                        if (offline) return Effect.fail(unavailable());
-                        const objectType = subset.from.source.objectType;
-                        reads.push(objectType);
-                        const load = makeMetadataBackend(current).query(subset);
-                        // After an edit, this type's metadata arrives later than the rest.
-                        return edited && objectType === options.slow
-                            ? Effect.delay(load, "300 millis")
-                            : load;
-                    })
-            ),
+                        : queryData(makeMetadataBackend(current), document, settings);
+                })().pipe(Effect.map((data) => ({ data })));
+            },
 
             watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
@@ -94,14 +109,15 @@ const dataBackend = (ir: OntologyIR) =>
         sourceId: "data",
         supportsIdempotency: true,
         executeFunction: () => Effect.void,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery(
                     subset.objectType === "Item" ? [{ key: "a", value: { id: "a" } }] : [],
                     subset.query ?? {}
                 ),
-            })),
+            }))
+        ),
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
     });
 
@@ -211,18 +227,25 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
                             const backend = dataBackend(ir);
                             return {
                                 ...backend,
-                                query: queryHandler(backend.query, (subset) =>
-                                    ir === provider || itemProperties(ir).includes("label")
-                                        ? backend.query(subset)
-                                        : Effect.fail(
-                                              new BackendError({
-                                                  operation: "loadSubset",
-                                                  kind: "SchemaMismatch",
-                                                  retryable: false,
-                                                  message: "Item changed.",
-                                              })
-                                          )
-                                ),
+                                execute: (requestDocument, requestSettings) => {
+                                    if (requestSettings?.coverage)
+                                        return coverageSelection(requestDocument, requestSettings).pipe(
+                                            Effect.flatMap((subset) => {
+                                                return ir === provider || itemProperties(ir).includes("label")
+                                                    ? readObjects(backend, subset)
+                                                    : Effect.fail(
+                                                          new BackendError({
+                                                              operation: "loadSubset",
+                                                              kind: "SchemaMismatch",
+                                                              retryable: false,
+                                                              message: "Item changed.",
+                                                          })
+                                                      );
+                                            }),
+                                            Effect.map((snapshot) => objectResult(snapshot))
+                                        );
+                                    return backend.execute(requestDocument, requestSettings);
+                                },
                             };
                         }),
                     demand: { refresh: { pollIntervalMs: false } },

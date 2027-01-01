@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -45,7 +45,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map((subset) => ({
                     complete: true,
@@ -54,7 +54,8 @@ const fixture = Effect.fnUntraced(function* () {
                         subset.query
                     ),
                 }))
-            ),
+            )
+        ),
     });
     const kernel = yield* makeReplicaKernel({
         tables,

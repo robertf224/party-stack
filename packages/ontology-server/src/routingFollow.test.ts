@@ -1,5 +1,11 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    queryData,
+    readObjects,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -39,11 +45,20 @@ const editableMetadata = (initial: OntologyIR) =>
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            query: queryHandler(
-                (document, settings) =>
-                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
-            ),
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage)
+                    return coverageSelection(requestDocument, requestSettings).pipe(
+                        Effect.flatMap((subset) => {
+                            return Effect.suspend(() => readObjects(makeMetadataBackend(current), subset));
+                        }),
+                        Effect.map((snapshot) => objectResult(snapshot))
+                    );
+                return (() => {
+                    const document = requestDocument;
+                    const settings = requestSettings;
+                    return Effect.suspend(() => queryData(makeMetadataBackend(current), document, settings));
+                })().pipe(Effect.map((data) => ({ data })));
+            },
 
             watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
@@ -74,7 +89,7 @@ test("a replica binding serves the definition and backend its replica is open un
                         sourceId: "follow",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        scan: () => Effect.succeed({ complete: true, rows: [] }),
+                        execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                         applyAction: (request) =>
                             Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
                     });
@@ -128,7 +143,9 @@ test("a managed route can follow a definition and build its backend for each one
                                         sourceId: "follow",
                                         supportsIdempotency: true,
                                         executeFunction: () => Effect.void,
-                                        scan: () => Effect.succeed({ complete: true, rows: [] }),
+                                        execute: objectExecutor(() =>
+                                            Effect.succeed({ complete: true, rows: [] })
+                                        ),
                                         applyAction: (request) =>
                                             Effect.succeed({
                                                 operationId: request.id,
@@ -174,7 +191,9 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                                         sourceId: "fence",
                                         supportsIdempotency: true,
                                         executeFunction: () => Effect.void,
-                                        scan: () => Effect.succeed({ complete: true, rows: [] }),
+                                        execute: objectExecutor(() =>
+                                            Effect.succeed({ complete: true, rows: [] })
+                                        ),
                                         applyAction: (request) =>
                                             Effect.succeed({
                                                 operationId: request.id,
@@ -192,12 +211,12 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                 const transport = yield* makeOntologyLocalClient(server);
                 const client = yield* transport.ontology("items");
                 const item = { from: { source: { objectType: "Item" }, binding: "item" } };
-                yield* client.backend.query(item);
+                yield* readObjects(client.backend, item);
 
                 const replica = (yield* Effect.scoped(server.bind("items"))).options.replica!;
                 yield* metadata.edit(v2);
                 yield* until(replica.definition.changes, labelled);
-                expect(yield* Effect.result(client.backend.query(item))).toMatchObject({
+                expect(yield* Effect.result(readObjects(client.backend, item))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "SchemaMismatch" },
                 });
@@ -212,7 +231,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                 });
                 const fresh = yield* transport.ontology("items");
                 expect(labelled(fresh.ir!)).toBe(true);
-                expect(yield* fresh.backend.query(item)).toMatchObject({ rows: [] });
+                expect(yield* readObjects(fresh.backend, item)).toMatchObject({ rows: [] });
             }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
@@ -228,7 +247,7 @@ const itemsRegistration = (meta: OntologyBackendService) => ({
                 sourceId: "items",
                 supportsIdempotency: true,
                 executeFunction: () => Effect.void,
-                scan: () => Effect.succeed({ complete: true, rows: [] }),
+                execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                 applyAction: (request) =>
                     Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
             })

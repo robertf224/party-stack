@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, field, inArray, isUndefined, not, ne } from "@party-stack/ontology-storage";
 import { makeBlobStorage, type BlobRoots } from "@party-stack/ontology-storage/blobs";
@@ -95,7 +95,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             sourceId: "empty",
             supportsIdempotency: false,
             executeFunction: () => Effect.void,
-            scan: () => Effect.succeed({ rows: [], complete: true }),
+            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
             applyAction: () => Effect.die("No action is expected."),
         }),
     });

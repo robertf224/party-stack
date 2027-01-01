@@ -80,44 +80,47 @@ export const replicaBackend = (
         sourceId: replica.sourceId,
         networks: sessions.networks,
         speculative: sessions.speculative,
-        acknowledgeDelivery: {
-            committed: backend.acknowledgeDelivery?.committed,
-            speculative: sessions.acknowledgeDelivery.speculative,
-        },
-        liveQuery: liveQueryHandler(backend.liveQuery, (query, settings) => {
-            if (settings.delivery.client) return sessions.liveQuery(query, settings);
-            if (!backend.liveQuery || !backend.acknowledgeDelivery?.committed)
-                return Effect.fail(
-                    new BackendError({
-                        operation: "liveQuery",
-                        kind: "NotImplemented",
-                        retryable: false,
-                        message: "This upstream cannot retain committed query results.",
-                    })
-                );
-            // Check the upstream identity before publishing committed frames
-            // under the same identity as the replica's client sessions.
-            return Effect.map(backend.liveQuery(query, settings), (delivery) => ({
-                ...delivery,
-                frames: delivery.frames.pipe(
-                    Stream.mapEffect((frame) => {
-                        if (!frame.metadata) return Effect.succeed(frame);
-                        if (frame.metadata.sourceId !== backend.sourceId)
-                            return Effect.fail(
-                                new BackendError({
-                                    operation: "delivery",
-                                    kind: "SourceMismatch",
-                                    retryable: false,
-                                    message: "The committed delivery source changed.",
-                                })
-                            );
-                        return Effect.succeed({
-                            ...frame,
-                            metadata: { ...frame.metadata, sourceId: replica.sourceId },
-                        });
-                    })
-                ),
-            }));
+
+        liveQuery: liveQueryHandler(backend.liveQuery, {
+            acknowledge: {
+                committed: backend.liveQuery?.acknowledge?.committed,
+                speculative: sessions.liveQuery.acknowledge?.speculative,
+            },
+            open: (query, settings) => {
+                if (settings.delivery.client) return sessions.liveQuery(query, settings);
+                if (!backend.liveQuery || !backend.liveQuery?.acknowledge?.committed)
+                    return Effect.fail(
+                        new BackendError({
+                            operation: "liveQuery",
+                            kind: "NotImplemented",
+                            retryable: false,
+                            message: "This upstream cannot retain committed query results.",
+                        })
+                    );
+                // Check the upstream identity before publishing committed frames
+                // under the same identity as the replica's client sessions.
+                return Effect.map(backend.liveQuery(query, settings), (delivery) => ({
+                    ...delivery,
+                    frames: delivery.frames.pipe(
+                        Stream.mapEffect((frame) => {
+                            if (!frame.metadata) return Effect.succeed(frame);
+                            if (frame.metadata.sourceId !== backend.sourceId)
+                                return Effect.fail(
+                                    new BackendError({
+                                        operation: "delivery",
+                                        kind: "SourceMismatch",
+                                        retryable: false,
+                                        message: "The committed delivery source changed.",
+                                    })
+                                );
+                            return Effect.succeed({
+                                ...frame,
+                                metadata: { ...frame.metadata, sourceId: replica.sourceId },
+                            });
+                        })
+                    ),
+                }));
+            },
         }),
     };
 };

@@ -87,7 +87,7 @@ describe("native metadata CLI", () => {
             backend: config.backend.pipe(
                 Effect.map((backend) => ({
                     ...backend,
-                    query: () =>
+                    execute: () =>
                         Effect.fail(
                             new BackendError({
                                 operation: "metadata",

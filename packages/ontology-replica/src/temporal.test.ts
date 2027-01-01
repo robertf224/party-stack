@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { queryHandler } from "@party-stack/ontology-backend";
+import { objectResult, coverageSelection, readObjects } from "@party-stack/ontology-backend";
 import { querySnapshots } from "@party-stack/ontology-backend/query";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -51,9 +51,20 @@ const fixture = Effect.fnUntraced(function* (live = false, latency = 0) {
                   ...source,
                   changes: undefined,
                   liveQuery: undefined,
-                  query: queryHandler(source.query, (subset, options) =>
-                      Effect.andThen(Effect.sleep(latency), source.query(subset, options))
-                  ),
+                  execute: (requestDocument, requestSettings) => {
+                      if (requestSettings?.coverage)
+                          return coverageSelection(requestDocument, requestSettings).pipe(
+                              Effect.flatMap((subset) => {
+                                  const options = requestSettings;
+                                  return Effect.andThen(
+                                      Effect.sleep(latency),
+                                      readObjects(source, subset, options)
+                                  );
+                              }),
+                              Effect.map((snapshot) => objectResult(snapshot))
+                          );
+                      return source.execute(requestDocument, requestSettings);
+                  },
               }
             : source,
     });

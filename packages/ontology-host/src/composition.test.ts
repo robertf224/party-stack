@@ -1,5 +1,8 @@
 import { it } from "@effect/vitest";
 import {
+    objectExecutor,
+    readObjects,
+    queryData,
     makeOntologyBackend,
     watchObjects,
     type SubsetWatchEvent,
@@ -87,13 +90,13 @@ const application = provide(home, () => {
 });
 const scoreRows = objectSubset("Score");
 const points = (backend: OntologyBackendService) =>
-    backend
-        .query(scoreRows)
-        .pipe(Effect.map((r) => r.rows.map((row) => row.value.points).sort((a, b) => Number(a) - Number(b))));
+    readObjects(backend, scoreRows).pipe(
+        Effect.map((r) => r.rows.map((row) => row.value.points).sort((a, b) => Number(a) - Number(b)))
+    );
 
 const games: BackendAdapter = {
     version: "1",
-    open: ({ ontology, partition, reference }) =>
+    open: ({ definition: ontology, partition, reference }) =>
         Effect.succeed(
             makeOntologyBackend({
                 ir: ontology,
@@ -101,7 +104,7 @@ const games: BackendAdapter = {
                 sourceId: partition.namespace,
                 networks: [],
                 supportsIdempotency: true,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: (invocation) =>
                     Effect.scoped(
                         Effect.gen(function* () {
@@ -136,7 +139,7 @@ const games: BackendAdapter = {
         ),
 };
 const matchRef = Effect.fnUntraced(function* (view: BoundOntology, id: string) {
-    const { rows } = yield* view.backend.query({
+    const { rows } = yield* queryData(view.backend, {
         select: [
             sub("rows", {
                 from: { source: { objectType: "Match" }, binding: "m" },
@@ -165,12 +168,13 @@ it.live(
             const totals = () =>
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const { context, env, open, parentObject } = yield* providerEnvironment(home);
+                        const { session, user, env, open, parentObject } = yield* providerEnvironment(home);
                         expect(parentObject).toBeNull();
-                        expect(context.tenant).toBe(caller.tenant);
+                        expect(session.tenant).toBe(caller.tenant);
                         // @ts-expect-error A version constraint does not create a private access path.
                         expect(env.match).toBeUndefined();
-                        expect(JSON.parse(JSON.stringify(context))).toEqual(caller);
+                        expect(session).toEqual({ tenant: caller.tenant });
+                        expect(user).toEqual(caller.user);
                         ids.push(env.board.id);
                         const global = yield* open(env.board);
                         const round = yield* open(source!);
@@ -241,7 +245,7 @@ it.live(
                 all: [],
             });
             expect(new Set(ids).size).toBe(2);
-            expect(yield* Effect.isFailure(backend.query(scoreRows))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(backend, scoreRows))).toBe(true);
             expect(yield* Effect.isFailure(host.bind("play", scores))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("10 seconds")),
     15000
@@ -326,7 +330,7 @@ it.live(
                             name: "scores",
                             sourceId: "site-" + points,
                             supportsIdempotency: false,
-                            scan: (subset) =>
+                            execute: objectExecutor((subset) =>
                                 compileObjectSubset(scores, subset).pipe(
                                     Effect.map(({ query }) => ({
                                         rows: evaluateQuery(
@@ -335,7 +339,8 @@ it.live(
                                         ),
                                         complete: true,
                                     }))
-                                ),
+                                )
+                            ),
                             applyAction: () => Effect.die("Unexpected action"),
                             executeFunction: () => Effect.die("Unexpected function"),
                         })
@@ -373,7 +378,8 @@ it.live(
                                     const subset = yield* providerEnvironment({
                                         imports: { east: scores },
                                     });
-                                    expect(subset.context).toEqual({ ...caller, east: "region" });
+                                    expect(subset.session).toEqual({ tenant: caller.tenant, east: "region" });
+                                    expect(subset.user).toBe(caller.user);
                                     expect(Object.keys(subset.env)).toEqual(["east"]);
                                     expect(subset.env.east.ontology).toBe("scores");
                                     expect(
@@ -406,7 +412,7 @@ it.live(
             expect(yield* backend.executeFunction("compare", {})).toEqual({
                 scores: [{ points: 12, other: [{ points: 40 }] }],
             });
-            expect(yield* Effect.isFailure(backend.query(query))).toBe(true);
+            expect(yield* Effect.isFailure(queryData(backend, query))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(memory))
 );
 
@@ -470,7 +476,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                     const titles = yield* open(env.titles);
                     const board = yield* open(env.board);
                     const docs = objectSubset("Doc");
-                    const rows = (yield* titles.backend.query(docs)).rows.map((r) => r.value);
+                    const rows = (yield* readObjects(titles.backend, docs)).rows.map((r) => r.value);
                     expect(titles.ir.actionTypes).toEqual([]);
                     expect(
                         yield* Effect.isFailure(
@@ -480,7 +486,7 @@ it.live("children import their own enclosing instance, its projections and a wor
                     return {
                         parentObject,
                         rows,
-                        count: (yield* full.backend.query(docs)).rows.length,
+                        count: (yield* readObjects(full.backend, docs)).rows.length,
                         board: env.board.id,
                         source: board.backend.sourceId,
                     };
@@ -495,19 +501,17 @@ it.live("children import their own enclosing instance, its projections and a wor
         for (const tenant of ["north", "south"]) {
             yield* directory.backend.applyAction({ name: "enroll", id: tenant, parameters: { id: tenant } });
             const refs = (view: BoundOntology, objectType: string, name: string) =>
-                view.backend
-                    .query({
-                        select: [
-                            sub("rows", {
-                                from: { source: { objectType }, binding: "r" },
-                                select: [
-                                    selectField("id", field("r", "id")),
-                                    selectField("ref", field("r", name)),
-                                ],
-                            }),
-                        ],
-                    })
-                    .pipe(Effect.map(({ rows }) => rows as { id: string; ref: OntologyReference }[]));
+                queryData(view.backend, {
+                    select: [
+                        sub("rows", {
+                            from: { source: { objectType }, binding: "r" },
+                            select: [
+                                selectField("id", field("r", "id")),
+                                selectField("ref", field("r", name)),
+                            ],
+                        }),
+                    ],
+                }).pipe(Effect.map(({ rows }) => rows as { id: string; ref: OntologyReference }[]));
             const rows = yield* refs(directory, "Tenant", "workspace");
             const home = yield* directory.open(rows.find((r) => r.id === tenant)!.ref);
             for (const id of ["a", "b"])
@@ -583,7 +587,7 @@ it.live("aliases route the same key to independent sources and preserve their pe
                 ...(type === "Customer" && { where: eq(field("u", "name"), literal("User")) }),
                 select: [selectField("User", field("u", "name"))],
             });
-        expect(yield* view.backend.query({ select: [names("Customer"), names("Agent")] })).toEqual({
+        expect(yield* queryData(view.backend, { select: [names("Customer"), names("Agent")] })).toEqual({
             Customer: [{ User: "User" }],
             Agent: [{ User: "Annie" }],
         });
@@ -627,13 +631,15 @@ it.live("aliases route the same key to independent sources and preserve their pe
         expect(yield* pull).toMatchObject([
             { reset: false, roots: { customers: { rows: [rows("2", ["Eve"])] } } },
         ]);
-        const read = yield* view.backend.query(objectSubset("Customer"));
+        const read = yield* readObjects(view.backend, objectSubset("Customer"));
         expect(read.rows.map((r) => r.value.name)).toEqual(["User", "Second"]);
         const restricted = yield* view.projected({
             objectTypes: { Customer: ["id"], Agent: ["id", "name"] },
         });
-        expect(yield* Effect.isFailure(restricted.backend.query({ select: [names("Customer")] }))).toBe(true);
-        expect(yield* restricted.backend.query({ select: [names("Agent")] })).toEqual({
+        expect(yield* Effect.isFailure(queryData(restricted.backend, { select: [names("Customer")] }))).toBe(
+            true
+        );
+        expect(yield* queryData(restricted.backend, { select: [names("Agent")] })).toEqual({
             Agent: [{ User: "Annie" }, { User: "Eve" }],
         });
     }).pipe(Effect.scoped, Effect.provide(memory))
@@ -701,7 +707,7 @@ it.live(
                                     sourceId: "roster",
                                     name: "roster",
                                     supportsIdempotency: false,
-                                    scan: (subset) =>
+                                    execute: objectExecutor((subset) =>
                                         Effect.gen(function* () {
                                             const { query } = yield* compileObjectSubset(directory, subset);
                                             const rows = evaluateQuery(
@@ -716,7 +722,8 @@ it.live(
                                             );
                                             batches.push(rows.map((r) => String(r.key)));
                                             return { complete: true, rows };
-                                        }),
+                                        })
+                                    ),
                                     watch: watchObjects(() => Effect.succeed(Stream.fromQueue(changes))),
                                     applyAction: () => Effect.die("Unexpected mutation"),
                                     executeFunction: () => Effect.die("Unexpected function"),

@@ -1,3 +1,4 @@
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -212,7 +213,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}, definition = 
         expected: (query: Query) => evaluateQuery(decoded(), query).map((row) => row.key),
         load: async (query: Query) => {
             const request = objectSubset("Task", query);
-            const raw = await Effect.runPromise(backend.query(request));
+            const raw = await Effect.runPromise(readObjects(backend, request));
             const resolved = await Effect.runPromise(resolveSubsetSnapshot(definition, request, raw));
             return { raw, keys: resolved.snapshot.rows.map((row) => row.key) };
         },
@@ -315,7 +316,7 @@ test("a broad parent filter on a sparse link only transfers the probes, the refe
         accuracy: "ACCURATE",
     });
     const result = await Effect.runPromise(
-        f.backend.query({
+        queryData(f.backend, {
             select: [
                 q.sub("tasks", {
                     from: { source: { objectType: "Task" }, binding: "task" },

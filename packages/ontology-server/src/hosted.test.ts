@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { adapter, implementation, provide, cachedProxy, schema as s } from "@party-stack/ontology-spec";
@@ -108,12 +108,12 @@ test("a hosted editing route resolves each caller and document without granting 
                 });
                 yield* first.backend.applyAction(append("one"));
                 yield* second.backend.applyAction(append("two"));
-                expect(yield* first.backend.query(runs)).toEqual({ runs: [{ text: "one" }] });
-                expect(yield* second.backend.query(runs)).toEqual({ runs: [{ text: "two" }] });
-                expect(yield* (yield* peer.ontology("editing/a%2Fb")).backend.query(runs)).toEqual({
+                expect(yield* queryData(first.backend, runs)).toEqual({ runs: [{ text: "one" }] });
+                expect(yield* queryData(second.backend, runs)).toEqual({ runs: [{ text: "two" }] });
+                expect(yield* queryData((yield* peer.ontology("editing/a%2Fb")).backend, runs)).toEqual({
                     runs: [{ text: "one" }],
                 });
-                expect(yield* (yield* other.ontology("editing/a%2Fb")).backend.query(runs)).toEqual({
+                expect(yield* queryData((yield* other.ontology("editing/a%2Fb")).backend, runs)).toEqual({
                     runs: [],
                 });
                 expect(yield* Effect.isFailure(me.ontology("editing/private"))).toBe(true);
@@ -175,7 +175,9 @@ test("a chunked function upload remains bound to the same view across independen
                                         sourceId: partition.namespace,
                                         ir: media,
                                         supportsIdempotency: false,
-                                        scan: () => Effect.succeed({ rows: [], complete: true }),
+                                        execute: objectExecutor(() =>
+                                            Effect.succeed({ rows: [], complete: true })
+                                        ),
                                         applyAction: () => Effect.die("unexpected action"),
                                         executeFunction: (_name, _parameters, uploads) =>
                                             collectByteBlob(uploads![0]!.blob).pipe(

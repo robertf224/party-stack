@@ -1,5 +1,11 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    queryData,
+    readObjects,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaHost } from "@party-stack/ontology-host";
@@ -47,11 +53,20 @@ const editableMetadata = (initial: OntologyIR) =>
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            query: queryHandler(
-                (document, settings) =>
-                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
-            ),
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage)
+                    return coverageSelection(requestDocument, requestSettings).pipe(
+                        Effect.flatMap((subset) => {
+                            return Effect.suspend(() => readObjects(makeMetadataBackend(current), subset));
+                        }),
+                        Effect.map((snapshot) => objectResult(snapshot))
+                    );
+                return (() => {
+                    const document = requestDocument;
+                    const settings = requestSettings;
+                    return Effect.suspend(() => queryData(makeMetadataBackend(current), document, settings));
+                })().pipe(Effect.map((data) => ({ data })));
+            },
 
             watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
@@ -100,7 +115,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                             sourceId: "items",
                                             supportsIdempotency: true,
                                             executeFunction: () => Effect.void,
-                                            scan: (request) =>
+                                            execute: objectExecutor((request) =>
                                                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                                     complete: true,
                                                     rows: evaluateQuery(
@@ -114,7 +129,8 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                                         ],
                                                         subset.query ?? {}
                                                     ),
-                                                })),
+                                                }))
+                                            ),
                                             applyAction: (request) =>
                                                 Effect.succeed({
                                                     operationId: request.id,

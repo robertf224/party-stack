@@ -1,3 +1,4 @@
+import { provide } from "@party-stack/ontology-spec";
 import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, deriveEgress } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -69,64 +70,69 @@ export const reader = s.ontology({
 export const api = { ...reader, policy: undefined };
 const query = queryBuilder<typeof reader.Type>().from({ c: "Account" });
 const external = queryBuilder<typeof inventory.Type>().from({ c: "Account" });
-export const handler = implementation(reader, {
-    imports,
-    functions: {
-        request: {
-            imports: outbound,
-            run: async ({ mode, path }, { ontology, env }) => {
-                if (mode === "disabled") {
-                    const client = await ontology.egress.open(env.directory);
-                    await client.webSocket(path);
-                    return "unexpected";
-                }
-                if (mode === "fixed") {
-                    const client = await ontology.egress.open(env.directory);
-                    return (await client.fetch(path, { method: "POST", body: "hello" })).text();
-                }
-                if (mode === "copy") {
-                    const client = await ontology.egress.open({ ...env.directory });
-                    return (await client.fetch(path)).text();
-                }
-                if (mode === "import" || mode === "child" || mode === "watch") {
-                    const ref = mode === "child" ? (await ontology.query(query))[0]!.vault : env.inventory;
-                    const view = await ontology.open(ref);
-                    const [account] = await view.query(external);
-                    if (!account) return "missing";
-                    const client = await view.egress.open(account.egress);
-                    if (mode === "watch") {
-                        const socket = await client.webSocket(path);
-                        await socket.send("sensitive");
-                        return String(await socket.receive());
+export const handler = provide(
+    implementation(reader, {
+        imports,
+        functions: {
+            request: {
+                imports: { directory: s.egressReference() },
+                run: async ({ mode, path }, { ontology, env }) => {
+                    if (mode === "disabled") {
+                        const client = await ontology.egress.open(env.directory);
+                        await client.webSocket(path);
+                        return "unexpected";
                     }
-                    return (await client.fetch(path)).text();
-                }
-                const [account] = await ontology.query(query);
-                if (!account) return "missing";
-                const remote = await ontology.egress.open(account.egress);
-                if (mode === "socket") {
-                    const channel = await remote.webSocket(path);
-                    await channel.send("Unavailable");
-                    const text = await channel.receive();
-                    await channel.send(new Uint8Array([0, 1, 255]));
-                    const bytes = await channel.receive();
-                    await channel.close();
-                    if ((await channel.receive()) !== null) throw new Error("Data escaped a closed grant.");
-                    if (!(bytes instanceof Uint8Array)) throw new Error("Expected binary data.");
-                    return String(text) + ":" + bytes.join(",");
-                }
-                if (mode === "pair") {
-                    const replies = await Promise.all(
-                        ["a", "b"].map((suffix) => remote.fetch(path + "/" + suffix))
-                    );
-                    return (await Promise.all(replies.map((response) => response.text()))).join("|");
-                }
-                const value = await remote.fetch(path);
-                return value.text();
+                    if (mode === "fixed") {
+                        const client = await ontology.egress.open(env.directory);
+                        return (await client.fetch(path, { method: "POST", body: "hello" })).text();
+                    }
+                    if (mode === "copy") {
+                        const client = await ontology.egress.open({ ...env.directory });
+                        return (await client.fetch(path)).text();
+                    }
+                    if (mode === "import" || mode === "child" || mode === "watch") {
+                        const ref =
+                            mode === "child" ? (await ontology.query(query))[0]!.vault : env.inventory;
+                        const view = await ontology.open(ref);
+                        const [account] = await view.query(external);
+                        if (!account) return "missing";
+                        const client = await view.egress.open(account.egress);
+                        if (mode === "watch") {
+                            const socket = await client.webSocket(path);
+                            await socket.send("sensitive");
+                            return String(await socket.receive());
+                        }
+                        return (await client.fetch(path)).text();
+                    }
+                    const [account] = await ontology.query(query);
+                    if (!account) return "missing";
+                    const remote = await ontology.egress.open(account.egress);
+                    if (mode === "socket") {
+                        const channel = await remote.webSocket(path);
+                        await channel.send("Unavailable");
+                        const text = await channel.receive();
+                        await channel.send(new Uint8Array([0, 1, 255]));
+                        const bytes = await channel.receive();
+                        await channel.close();
+                        if ((await channel.receive()) !== null)
+                            throw new Error("Data escaped a closed grant.");
+                        if (!(bytes instanceof Uint8Array)) throw new Error("Expected binary data.");
+                        return String(text) + ":" + bytes.join(",");
+                    }
+                    if (mode === "pair") {
+                        const replies = await Promise.all(
+                            ["a", "b"].map((suffix) => remote.fetch(path + "/" + suffix))
+                        );
+                        return (await Promise.all(replies.map((response) => response.text()))).join("|");
+                    }
+                    const value = await remote.fetch(path);
+                    return value.text();
+                },
             },
         },
-    },
-});
+    }),
+    { directory: outbound.directory }
+);
 // The worker receives the release while its parent supplies the target.
 export const release = buildModule({
     ontology: reader,

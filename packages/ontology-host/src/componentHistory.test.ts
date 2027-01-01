@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { prepareOwnedUpgrade } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { schema as s, owned, compose, implementation } from "@party-stack/ontology-spec";
@@ -64,14 +65,20 @@ it.effect(
             const combined = owned(compose({ id: "game", imports: { game: first, levels } }));
             yield* host.deploy("game", build(combined));
             const second = yield* (yield* host.bind("game", combined.ontology)).get(user);
-            expect((yield* second.backend.query(objectSubset("Score"))).rows[0]?.value.points).toBe("42");
+            expect((yield* readObjects(second.backend, objectSubset("Score"))).rows[0]?.value.points).toBe(
+                "42"
+            );
             const target = owned(compose({ id: "game", imports: { game: updated, levels } }));
             yield* host.deploy("game", build(target));
             const current = yield* (yield* host.bind("game", target.ontology)).get(user);
-            expect((yield* current.backend.query(objectSubset("Score"))).rows[0]?.value.points).toBe(42);
+            expect((yield* readObjects(current.backend, objectSubset("Score"))).rows[0]?.value.points).toBe(
+                42
+            );
             const missing = owned(compose({ id: "game", imports: { game: updated } }));
             expect((yield* Effect.flip(host.deploy("game", build(missing)))).kind).toBe("SchemaMismatch");
-            expect((yield* current.backend.query(objectSubset("Score"))).rows[0]?.value.points).toBe(42);
+            expect((yield* readObjects(current.backend, objectSubset("Score"))).rows[0]?.value.points).toBe(
+                42
+            );
         }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
@@ -114,14 +121,14 @@ it.effect("a managed row can migrate, update and retire when a sibling is instal
         const user = { user: "installer" };
         yield* site.deploy("game", build(configured), session(user.user));
         const old = yield* (yield* site.bind("game", scores)).get(user);
-        expect((yield* old.backend.query(objectSubset("Score"))).rows).toMatchObject([
+        expect((yield* readObjects(old.backend, objectSubset("Score"))).rows).toMatchObject([
             { value: { points: "31" } },
         ]);
         for (const points of [31, 42, undefined]) {
             const bundle = releaseWith(points);
             yield* site.deploy("game", build(bundle), session(user.user));
             const current = yield* (yield* site.bind("game", bundle.ontology)).get(user);
-            const rows = (yield* current.backend.query(objectSubset("Score"))).rows;
+            const rows = (yield* readObjects(current.backend, objectSubset("Score"))).rows;
             expect(rows.map((r) => r.value)).toEqual(points === undefined ? [] : [{ id: "one", points }]);
         }
     }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))

@@ -36,7 +36,7 @@ test("a dynamic module export accepts static or discovered schemas, while an act
     expect(checkModuleInputs(ir, { ...defaults, open: implementation(directory) }).open).toBeDefined();
     for (const patch of [
         { open: adapter("other", code) },
-        { open: adapter("directory", code, { imports: { hidden: s.string() } }) },
+        { open: adapter("directory", { imports: { hidden: s.string() }, run: code }) },
         { account: unknown },
         { account: open },
         { account: provide(proxy(empty), { upstream: unknown }) },
@@ -86,7 +86,7 @@ test("optional and required input names agree across provision and instance allo
     const app = module({ imports, build: (inputs) => inputs });
     const selected = module({ imports, exports: { ontology: directory } });
     const one = provide(app, { region: "west" });
-    const fixed = adapter(directory, code, { imports });
+    const fixed = adapter(directory, { imports: imports, run: code });
     expect(one).toEqual({ region: "west" });
     expect(() => checkModuleInputs(app.ir, { label: "Office" })).toThrow(/Missing module input region/);
     const owner = s.ontology({

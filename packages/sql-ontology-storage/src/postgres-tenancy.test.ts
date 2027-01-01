@@ -1,4 +1,5 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
@@ -77,7 +78,7 @@ const v2 = build(
 );
 const openPad = Effect.fnUntraced(function* (root: BoundOntology, id: string, create = false) {
     if (create) yield* root.backend.applyAction({ name: "add", id, parameters: { id } });
-    const result = yield* root.backend.query({
+    const result = yield* queryData(root.backend, {
         select: [
             sub("pages", {
                 from: { source: { objectType: "Page" }, binding: "p" },
@@ -179,7 +180,9 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                         [b, "blue"],
                         [another, "yellow"],
                     ] as const) {
-                        expect((yield* view.backend.query(rows)).rows).toMatchObject([{ value: { body } }]);
+                        expect((yield* readObjects(view.backend, rows)).rows).toMatchObject([
+                            { value: { body } },
+                        ]);
                     }
                     const grants = yield* admin<{
                         allowed: boolean;
@@ -188,7 +191,7 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                     for (const tenant of ["alpha", "beta"]) yield* host.deploy(tenant, v2, { expected: 1 });
                     const next = yield* host.bind("alpha", directory);
                     const upgraded = yield* openPad(yield* next.get(user("alpha")), "main");
-                    expect((yield* upgraded.backend.query(rows)).rows).toMatchObject([
+                    expect((yield* readObjects(upgraded.backend, rows)).rows).toMatchObject([
                         { value: { body: "red" } },
                     ]);
                     expect(yield* Effect.isFailure(a.backend.applyAction(entry("stale")))).toBe(true);
@@ -199,7 +202,7 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                     // The older shape is live until the last sibling upgrades.
                     expect(yield* relations(alpha!)).toHaveLength(2);
                     const upgradedOther = yield* openPad(yield* next.get(user("alpha")), "other");
-                    expect((yield* upgradedOther.backend.query(rows)).rows).toMatchObject([
+                    expect((yield* readObjects(upgradedOther.backend, rows)).rows).toMatchObject([
                         { value: { body: "yellow" } },
                     ]);
                     const finalRelations = yield* relations(alpha!);
@@ -224,11 +227,11 @@ test("tenant logins isolate resumed deployments, action receipts and native inde
                             yield* (yield* host.bind(tenant, directory)).get(user(tenant)),
                             pad
                         );
-                        expect((yield* backend.query(rows)).rows).toEqual([
+                        expect((yield* readObjects(backend, rows)).rows).toEqual([
                             { key: "1", value: { id: "1", body: value } },
                         ]);
                         expect((yield* backend.applyAction(entry(value))).outcome).toBe("committed");
-                        expect((yield* backend.query(rows)).rows).toHaveLength(1);
+                        expect((yield* readObjects(backend, rows)).rows).toHaveLength(1);
                     }
                 }).pipe(Effect.scoped, Effect.provide(platform()));
                 expect(pools).toHaveLength(6);
@@ -277,7 +280,7 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     yield* host.deploy("docs", release);
                     const home = yield* (yield* host.bind("docs", directory)).get(user("one"));
                     yield* home.backend.applyAction({ id: "create", name: "add", parameters: { id: "a" } });
-                    const result = yield* home.backend.query(query);
+                    const result = yield* queryData(home.backend, query);
                     const ref = (result.pages as { pad: OntologyReference }[])[0]!.pad;
                     expect(opens).toHaveLength(2);
                     const pad = yield* home.open(ref);
@@ -292,10 +295,10 @@ test("a stored reference reopens the right pad after closing every host, runtime
                     const host = yield* makeHost();
                     const group = yield* host.bind("docs", directory);
                     const home = yield* group.get(user("one"));
-                    const result = yield* home.backend.query(query);
+                    const result = yield* queryData(home.backend, query);
                     expect(result.pages).toEqual([{ pad: firstOpen }]);
                     const reopened = yield* home.open(firstOpen);
-                    expect((yield* reopened.backend.query(rows)).rows).toEqual([
+                    expect((yield* readObjects(reopened.backend, rows)).rows).toEqual([
                         { key: "1", value: { id: "1", body: "persisted" } },
                     ]);
                     yield* host.deploy("docs-2", release);
@@ -343,7 +346,7 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
                     const root = yield* (yield* host.bind("workspaces", catalog)).get(user("catalog"));
                     for (const id of ["one", "two"])
                         yield* root.backend.applyAction({ name: "register", id, parameters: { id } });
-                    const result = yield* root.backend.query({
+                    const result = yield* queryData(root.backend, {
                         select: [
                             sub("workspaces", {
                                 from: { source: { objectType: "Workspace" }, binding: "w" },
@@ -390,7 +393,9 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
                         [saved[0]!, "right", "a2"],
                     ] as const) {
                         const doc = yield* openPad(yield* root.open(ref), id);
-                        expect((yield* doc.backend.query(rows)).rows).toMatchObject([{ value: { body } }]);
+                        expect((yield* readObjects(doc.backend, rows)).rows).toMatchObject([
+                            { value: { body } },
+                        ]);
                     }
                 }).pipe(Effect.scoped, Effect.provide(platform()));
             })
@@ -512,7 +517,7 @@ test("object-owned continuations share a wait and resume across a cold PostgreSQ
                         root.backend.applyAction({ id: "submit-" + id, name: "submit", parameters: { id } });
                     const verify = Effect.fnUntraced(function* (status: string) {
                         for (let i = 0; i < 160; i++) {
-                            const result = yield* logView.backend.query(objectSubset("Job"));
+                            const result = yield* readObjects(logView.backend, objectSubset("Job"));
                             if (
                                 result.rows.length === batch.length &&
                                 result.rows.every(({ value }) => value.status === status)
@@ -545,7 +550,7 @@ test("object-owned continuations share a wait and resume across a cold PostgreSQ
                     const duplicate = yield* Effect.forEach(batch, submit, { concurrency: 3 });
                     expect(duplicate.map((r) => r.result)).toEqual(initial);
                     expect(
-                        new Set((yield* backend.query(objectSubset("Printed"))).rows.map((r) => r.key))
+                        new Set((yield* readObjects(backend, objectSubset("Printed"))).rows.map((r) => r.key))
                     ).toEqual(new Set(batch));
                 }).pipe(Effect.scoped, Effect.provide(platform()));
             })

@@ -65,7 +65,6 @@ test("device offline status does not block a finite read from a reachable local 
                         ...owned,
                         ...parent,
                         liveQuery: undefined,
-                        acknowledgeDelivery: undefined,
                     },
                 });
                 yield* child.demand.acquire(subset).pipe(Effect.timeout(500));
@@ -90,7 +89,6 @@ test("a parent without selected delivery can only serve one-shot children", asyn
                             ...owned,
                             ...parent,
                             liveQuery: undefined,
-                            acknowledgeDelivery: undefined,
                         },
                     })
                 );

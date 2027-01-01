@@ -1,6 +1,7 @@
 import { Users } from "@osdk/foundry.admin";
 import { createClient, createOntologyClient, type Client } from "@party-stack/foundry-client";
 import {
+    objectExecutor,
     BackendError,
     makeOntologyBackend,
     resolveReadLimits,
@@ -231,7 +232,7 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
             execute: objectRead(document) ? "exact" : "unsupported",
             watch: "unsupported",
         }),
-        scan: (request, _columns, allowance) =>
+        execute: objectExecutor((request, _columns, allowance) =>
             Effect.gen(function* () {
                 const { objectType, query = {} } = yield* compileObjectSubset(ir, request);
                 if (objectType !== "Automation") return yield* invalid("Unknown monitor object.");
@@ -247,6 +248,7 @@ export const makeFoundryAutomateBackend = Effect.fn("Foundry.automate.open")(fun
                     ...data,
                     fulfilledSubset: objectSubset(objectType, ids ? { where: query.where } : {}),
                 };
-            }),
+            })
+        ),
     });
 });

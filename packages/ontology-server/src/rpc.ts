@@ -404,9 +404,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
     };
     // The replica can become available after worker startup. Never derive raw sessions from
     // a projected endpoint or add upstream capabilities to a private port.
-    const endpoint = ():
-        | Pick<OntologyBackendService, "liveQuery" | "acknowledgeDelivery" | "speculative">
-        | undefined => {
+    const endpoint = (): Pick<OntologyBackendService, "liveQuery" | "speculative"> | undefined => {
         if (operationOptions.backend) return operationOptions.backend;
         const replica = privateReplica(options);
         return replica && replicaSessions(replica);
@@ -433,13 +431,12 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         );
                         const backend = endpoint();
                         const source = backend?.speculative;
-                        const committedDelivery =
-                            clientSync && !!backend?.liveQuery && !!backend.acknowledgeDelivery?.committed;
+                        const committedDelivery = clientSync && !!backend?.liveQuery?.acknowledge?.committed;
                         const speculativeDelivery =
                             clientSync &&
                             !!source &&
                             !!backend?.liveQuery &&
-                            !!backend.acknowledgeDelivery?.speculative;
+                            !!backend.liveQuery?.acknowledge?.speculative;
                         if (
                             clientSync &&
                             strategy === "incremental" &&
@@ -566,7 +563,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                     const kind = client ? "speculative" : "committed";
                     if (
                         !backend?.liveQuery ||
-                        !backend.acknowledgeDelivery?.[kind] ||
+                        !backend.liveQuery?.acknowledge?.[kind] ||
                         (client && !backend.speculative)
                     )
                         return yield* unavailableDelivery();
@@ -609,7 +606,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             authorize({ operation: "UpdateView", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
                     const source = parent();
-                    if (!endpoint()?.acknowledgeDelivery?.speculative) return unavailableDelivery();
+                    if (!endpoint()?.liveQuery?.acknowledge?.speculative) return unavailableDelivery();
                     return source.updateView
                         ? source.updateView(request.session, request.view)
                         : Effect.fail(
@@ -627,7 +624,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                 Effect.andThen(() => {
                     const backend = endpoint();
                     if (request.kind === "speculative" && !backend?.speculative) return unavailableSource();
-                    const ack = backend?.acknowledgeDelivery?.[request.kind];
+                    const ack = backend?.liveQuery?.acknowledge?.[request.kind];
                     return ack ? ack(request.position) : unavailableSource();
                 })
             ),

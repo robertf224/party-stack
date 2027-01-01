@@ -4,6 +4,7 @@
 // transfer. The two busiest projects receive 4% of all tasks between them.
 // Keep the authorized view below the ordinary feed budget of 10,000 keys.
 import { deepStrictEqual, ok } from "node:assert/strict";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { seedOntology } from "@party-stack/ontology-seed";
@@ -145,7 +146,7 @@ const run = Effect.gen(function* () {
                     const plan = build(manual);
                     stats.clear();
                     const start = performance.now();
-                    const result = yield* (manual ? owned : backend).query(plan);
+                    const result = yield* queryData(manual ? owned : backend, plan);
                     const ms = performance.now() - start;
                     const statements = Array.from(stats.values()).reduce((sum, n) => sum + n.count, 0);
                     deepStrictEqual(structuredClone(result), expected);
@@ -260,7 +261,7 @@ const run = Effect.gen(function* () {
         yield* edit(1, "viewer", "grantHot");
         yield* edit(1, "other", "revokeHot");
     }
-    const result = yield* backend.query(objectSubset("Task"));
+    const result = yield* readObjects(backend, objectSubset("Task"));
     deepStrictEqual(new Set(result.rows.map((row) => String(row.key))), resident);
     return { node: process.version, storage, seed, count, iterations, resident: resident.size, samples };
 });

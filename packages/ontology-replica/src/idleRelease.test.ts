@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -70,7 +70,7 @@ const fixture = Effect.fnUntraced(function* (latencyMs: number) {
             refresh: () => ({ pollIntervalMs: false }),
             applyAction: () => Effect.die("No writes expected"),
             executeFunction: () => Effect.void,
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         // The searched term is the filter's only string literal of this shape.
@@ -91,7 +91,8 @@ const fixture = Effect.fnUntraced(function* (latencyMs: number) {
                         fetch.outcome = "finished";
                         return { rows: evaluateQuery(rows, subset.query), complete: true };
                     })
-                ),
+                )
+            ),
         }),
     });
     return { replica, fetches, startedFor };

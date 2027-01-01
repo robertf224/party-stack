@@ -1,5 +1,5 @@
 import { createOntologyReplica } from "@party-stack/ontology";
-import { readBudget } from "@party-stack/ontology-backend";
+import { readObjects, readBudget } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { Type, projectFields } from "@party-stack/ontology-spec";
 import {
@@ -236,7 +236,7 @@ function foundry(data: readonly Stored[], provider: Provider = {}) {
                 Effect.scoped(
                     Effect.gen(function* () {
                         const source = objectType === "User" ? (yield* directory()).backend : backend;
-                        return yield* source.query(request);
+                        return yield* readObjects(source, request);
                     })
                 ).pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
             );
@@ -351,7 +351,7 @@ test("a rejected sort after the missing rows shares their budget and counts ever
     });
     const request = objectSubset("Task", query);
     const snapshot = await Effect.runPromise(
-        f.backend.query(request).pipe(Effect.provideService(Tracer.Tracer, tracer))
+        readObjects(f.backend, request).pipe(Effect.provideService(Tracer.Tracer, tracer))
     );
     const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, snapshot));
     expect(resolved.snapshot.rows.map((row) => row.key)).toEqual(f.expected(query));
@@ -381,7 +381,7 @@ test("a sort rejected between pages charges rows discarded before the fallback",
     };
     const query = { orderBy: [by("title")], limit: 5 };
     const fits = read(7);
-    const snapshot = await Effect.runPromise(fits.backend.query(objectSubset("Task", query)));
+    const snapshot = await Effect.runPromise(readObjects(fits.backend, objectSubset("Task", query)));
     expect(snapshot.rows).toHaveLength(5);
     expect(snapshot.fetchedRows).toBe(7);
     expect(fits.read()).toBe(7);
@@ -611,7 +611,7 @@ test("without limits a page after an emoji reads the rows before it again, says 
     const load = async (query: Query) => {
         const request = objectSubset("Task", query);
         const snapshot = await Effect.runPromise(
-            f.backend.query(request).pipe(Effect.provide(Logger.layer([logger])))
+            readObjects(f.backend, request).pipe(Effect.provide(Logger.layer([logger])))
         );
         const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, snapshot));
         return resolved.snapshot.rows.map((row) => row.key);
@@ -880,7 +880,7 @@ test("the public Foundry constructors enforce independent limits for project and
                     egress: { fetch: vi.fn(), createWebSocket: vi.fn() },
                     ...limits,
                 });
-                yield* directory.query(objectSubset("FoundryUser", { limit: 5 }));
+                yield* readObjects(directory, objectSubset("FoundryUser", { limit: 5 }));
                 return backend.readLimits;
             })
         );

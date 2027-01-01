@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { Type } from "@party-stack/ontology-spec";
@@ -60,7 +60,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
             name: "upstream",
             sourceId: "stable-upstream",
             supportsIdempotency: true,
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 compileObjectSubset(ir, request).pipe(
                     Effect.map((subset) => ({
                         rows: evaluateQuery(
@@ -69,7 +69,8 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
                         ),
                         complete: true,
                     }))
-                ),
+                )
+            ),
             applyAction: () =>
                 Effect.fail(
                     new BackendError({

@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
@@ -257,7 +258,7 @@ for (const sqlite of [false, true])
 
         it("journals auth transactions as one batch and persists that history across backend reconstruction", async () => {
             const { adapter, backend, runtime, tables, namespace, owner } = await setup(sqlite);
-            const before = await runtime.runPromise(backend.query(objectSubset("Person")));
+            const before = await runtime.runPromise(readObjects(backend, objectSubset("Person")));
             let id = "";
             await adapter.transaction(async (tx) => {
                 const row = await tx.create<{ id: string }>({ model: "user", data: user() });
@@ -303,7 +304,7 @@ for (const sqlite of [false, true])
 
         it("rolls back every callback write and rejects a transaction handle used after settlement", async () => {
             const { adapter, backend, runtime } = await setup(sqlite);
-            const before = await runtime.runPromise(backend.query(objectSubset("Person")));
+            const before = await runtime.runPromise(readObjects(backend, objectSubset("Person")));
             let transaction!: Parameters<Parameters<typeof adapter.transaction>[0]>[0];
             const marker = new Error("rollback fixture");
             await expect(

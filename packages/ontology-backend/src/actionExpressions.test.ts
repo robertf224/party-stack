@@ -15,7 +15,7 @@ import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 import { actionExpressions, executeAction, resolveReadActionParameters } from "./actions.js";
 import { BackendError } from "./errors.js";
-import { executeQuery } from "./query.js";
+import { readObjects, executeQuery } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OwnedTransaction } from "./owned.js";
@@ -790,7 +790,7 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
                     _tag: "Failure",
                     failure: { kind: "InvalidRequest" },
                 });
-                expect((yield* backend.query(objectSubset("Result"))).rows).toEqual([]);
+                expect((yield* readObjects(backend, objectSubset("Result"))).rows).toEqual([]);
                 expect((yield* backend.changes!.pull({})).commits).toEqual([]);
                 expect(
                     (yield* backend.applyAction({
@@ -799,7 +799,9 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
                         parameters: { n: 3, text: "", flag: false },
                     })).outcome
                 ).toBe("committed");
-                expect((yield* backend.query(objectSubset("Result"))).rows.map((r) => r.value)).toEqual([
+                expect(
+                    (yield* readObjects(backend, objectSubset("Result"))).rows.map((r) => r.value)
+                ).toEqual([
                     { id: "first", value: 3 },
                     { id: "second", value: 4 },
                 ]);
@@ -972,7 +974,9 @@ test("an executing action reads its own earlier writes through the transaction",
                     name: "test",
                     parameters: { project: "one", other: "two" },
                 });
-                const rows = (yield* backend.query(objectSubset("Project"))).rows.map((row) => row.value);
+                const rows = (yield* readObjects(backend, objectSubset("Project"))).rows.map(
+                    (row) => row.value
+                );
                 expect(rows).toEqual([
                     { id: "one", title: "Renamed", status: "open" },
                     // The default resolved before the write; the step's own lookup saw it.

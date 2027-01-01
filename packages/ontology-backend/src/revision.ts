@@ -2,7 +2,7 @@ import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileUpgradePlan, supportedRevision } from "@party-stack/ontology-storage/module";
 import { Context, Effect, Schema } from "effect";
 import { BackendError } from "./errors.js";
-import { makeOntologyBackend, objectDocument, objectRead, queryHandler } from "./query.js";
+import { readObjects, objectExecutor, makeOntologyBackend, objectDocument, objectRead } from "./query.js";
 import { resolveSubsetSnapshot } from "./subset.js";
 import type { ActionReceipt, OntologyBackendService } from "./index.js";
 import type { OwnedStorageService } from "./owned.js";
@@ -183,26 +183,28 @@ export const revisionBinding = Effect.fn("OwnedBackend.atRevision")(function* (
         ir,
         context,
         watch: backend.changes?.watch && (() => backend.changes!.watch),
-        scan: Effect.fnUntraced(function* (selection, _columns, allowance) {
-            const view = plan.previousView(selection.from.source.objectType);
-            const translated = yield* Effect.try({
-                try: () => objectRead(plan.translateQuery(objectDocument(selection))),
-                catch: () => mismatch("No reversible query for the requested revision."),
-            });
-            if (!view || !translated)
-                return yield* mismatch("No reversible query for the requested revision.");
-            const request = translated.subset;
-            const answer = yield* backend.query(request, { readLimits: allowance?.limits });
-            const { snapshot } = yield* resolveSubsetSnapshot(current.ir, request, answer);
-            return yield* Effect.try({
-                try: () => ({
-                    complete: snapshot.complete,
-                    rows: snapshot.rows.map(({ key, value }) => ({ key, value: view.read(value) })),
-                    fetchedRows: answer.fetchedRows,
-                }),
-                catch: () => mismatch("A current row cannot be represented in the requested revision."),
-            });
-        }),
+        execute: objectExecutor(
+            Effect.fnUntraced(function* (selection, _columns, allowance) {
+                const view = plan.previousView(selection.from.source.objectType);
+                const translated = yield* Effect.try({
+                    try: () => objectRead(plan.translateQuery(objectDocument(selection))),
+                    catch: () => mismatch("No reversible query for the requested revision."),
+                });
+                if (!view || !translated)
+                    return yield* mismatch("No reversible query for the requested revision.");
+                const request = translated.subset;
+                const answer = yield* readObjects(backend, request, { readLimits: allowance?.limits });
+                const { snapshot } = yield* resolveSubsetSnapshot(current.ir, request, answer);
+                return yield* Effect.try({
+                    try: () => ({
+                        complete: snapshot.complete,
+                        rows: snapshot.rows.map(({ key, value }) => ({ key, value: view.read(value) })),
+                        fetchedRows: answer.fetchedRows,
+                    }),
+                    catch: () => mismatch("A current row cannot be represented in the requested revision."),
+                });
+            })
+        ),
         applyAction: Effect.fnUntraced(function* (invocation) {
             const { next, encoded } = yield* Effect.try({
                 try: () => ({
@@ -242,10 +244,7 @@ export const revisionBinding = Effect.fn("OwnedBackend.atRevision")(function* (
         context,
         backend: {
             ...adapter,
-            query: queryHandler(
-                (document, settings) => storage.read(() => adapter.query(document, settings)),
-                (selection, settings) => storage.read(() => adapter.query(selection, settings))
-            ),
+            execute: (document, settings) => storage.read(() => adapter.execute(document, settings)),
         },
     };
 });

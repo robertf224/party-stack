@@ -9,6 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodePlatform } from "@party-stack/node-runtime";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -60,7 +61,7 @@ const benchmark = Effect.gen(function* () {
     record("generateAndStore", load);
     let expected = Array.from({ length: limit }, (_, i) => data.key("Task", count - 1 - i));
     const read = Effect.gen(function* () {
-        const value = yield* backend.query(board.document);
+        const value = yield* queryData(backend, board.document);
         deepStrictEqual(
             (board.unwrap(value) as readonly { Id: string }[]).map((row) => row.Id),
             expected
@@ -125,7 +126,7 @@ const benchmark = Effect.gen(function* () {
     });
     yield* displace("refresh", 0);
     const prepare = performance.now();
-    const subset = yield* backend.query(selection);
+    const subset = yield* readObjects(backend, selection);
     record("subsetRead", prepare);
     deepStrictEqual(
         subset.rows.map((row) => row.key),

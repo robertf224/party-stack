@@ -1,5 +1,7 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { provide } from "@party-stack/ontology-spec";
 import { type StateActionContext, implementation, schema as s, egress } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import {
@@ -73,19 +75,22 @@ const imp = egress("https://messages.example", { methods: ["POST"], pathPrefix: 
 const graph = decodeGraph(
     encodeGraph(
         build(
-            implementation(ir, {
-                actionTypes: {
-                    save: { javascript: "code", mode: "atomic", runAs: svc },
-                    relay: {
-                        javascript: "code",
-                        mode: "effect",
-                        imports: { out: imp },
-                        runAs: svc,
+            provide(
+                implementation(ir, {
+                    actionTypes: {
+                        save: { javascript: "code", mode: "atomic", runAs: svc },
+                        relay: {
+                            javascript: "code",
+                            mode: "effect",
+                            imports: { out: s.egressReference() },
+                            runAs: svc,
+                        },
+                        fake: { javascript: "code", mode: "effect", runAs: svc },
+                        wait: { javascript: "code", mode: "effect", runAs: svc },
                     },
-                    fake: { javascript: "code", mode: "effect", runAs: svc },
-                    wait: { javascript: "code", mode: "effect", runAs: svc },
-                },
-            })
+                }),
+                { out: imp }
+            )
         )
     )
 );
@@ -121,6 +126,21 @@ const launch = Effect.fnUntraced(function* () {
                     if (ctx.user !== svc) throw new Error("Expected the relay service user.");
                     const row = await ctx.transaction((tx) => tx.get("Entry", id as string));
                     const text = await ctx.encrypted.decrypt(row!.data as Encrypted<string>);
+                    if (id === "contended") {
+                        // This is an optimistic read set. No storage transaction
+                        // can be held while the call is in flight.
+                        return ctx.transaction(async (tx) => {
+                            await tx.get("Entry", id);
+                            const sent = await ctx.env.out!.fetch("/messages", {
+                                method: "POST",
+                                body: text,
+                            });
+                            await Effect.runPromise(Deferred.succeed(loaded, undefined));
+                            await Effect.runPromise(Deferred.await(resume));
+                            await tx.delete("Entry", id);
+                            return sent.text();
+                        });
+                    }
                     if (id === "paused") {
                         await Effect.runPromise(Deferred.succeed(loaded, undefined));
                         await Effect.runPromise(Deferred.await(resume));
@@ -188,7 +208,7 @@ it.effect(
             expect(result.result).toBe(svc);
             expect(yield* alice.applyAction(save)).toEqual(result);
             expect(calls()).toBe(1);
-            const entries = yield* alice.query(objectSubset("Entry"));
+            const entries = yield* readObjects(alice, objectSubset("Entry"));
             expect(entries.rows.map((r) => r.value)).toEqual([{ id: "entry", owner: "alice" }]);
             expect(yield* Effect.isFailure(alice.applyAction({ ...forward, name: "fake" }))).toBe(true);
             expect((yield* alice.applyAction(forward)).result).toBe("ok");
@@ -212,6 +232,29 @@ it.effect("revoking the service after decryption prevents a new outbound request
         yield* Deferred.succeed(resume, undefined);
         expect(yield* Fiber.join(call)).toBe(true);
         expect(traffic).toEqual([]);
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect("a transaction conflict after sending a request never retries the handler", ({ expect }) =>
+    Effect.gen(function* () {
+        const { alice, traffic, loaded, resume } = yield* install;
+        const parameters = { id: "contended" };
+        yield* alice.applyAction({ ...save, parameters: { ...parameters, value: "first" } });
+        const pending = yield* alice
+            .applyAction({ ...forward, parameters })
+            .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(loaded);
+        yield* alice.applyAction({ ...save, id: "new", parameters: { ...parameters, value: "second" } });
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(pending)).toMatchObject({
+            kind: "Conflict",
+            actionOutcome: "unknown",
+            retryable: false,
+        });
+        expect(traffic).toEqual(["first"]);
+        expect((yield* readObjects(alice, objectSubset("Entry"))).rows.map((row) => row.value)).toEqual([
+            { id: "contended", owner: "alice" },
+        ]);
     }).pipe(Effect.provide(runtime))
 );
 

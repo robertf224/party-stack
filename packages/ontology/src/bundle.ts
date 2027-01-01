@@ -242,38 +242,6 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                     continue;
                 }
             }
-            if (outbound && callee === "implementation" && next === route.length - 1) {
-                // An inline destination may be directly supplied to one or
-                // more implementations. bind() already enforces a single
-                // handler identity for a shared grant.
-                const module = literal(source, args[1]);
-                validateRecord(module);
-                const slot = route[next]!;
-                let grant: Node | undefined;
-                for (const key of ["functions", "actionTypes"]) {
-                    const record = initializer(module.getProperty(key));
-                    if (!record) continue;
-                    const fields = literal(source, record);
-                    validateRecord(fields);
-                    for (const field of fields.getProperties()) {
-                        const implementation = initializer(field);
-                        if (!implementation || !Node.isObjectLiteralExpression(implementation)) continue;
-                        validateRecord(implementation);
-                        const imports = initializer(implementation.getProperty("imports"));
-                        if (!imports) continue;
-                        const bindings = literal(source, imports);
-                        validateRecord(bindings);
-                        grant = initializer(bindings.getProperty(slot));
-                        if (grant) break;
-                    }
-                    if (grant) break;
-                }
-                if (grant) {
-                    node = grant;
-                    next++;
-                    continue;
-                }
-            }
             if (["implementation", "owned", "provide"].includes(callee))
                 node = args[callee === "implementation" ? 1 : 0];
             else break;
@@ -323,7 +291,7 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
               ? adapter
               : initializer(property);
         let cleanup: Node | undefined;
-        if (action || (kind === "functions" && root && Node.isObjectLiteralExpression(root))) {
+        if (action || ((kind === "functions" || adapter) && root && Node.isObjectLiteralExpression(root))) {
             const declaration = literal(source, root);
             validateRecord(declaration);
             root = initializer(declaration.getProperty("run"));

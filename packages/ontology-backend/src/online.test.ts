@@ -14,6 +14,7 @@ import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Effect, Exit, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture, upgradeFixture } from "./testing.js";
 
@@ -41,7 +42,7 @@ const copying = Effect.fnUntraced(function* () {
 it.effect("snapshot, crash, edits, retention and atomic activation share one journal boundary", () =>
     Effect.gen(function* () {
         const { tables, options, source, upgrade } = yield* copying();
-        const prior = (yield* source.query(all)).cursor;
+        const prior = (yield* readObjects(source, all)).cursor;
         expect(yield* upgrade.advance({ limit: 2 })).toMatchObject({ phase: "copying", copiedRows: 2 });
         const pending = edit("pending", "a", "after");
         const receipt = yield* source.applyAction(pending);
@@ -75,7 +76,7 @@ it.effect("snapshot, crash, edits, retention and atomic activation share one jou
             replayedCommits: 5,
         });
         expect(yield* resumed.status).toEqual(yield* readUpgradeProgress(tables, namespace, operationId));
-        expect((yield* Effect.flip(source.query(all))).kind).toBe("SchemaMismatch");
+        expect((yield* Effect.flip(readObjects(source, all))).kind).toBe("SchemaMismatch");
         expect(Exit.isFailure(yield* Effect.exit(reopened.applyAction(edit("stale", "a", "old"))))).toBe(
             true
         );
@@ -83,7 +84,7 @@ it.effect("snapshot, crash, edits, retention and atomic activation share one jou
         expect((yield* again.advance({ desired: "active" })).phase).toBe("active");
         expect(Exit.isFailure(yield* Effect.exit(again.advance({ desired: "cancelled" })))).toBe(true);
         const current = yield* ownedFixture({ ...options, module: contentAndPins });
-        expect((yield* current.query(all)).rows.map((row) => row.value)).toEqual([
+        expect((yield* readObjects(current, all)).rows.map((row) => row.value)).toEqual([
             { id: "0", content: "before cursor", pinned: false },
             { id: "a", content: "newer", pinned: false },
         ]);
@@ -130,14 +131,14 @@ it.effect("a reservation excludes competing installers and cancellation clears o
         const resumed = yield* upgradeFixture({ ...options, ...move });
         yield* resumed.advance();
         expect((yield* resumed.advance()).phase).toBe("cancelled");
-        expect((yield* source.query(all)).rows).toHaveLength(3);
+        expect((yield* readObjects(source, all)).rows).toHaveLength(3);
         // The next operation uses the same target generation. It must not
         // inherit a row that disappeared after the abandoned copy.
         const again = yield* upgradeFixture({ ...options, ...move, operationId: "retry" });
         yield* again.advance();
         expect((yield* again.advance({ desired: "active" })).phase).toBe("active");
         const current = yield* ownedFixture({ ...options, module: contentAndPins });
-        expect((yield* current.query(all)).rows.map((r) => r.key)).toEqual(["a", "b", "c"]);
+        expect((yield* readObjects(current, all)).rows.map((r) => r.key)).toEqual(["a", "b", "c"]);
         expect((yield* readModuleState(tables, namespace))?.layout.generation).toBe(2);
     })
 );
@@ -156,9 +157,9 @@ it.effect("a checked alias can activate immediately and still handles an earlier
         yield* source.applyAction({ id: "initial", name: "create", parameters: { id: "a", body: "old" } });
         expect((yield* upgrade.advance({ desired: "active" })).phase).toBe("active");
         const current = yield* ownedFixture({ ...options, module });
-        expect((yield* current.query(all)).rows[0]!.value).toEqual({ id: "a", content: "old" });
+        expect((yield* readObjects(current, all)).rows[0]!.value).toEqual({ id: "a", content: "old" });
         yield* (yield* current.atRevision("1")).backend.applyAction(edit("offline", "a", "translated"));
-        expect((yield* current.query(all)).rows[0]!.value).toEqual({ id: "a", content: "translated" });
+        expect((yield* readObjects(current, all)).rows[0]!.value).toEqual({ id: "a", content: "translated" });
     })
 );
 
@@ -203,7 +204,7 @@ it.effect("a host can discover a stranded copy, finish a physical rename and rep
         expect(next.installation!.state.layout.objects.Note!.table).not.toBe(
             state.layout.objects.Note!.table
         );
-        expect((yield* next.query(all)).rows[0]!.value).toEqual({ id: "a", content: "new" });
+        expect((yield* readObjects(next, all)).rows[0]!.value).toEqual({ id: "a", content: "new" });
     })
 );
 
@@ -241,8 +242,10 @@ it.effect("a failed conversion rolls back a page and cannot misorder a partial v
         expect(Exit.isFailure(yield* Effect.exit(upgrade.advance({ limit: 2 })))).toBe(true);
         expect(yield* upgrade.status).toEqual(progress);
         expect(
-            (yield* source.query(objectSubset("Note", { orderBy: [{ field: field("content") }], limit: 1 })))
-                .rows[0]!.key
+            (yield* readObjects(
+                source,
+                objectSubset("Note", { orderBy: [{ field: field("content") }], limit: 1 })
+            )).rows[0]!.key
         ).toBe("0");
         yield* source.storage.transaction((tx) => tx.put("Note", { id: "2", content: "15", pinned: false }));
         const resumed = yield* upgradeFixture(target);
@@ -250,7 +253,8 @@ it.effect("a failed conversion rolls back a page and cannot misorder a partial v
         expect((yield* resumed.advance({ desired: "active" })).phase).toBe("active");
         const current = yield* ownedFixture({ ...options, module });
         expect(
-            (yield* current.query(
+            (yield* readObjects(
+                current,
                 objectSubset("Note", { orderBy: [{ field: field("priority") }], limit: 1 })
             )).rows[0]!.key
         ).toBe("1");
@@ -300,7 +304,7 @@ it.effect.prop(
             }
             expect(active).toBe(true);
             const current = yield* ownedFixture({ ...options, module: contentAndPins });
-            expect((yield* current.query(all)).rows.map((r) => r.value)).toEqual(
+            expect((yield* readObjects(current, all)).rows.map((r) => r.value)).toEqual(
                 [...oracle.keys()].sort().map((id) => ({ id, content: oracle.get(id), pinned: false }))
             );
         }),
@@ -332,7 +336,7 @@ it.effect.prop(
             }
             expect(active).toBe(true);
             const current = yield* ownedFixture({ ...options, module: contentAndPins });
-            expect((yield* current.query(all)).rows).toHaveLength(4 + commits * (limit + 1));
+            expect((yield* readObjects(current, all)).rows).toHaveLength(4 + commits * (limit + 1));
         }),
     { arbitrary: { runs: 6 } }
 );
@@ -385,7 +389,7 @@ it.effect("staged and retired attachment owners are released separately from the
         expect(yield* collect).toBe(1);
         expect(yield* blobs.read("b")).toBeUndefined();
         const current = yield* ownedFixture({ ...options, module: after });
-        expect((yield* current.query(all)).rows[0]?.value.image).toEqual({ id: "c" });
+        expect((yield* readObjects(current, all)).rows[0]?.value.image).toEqual({ id: "c" });
         yield* current.storage.transaction((tx) => tx.delete("Note", "c"));
         expect(yield* collect).toBe(0);
         expect((yield* blobs.read("c"))?.size).toBe(7);

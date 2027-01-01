@@ -48,7 +48,7 @@ it.effect(
         Effect.gen(function* () {
             const { write, options } = yield* setup;
             yield* write("during");
-            const scans = vi.spyOn(options.backend, "query");
+            const scans = vi.spyOn(options.backend, "execute");
             const scope = yield* Scope.make();
             const device = yield* makeReplica(options).pipe(Scope.provide(scope));
             expect(yield* device.get("Item", "a")).toMatchObject({ name: "before" });

@@ -1,11 +1,12 @@
 import {
+    objectResult,
+    coverageSelection,
+    readObjects,
+    queryData,
     intersectReadLimits,
-    queryHandler,
     liveQueryHandler,
     watchObjects,
     type ReadLimits,
-} from "@party-stack/ontology-backend";
-import {
     BackendError,
     classifyBackendFailure,
     projectBackendError,
@@ -129,7 +130,7 @@ export const bindingReader = (
     ir: ir,
     loadSubset: (type, query) => {
         const subset = objectSubset(type, query);
-        return backend.query(subset, { readLimits }).pipe(
+        return readObjects(backend, subset, { readLimits }).pipe(
             Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, subset, snapshot)),
             Effect.flatMap(({ snapshot }) =>
                 snapshot.complete
@@ -524,84 +525,86 @@ const project = Effect.fnUntraced(function* (
             ?.filter((a) => ir.actionTypes.some((t) => t.name === a.name))
             .map(({ access, ...rest }) => (supports && access ? { ...rest, access } : rest)),
 
-        query: queryHandler(
-            (document, settings) =>
-                expose(
-                    "query",
-                    // The owned planner must bind all native and residual work
-                    // in one snapshot. Do not re-enter storage from its reader.
-                    storage && supports
-                        ? backend.query(document, settings)
-                        : withRead(
-                              Effect.fnUntraced(function* (source) {
-                                  const view = yield* policyView(source, context);
-                                  const snapshot = storage && view.forSnapshotQuery(ir);
-                                  const readLimits = intersectReadLimits(
-                                      backend.readLimits,
-                                      settings?.readLimits
-                                  );
-                                  const plan = {
-                                      reader: boundedReader(snapshot ?? { ...view.reader, ir }, readLimits),
-                                      context: definition.context,
-                                      inputs: settings?.inputs,
-                                      canReadProperty: snapshot ? undefined : view.canReadProperty,
-                                  };
-                                  if (!supports)
-                                      return yield* executeQuery(document, plan).pipe(
-                                          Effect.map((r) => r.value)
+        execute: (document, settings) => {
+            if (settings?.coverage)
+                return coverageSelection(document, settings).pipe(
+                    Effect.flatMap((request) => {
+                        return expose(
+                            "loadSubset",
+                            withRead(
+                                Effect.fnUntraced(function* (source) {
+                                    // Paths outside the projected schema are unavailable, without exposing validation details.
+                                    const subset = yield* compileObjectSubset(ir, request, context).pipe(
+                                        Effect.mapError((error) =>
+                                            error.kind === "InvalidRequest"
+                                                ? unavailable("loadSubset")
+                                                : error
+                                        )
+                                    );
+                                    return yield* policyView(source, context).pipe(
+                                        Effect.flatMap((view) =>
+                                            boundedReader(
+                                                view.reader,
+                                                intersectReadLimits(backend.readLimits, settings?.readLimits)
+                                            ).loadSubset(subset.objectType, subset.query)
+                                        ),
+                                        Effect.map((rows) => ({ rows, complete: true }))
+                                    );
+                                }),
+                                objectDocument(request),
+                                settings?.readLimits
+                            )
+                        );
+                    }),
+                    Effect.map((snapshot) => objectResult(snapshot))
+                );
+            return expose(
+                "query",
+                // The owned planner must bind all native and residual work
+                // in one snapshot. Do not re-enter storage from its reader.
+                storage && supports
+                    ? queryData(backend, document, settings)
+                    : withRead(
+                          Effect.fnUntraced(function* (source) {
+                              const view = yield* policyView(source, context);
+                              const snapshot = storage && view.forSnapshotQuery(ir);
+                              const readLimits = intersectReadLimits(
+                                  backend.readLimits,
+                                  settings?.readLimits
+                              );
+                              const plan = {
+                                  reader: boundedReader(snapshot ?? { ...view.reader, ir }, readLimits),
+                                  context: definition.context,
+                                  inputs: settings?.inputs,
+                                  canReadProperty: snapshot ? undefined : view.canReadProperty,
+                              };
+                              if (!supports)
+                                  return yield* executeQuery(document, plan).pipe(Effect.map((r) => r.value));
+                              return yield* executeQuery(document, {
+                                  ...plan,
+                                  canReadProperty: undefined,
+                                  pushdown: (fragment, inputs) => {
+                                      if (supports(fragment).execute !== "exact") return;
+                                      // A group adapter can decline an individual expression.
+                                      // Evaluate just that fragment under the same visibility
+                                      // and budget. Never retry a denial or a failed read.
+                                      return queryData(backend, fragment, { inputs, readLimits }).pipe(
+                                          Effect.catch((error) =>
+                                              error.kind === "NotImplemented"
+                                                  ? executeQuery(fragment, plan).pipe(
+                                                        Effect.map((r) => r.value)
+                                                    )
+                                                  : Effect.fail(error)
+                                          )
                                       );
-                                  return yield* executeQuery(document, {
-                                      ...plan,
-                                      canReadProperty: undefined,
-                                      pushdown: (fragment, inputs) => {
-                                          if (supports(fragment).execute !== "exact") return;
-                                          // A group adapter can decline an individual expression.
-                                          // Evaluate just that fragment under the same visibility
-                                          // and budget. Never retry a denial or a failed read.
-                                          return backend
-                                              .query(fragment, { inputs, readLimits })
-                                              .pipe(
-                                                  Effect.catch((error) =>
-                                                      error.kind === "NotImplemented"
-                                                          ? executeQuery(fragment, plan).pipe(
-                                                                Effect.map((r) => r.value)
-                                                            )
-                                                          : Effect.fail(error)
-                                                  )
-                                              );
-                                      },
-                                  }).pipe(Effect.map((r) => r.value));
-                              }),
-                              document,
-                              settings?.readLimits
-                          )
-                ),
-            (request, settings) =>
-                expose(
-                    "loadSubset",
-                    withRead(
-                        Effect.fnUntraced(function* (source) {
-                            // Paths outside the projected schema are unavailable, without exposing validation details.
-                            const subset = yield* compileObjectSubset(ir, request, context).pipe(
-                                Effect.mapError((error) =>
-                                    error.kind === "InvalidRequest" ? unavailable("loadSubset") : error
-                                )
-                            );
-                            return yield* policyView(source, context).pipe(
-                                Effect.flatMap((view) =>
-                                    boundedReader(
-                                        view.reader,
-                                        intersectReadLimits(backend.readLimits, settings?.readLimits)
-                                    ).loadSubset(subset.objectType, subset.query)
-                                ),
-                                Effect.map((rows) => ({ rows, complete: true }))
-                            );
-                        }),
-                        objectDocument(request),
-                        settings?.readLimits
-                    )
-                )
-        ),
+                                  },
+                              }).pipe(Effect.map((r) => r.value));
+                          }),
+                          document,
+                          settings?.readLimits
+                      )
+            ).pipe(Effect.map((data) => ({ data })));
+        },
         applyAction: (request) =>
             expose(
                 request.name,
@@ -840,7 +843,7 @@ const project = Effect.fnUntraced(function* (
                                       );
                                   });
                                   const stream = yield* input.guard ? input.guard.run(acquire) : acquire;
-                                  yield* projected.query(subset);
+                                  yield* readObjects(projected, subset);
                                   return recheck(stream).pipe(
                                       Stream.mapError((error) => projectFailure("watchSubset", error))
                                   );
@@ -979,7 +982,7 @@ const project = Effect.fnUntraced(function* (
           }
         : undefined;
     const live =
-        observe && incremental && liveProjection(observe, projected.query, projectionBinding, incremental);
+        observe && incremental && liveProjection(observe, projected.execute, projectionBinding, incremental);
     // Preserve the provider's ordinary planning for a direct read. Its
     // private watch feeds the enclosing composition only when needed.
     const maintained = (storage || inputs) && live?.liveQuery;
@@ -1014,8 +1017,12 @@ const project = Effect.fnUntraced(function* (
                             recheck(view).pipe(Stream.mapError((error) => projectFailure("liveQuery", error)))
                         );
                     }),
-                replication &&
-                    ((document, settings) =>
+                replication && {
+                    acknowledge: {
+                        committed: (position) =>
+                            expose("acknowledge", replication.liveQuery.acknowledge!.committed!(position)),
+                    },
+                    open: (document, settings) =>
                         expose(
                             "liveQuery",
                             replication.liveQuery(document, settings).pipe(
@@ -1027,12 +1034,9 @@ const project = Effect.fnUntraced(function* (
                                         expose("acknowledge", opened.acknowledge(position)),
                                 }))
                             )
-                        ))
+                        ),
+                }
             ),
-        acknowledgeDelivery: replication && {
-            committed: (position) =>
-                expose("acknowledge", replication.acknowledgeDelivery.committed(position)),
-        },
     };
     // Only the host can create this session. Its data and outbox are already
     // scoped to the authenticated caller's projected upstream. A raw adapter
@@ -1040,7 +1044,7 @@ const project = Effect.fnUntraced(function* (
     let serving = visibleBackend;
     if (execution === "private-replica") {
         const parent = backend.speculative;
-        const acknowledge = backend.acknowledgeDelivery?.speculative;
+        const acknowledge = backend.liveQuery?.acknowledge?.speculative;
         const open = backend.liveQuery;
         if (!parent || !open || !acknowledge || input.ir.policy || !input.guard || input.surface !== input.ir)
             return yield* unavailable("replica");
@@ -1054,21 +1058,24 @@ const project = Effect.fnUntraced(function* (
                 submit: (...args) => expose("submit", parent.submit(...args)),
                 acknowledge: (...args) => expose("acknowledge", parent.acknowledge(...args)),
             },
-            liveQuery: liveQueryHandler(undefined, (document, settings) => {
-                if (!settings.delivery.client) return Effect.fail(unavailable("liveQuery"));
-                return expose(
-                    "liveQuery",
-                    open(document, settings).pipe(
-                        Effect.map((stream) => ({
-                            frames: recheck(stream.frames).pipe(
-                                Stream.mapError((error) => projectFailure("liveQuery", error))
-                            ),
-                            acknowledge: (position) => expose("acknowledge", stream.acknowledge(position)),
-                        }))
-                    )
-                );
+            liveQuery: liveQueryHandler(undefined, {
+                acknowledge: { speculative: (position) => expose("acknowledge", acknowledge(position)) },
+                open: (document, settings) => {
+                    if (!settings.delivery.client) return Effect.fail(unavailable("liveQuery"));
+                    return expose(
+                        "liveQuery",
+                        open(document, settings).pipe(
+                            Effect.map((stream) => ({
+                                frames: recheck(stream.frames).pipe(
+                                    Stream.mapError((error) => projectFailure("liveQuery", error))
+                                ),
+                                acknowledge: (position) =>
+                                    expose("acknowledge", stream.acknowledge(position)),
+                            }))
+                        )
+                    );
+                },
             }),
-            acknowledgeDelivery: { speculative: (position) => expose("acknowledge", acknowledge(position)) },
         };
     }
     // Check the published, policy-filtered row on every use. A source may be a

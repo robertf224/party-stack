@@ -1,7 +1,6 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { BackendError } from "@party-stack/ontology-backend";
-import { liveQueryHandler } from "@party-stack/ontology-backend";
+import { readObjects, BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -222,7 +221,7 @@ test("worker composition serves during delayed acquisition and releases its open
                 // Describe and finite helpers must resolve the same late-bound facade.
                 expect(source.description).not.toHaveProperty("query");
                 expect(source.ir).toEqual(ir);
-                expect((yield* source.backend.query(objectSubset("Counter"))).rows).toMatchObject([
+                expect((yield* readObjects(source.backend, objectSubset("Counter"))).rows).toMatchObject([
                     { key: "one", value: { id: "one", count: 1 } },
                 ]);
                 expect(
@@ -339,7 +338,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                     },
                 ]);
                 expect(client.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id"]);
-                expect((yield* client.backend.query(objectSubset("Counter"))).rows).toEqual([
+                expect((yield* readObjects(client.backend, objectSubset("Counter"))).rows).toEqual([
                     { key: "one", value: { id: "one" } },
                 ]);
                 const result = yield* Effect.result(
@@ -349,7 +348,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 yield* client.operations.deleteLocalData;
                 expect(internalCalls).toBe(1);
                 expect(
-                    (yield* backend.query(objectSubset("Counter"))).rows.map((row) => row.value.count)
+                    (yield* readObjects(backend, objectSubset("Counter"))).rows.map((row) => row.value.count)
                 ).toEqual([42, 42]);
             })
         )
@@ -483,9 +482,9 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                     // Session-only ports have no finite read handler. The ordinary RPC error
                     // is sufficient and must leave speculative synchronization available.
                     expect(source.description).not.toHaveProperty("query");
-                    expect(yield* Effect.result(source.backend.query(objectSubset("Counter")))).toMatchObject(
-                        { _tag: "Failure", failure: { kind: "NotImplemented" } }
-                    );
+                    expect(
+                        yield* Effect.result(readObjects(source.backend, objectSubset("Counter")))
+                    ).toMatchObject({ _tag: "Failure", failure: { kind: "NotImplemented" } });
                     expect(source.backend.speculative).toBeDefined();
                     const tab = yield* makeReplica({
                         namespace,
@@ -510,7 +509,7 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                     ["action"]
                 );
                 expect((yield* second!.get("Counter", "one"))?.count).toBe(2);
-                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+                expect((yield* readObjects(backend, objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
                 yield* owner.syncOnce;
                 for (const tab of tabs) {
                     yield* tab.syncOnce;
@@ -546,18 +545,20 @@ test("closing one port releases its demands without closing the shared source", 
                     sourceId: parent.sourceId,
                     ...replicaSessions(parent),
                 };
-                const liveQuery = liveQueryHandler(binding.liveQuery, (...args) =>
-                    Effect.gen(function* () {
-                        yield* Effect.acquireRelease(
-                            Effect.sync(() => leases++),
-                            () =>
-                                Effect.sync(() => {
-                                    leases--;
-                                })
-                        );
-                        return yield* binding.liveQuery(...args);
-                    })
-                );
+                const liveQuery = liveQueryHandler(binding.liveQuery, {
+                    acknowledge: binding.liveQuery?.acknowledge ?? {},
+                    open: (...args) =>
+                        Effect.gen(function* () {
+                            yield* Effect.acquireRelease(
+                                Effect.sync(() => leases++),
+                                () =>
+                                    Effect.sync(() => {
+                                        leases--;
+                                    })
+                            );
+                            return yield* binding.liveQuery(...args);
+                        }),
+                });
                 const firstScope = yield* Scope.make();
                 const first = yield* Scope.provide(
                     openPort({ backend: { ...binding, liveQuery } }),

@@ -1,3 +1,4 @@
+import { queryData } from "@party-stack/ontology-backend";
 import { maintainFromStorage } from "@party-stack/ontology-backend/owned";
 import { durableSelection, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
 import {
@@ -53,7 +54,12 @@ export function ownedDocument<Row>(
     targetedReads: boolean,
     authorized?: QueryMaintenance
 ): ObservedQuery<Row> {
-    const { read, watch } = planRead(backend.query, owner.storage.ir, document, project);
+    const { read, watch } = planRead(
+        (doc, options) => queryData(backend, doc, options),
+        owner.storage.ir,
+        document,
+        project
+    );
     const root = document.select[0];
     const local =
         backend === owner && !owner.readLimits && !owner.storage.ir.context && !owner.storage.ir.policy;

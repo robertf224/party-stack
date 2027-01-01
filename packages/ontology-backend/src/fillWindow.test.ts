@@ -2,7 +2,7 @@ import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { cursorOf, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
-import { objectDocument, makeOntologyBackend } from "./query.js";
+import { objectExecutor, readObjects, queryData, objectDocument, makeOntologyBackend } from "./query.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { Query, Row } from "@party-stack/ontology-storage";
 
@@ -46,14 +46,17 @@ test("finite budgets keep exact key lookups unpaged but probe a widened scan", a
                     watch: "unsupported",
                 };
             },
-            scan: (part) =>
+            execute: objectExecutor((part) =>
                 Effect.sync(() => {
                     expect(part.page?.limit).toBe(widen ? 3 : undefined);
                     expect(!!part.where).toBe(!widen);
                     return { rows: [], complete: true };
-                }),
+                })
+            ),
         });
-        await Effect.runPromise(backend.query(objectSubset("Task", { where: eq(field("id"), "t0001") })));
+        await Effect.runPromise(
+            readObjects(backend, objectSubset("Task", { where: eq(field("id"), "t0001") }))
+        );
     }
 });
 
@@ -66,7 +69,7 @@ function looseProvider(underreport = false) {
         name: "loose",
         sourceId: "loose",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map(({ query = {} }) => {
                     requests.push(query);
@@ -82,7 +85,8 @@ function looseProvider(underreport = false) {
                             : {}),
                     };
                 })
-            ),
+            )
+        ),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
     });
@@ -96,7 +100,7 @@ test("a window answered from a looser filter is filled from where the provider s
         orderBy: [{ field: field("id") }],
         limit: 20,
     });
-    const snapshot = await Effect.runPromise(backend.query(request));
+    const snapshot = await Effect.runPromise(readObjects(backend, request));
     expect(snapshot.scannedThrough).toBeUndefined();
     const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, snapshot));
     expect(resolved.snapshot.rows.map((row) => row.key)).toEqual(
@@ -127,10 +131,10 @@ test.each([false, true])(
                 const { backend, requests } = looseProvider(underreport);
                 const settings = { readLimits: { maxOverfetchFactor: 9, maxUnboundedRows } };
                 const run = projection
-                    ? backend
-                          .query(objectDocument(request), settings)
-                          .pipe(Effect.map(({ rows }) => (rows as unknown[]).length))
-                    : backend.query(request, settings).pipe(
+                    ? queryData(backend, objectDocument(request), settings).pipe(
+                          Effect.map(({ rows }) => (rows as unknown[]).length)
+                      )
+                    : readObjects(backend, request, settings).pipe(
                           Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot)),
                           Effect.map((resolved) => resolved.snapshot.rows.length)
                       );
@@ -154,9 +158,9 @@ test("a source that runs out ends the window with every match it has", async () 
         limit: 500,
     });
     const resolved = await Effect.runPromise(
-        backend
-            .query(request)
-            .pipe(Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot)))
+        readObjects(backend, request).pipe(
+            Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot))
+        )
     );
     expect(resolved.snapshot.rows).toHaveLength(100);
     expect(requests.at(-1)?.after).toBeDefined();
@@ -173,7 +177,7 @@ test("a cursor the source cannot apply still starts the window after it, however
         name: "cursor",
         sourceId: "cursor",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map(({ query = {} }) => {
                     requests.push(query);
@@ -185,7 +189,8 @@ test("a cursor the source cannot apply still starts the window after it, however
                         ...(loose ? { scannedThrough: cursorOf(page.at(-1)!, { orderBy }) } : {}),
                     };
                 })
-            ),
+            )
+        ),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
     });
@@ -193,9 +198,9 @@ test("a cursor the source cannot apply still starts the window after it, however
         requests.length = 0;
         const request = objectSubset("Task", query);
         const resolved = await Effect.runPromise(
-            backend
-                .query(request)
-                .pipe(Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot)))
+            readObjects(backend, request).pipe(
+                Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot))
+            )
         );
         return resolved.snapshot.rows.map((row) => row.key);
     };

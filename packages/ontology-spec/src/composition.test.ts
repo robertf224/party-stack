@@ -180,24 +180,27 @@ it("types a closed app projection with the original values and key", () => {
 it("only a function's own fixed egress names enter its typed environment", () => {
     const signature = s.functionSignature({ parameters: {}, returnType: s.string() });
     const ontology = s.ontology({ id: "example", functions: { clock: signature, offline: signature } });
-    const example = implementation(ontology, {
-        imports: { home },
-        functions: {
-            clock: {
-                imports: { time: egress("https://clock.example") },
-                run: async (_, { env, ontology }) => {
-                    expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
-                    const remote = await ontology.egress.open(env.time);
-                    return (await remote.fetch("/now")).text();
+    const example = provide(
+        implementation(ontology, {
+            imports: { home },
+            functions: {
+                clock: {
+                    imports: { time: s.egressReference() },
+                    run: async (_, { env, ontology }) => {
+                        expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
+                        const remote = await ontology.egress.open(env.time);
+                        return (await remote.fetch("/now")).text();
+                    },
+                },
+                offline: (_, { env, ontology }) => {
+                    expectTypeOf<keyof typeof env>().toEqualTypeOf<"home">();
+                    expectTypeOf(ontology.egress.open).toBeFunction();
+                    return "offline";
                 },
             },
-            offline: (_, { env, ontology }) => {
-                expectTypeOf<keyof typeof env>().toEqualTypeOf<"home">();
-                expectTypeOf(ontology.egress.open).toBeFunction();
-                return "offline";
-            },
-        },
-    });
+        }),
+        { time: egress("https://clock.example") }
+    );
     expect(requirements(example)).toEqual([["home"]]);
     // @ts-expect-error A separate permissions map cannot grant access.
     expect(() => implementation(ontology, { egress: { typo: ["time"] } })).toThrow(/imports/);
@@ -282,10 +285,14 @@ it("disambiguates imported names without changing the versioned provider contrac
 it("binds a dynamic adapter to each export independently", () => {
     const source = { javascript: "export default () => {}" };
     const options = { imports: { api: s.egressReference() } };
-    const template = adapter(source, options);
+    const template = adapter({ imports: options.imports, run: source });
     expectTypeOf(template.parameters).toEqualTypeOf<Readonly<typeof options.imports>>();
-    expect(packageExport("primary", template)).toEqual(adapter("primary", source, options));
-    expect(packageExport("secondary", template)).toEqual(adapter("secondary", source, options));
+    expect(packageExport("primary", template)).toEqual(
+        adapter("primary", { imports: options.imports, run: source })
+    );
+    expect(packageExport("secondary", template)).toEqual(
+        adapter("secondary", { imports: options.imports, run: source })
+    );
     expect(template).not.toHaveProperty("ontology");
     expect(() => packageExport(" ", template)).toThrow(/ontology ID/);
     // @ts-expect-error Adapter options require a record of imports.
@@ -294,10 +301,12 @@ it("binds a dynamic adapter to each export independently", () => {
 
 it("adapters distinguish fixed imports from typed inputs to a future instance", () => {
     const service = egress("https://contacts.example", { methods: ["GET"], pathPrefix: "/customers" });
-    const remote = adapter(home, "directory", { imports: { service } });
+    const remote = provide(adapter(home, { imports: { service: s.egressReference() }, run: "directory" }), {
+        service,
+    });
     expect(remote.bindings.service).toEqual(service);
     expect(requirements(remote)).toEqual([]);
-    const template = adapter(home, "directory", { imports: { service: s.egressReference() } });
+    const template = adapter(home, { imports: { service: s.egressReference() }, run: "directory" });
     expect(template.bindings).toEqual({});
     expect(template.parameters).toEqual({ service: s.egressReference() });
     // @ts-expect-error A list of names is not an import.
@@ -310,7 +319,7 @@ it("binds dynamic references to providers at assembly and handles at instance cr
     const imports = { data: s.ontologyReference() };
     expectTypeOf<ModuleArguments<typeof imports>["data"]>().toEqualTypeOf<ModuleProvider>();
     expectTypeOf<ModuleInputs<typeof imports>["data"]>().toEqualTypeOf<ModuleProvider>();
-    const provider = adapter(home, "remote", { imports });
+    const provider = adapter(home, { imports: imports, run: "remote" });
     const handle = { ontology: "directory", id: "1" };
     const data = { name: "data", value: Expression.literal({ value: handle }) };
     expect(createOntology(provider, { data: handle })[exprIr]).toEqual(
@@ -321,9 +330,13 @@ it("binds dynamic references to providers at assembly and handles at instance cr
 });
 
 it("instance arguments follow the adapter through a cache and exclude fixed bindings", () => {
-    const remote = adapter(home, "remote", {
-        imports: { api: s.egressReference(), server: s.string(), status: egress("https://public.example") },
-    });
+    const remote = provide(
+        adapter(home, {
+            imports: { api: s.egressReference(), server: s.string(), status: s.egressReference() },
+            run: "remote",
+        }),
+        { status: egress("https://public.example") }
+    );
     const data = provide(cachedProxy(home), { upstream: remote });
     const api = { egress: "account" } as const;
     const ref = createOntology(data, { api, server: "test" });
@@ -359,16 +372,24 @@ it("functions and actions receive only their declared runtime grants", () => {
         actionTypes: { sync: s.actionType({ parameters: {} }) },
     });
     const supplied = egress("https://example.org");
-    const handler = implementation(calendar, {
-        functions: { next: { imports: { api: s.egressReference(), clock: supplied }, run: () => "soon" } },
-        actionTypes: {
-            sync: {
-                mode: "effect",
-                imports: { submit: s.egressReference({ methods: ["POST"] }) },
-                run: () => {},
+    const handler = provide(
+        implementation(calendar, {
+            functions: {
+                next: {
+                    imports: { api: s.egressReference(), clock: s.egressReference() },
+                    run: () => "soon",
+                },
             },
-        },
-    });
+            actionTypes: {
+                sync: {
+                    mode: "effect",
+                    imports: { submit: s.egressReference() },
+                    run: () => {},
+                },
+            },
+        }),
+        { clock: supplied }
+    );
     const api = { egress: "source" } as const;
     const submit = { egress: "target" } as const;
     expect(handler.bindings).toEqual({ clock: supplied });
@@ -383,8 +404,9 @@ it("functions and actions receive only their declared runtime grants", () => {
     createOntology(handler, { api, submit, clock: api });
     expect(() =>
         implementation(calendar, {
+            // @ts-expect-error A declaration cannot install an outbound destination.
             functions: { next: { imports: { api: supplied }, run: () => "soon" } },
             actionTypes: { sync: { mode: "effect", imports: { api: s.egressReference() }, run: () => {} } },
         })
-    ).toThrow(/Ambiguous/);
+    ).toThrow(/provide/);
 });

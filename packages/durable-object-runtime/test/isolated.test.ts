@@ -1,3 +1,4 @@
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -254,7 +255,8 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
                     parameters: { callbackUrl: redirectUrl + "?code=once&state=" + state },
                 });
                 const key = (finish.result as { connectionId: string }).connectionId;
-                const accounts = alice.backend.query(
+                const accounts = queryData(
+                    alice.backend,
                     objectDocument(objectSubset("OAuthConnection"), ["access"])
                 );
                 expect((yield* accounts).rows).toEqual([{ access: undefined }]);
@@ -357,7 +359,7 @@ it("a separately installed connector discovers a definition through a scoped gra
             expect(yield* Effect.isFailure(attach("v2", { ...selected, release: "wrong" }))).toBe(true);
             yield* attach("v2", selected);
             const read = Effect.gen(function* () {
-                const result = yield* app.backend.query({
+                const result = yield* queryData(app.backend, {
                     select: [
                         sub("all", {
                             from: { source: { objectType: "Source" }, binding: "s" },
@@ -372,7 +374,9 @@ it("a separately installed connector discovers a definition through a scoped gra
             const first = yield* app.open(ref);
             const second = yield* app.open(ref);
             expect(first.ir.objectTypes.map((o) => o.name)).toEqual(["Person"]);
-            expect((yield* second.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("guest-1:ok");
+            expect((yield* readObjects(second.backend, objectSubset("Person"))).rows[0]?.key).toBe(
+                "guest-1:ok"
+            );
             expect(calls).toEqual(["/data/v2/type", "/data/v2/items"]);
             const impl = provider.nodes[provider.root]!.implementation;
             if (impl.kind !== "adapter" || !("artifact" in impl))
@@ -380,33 +384,29 @@ it("a separately installed connector discovers a definition through a scoped gra
             const code = provider.artifacts![impl.artifact]!;
             if (typeof code !== "string") throw new Error("expected a JavaScript artifact");
             const replacement = build(
-                adapter(
-                    "directory",
-                    { javascript: code.replace("guest-1:", "guest-2:"), export: impl.export },
-                    {
-                        imports: {
-                            api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }),
-                            version: s.string(),
-                        },
-                    }
-                )
+                adapter("directory", {
+                    imports: { api: s.egressReference(), version: s.string() },
+                    run: { javascript: code.replace("guest-1:", "guest-2:"), export: impl.export },
+                })
             );
             const next = pin(yield* host.deploy("extension", replacement, options));
             expect(next.generation).toBe(selected.generation + 1);
-            expect(yield* Effect.isFailure(first.backend.query(objectSubset("Person")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(first.backend, objectSubset("Person")))).toBe(true);
             expect(yield* Effect.isFailure(app.open(ref))).toBe(true);
             expect(yield* Effect.isFailure(attach("v3", selected))).toBe(true);
             expect(calls).toHaveLength(2);
             yield* attach("v3", next);
             const latest = yield* app.open((yield* read).find((r) => r.id !== ref.id)!);
-            expect((yield* latest.backend.query(objectSubset("Person"))).rows[0]?.key).toBe("guest-2:ok");
+            expect((yield* readObjects(latest.backend, objectSubset("Person"))).rows[0]?.key).toBe(
+                "guest-2:ok"
+            );
             expect(calls.slice(-2)).toEqual(["/data/v3/type", "/data/v3/items"]);
             yield* app.backend.applyAction({
                 id: "remove",
                 name: "revoke",
                 parameters: { account: "account" },
             });
-            expect(yield* Effect.isFailure(latest.backend.query(objectSubset("Person")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(latest.backend, objectSubset("Person")))).toBe(true);
             expect(calls).toHaveLength(4);
         }).pipe(
             Effect.scoped,
@@ -434,7 +434,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
     const customer = decodeGraph(handler);
     const profile = module({
         exports: { ontology: nodeContract(customer).ontology },
-        imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) },
+        imports: { api: s.egressReference() },
     });
     const account = { id: s.string(), api: s.egressReference("network") };
     const app = s.ontology({
@@ -467,7 +467,9 @@ it("an installed owned function borrows an account like an adapter and loses it 
             }),
         }),
     });
-    const graph = build(provide(implementation(app), { profile, network: egress("https://remote.example") }));
+    const graph = build(
+        provide(implementation(app), { profile, network: egress("https://remote.example/users") })
+    );
     await Effect.runPromise(
         Effect.gen(function* () {
             const host = yield* makeHost({
@@ -493,7 +495,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
                 name: "attach",
                 parameters: { account: "account", deployment: { name, release, generation } },
             });
-            const { users } = yield* parent.backend.query({
+            const { users } = yield* queryData(parent.backend, {
                 select: [
                     sub("users", {
                         from: { source: { objectType: "User" }, binding: "u" },

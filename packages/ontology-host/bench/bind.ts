@@ -1,6 +1,6 @@
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 // After building the package, run node packages/ontology-host/bench/bind.ts.
 // This isolates binding costs from database queries, transport and provider startup.
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapter, implementation, provide, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -66,7 +66,7 @@ for (const [types, fields] of [
         name: "example",
         sourceId: "example",
         supportsIdempotency: false,
-        scan: () => Effect.die("Unexpected scan"),
+        execute: objectExecutor(() => Effect.die("Unexpected scan")),
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.die("Unexpected function"),
     });

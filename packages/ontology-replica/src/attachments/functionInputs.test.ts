@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -84,7 +84,7 @@ const fixture = Effect.fnUntraced(function* (storage: boolean) {
                         remoteId: "provider-page",
                     })),
                 }),
-            scan: () => Effect.die("Unexpected load"),
+            execute: objectExecutor(() => Effect.die("Unexpected load")),
             executeFunction: (_, parameters, uploads = []) =>
                 Effect.gen(function* () {
                     calls.push({ parameters, uploads });

@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -48,7 +48,7 @@ const fixture = Effect.fnUntraced(function* (options: { hold?: boolean }) {
             executeFunction: () => Effect.void,
             applyAction: (request) =>
                 Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         const type = subset.objectType as "Item" | "Tag";
@@ -61,7 +61,8 @@ const fixture = Effect.fnUntraced(function* (options: { hold?: boolean }) {
                         inFlight.set(type, active - 1);
                         return { rows: evaluateQuery(rows, subset.query), complete: true };
                     })
-                ),
+                )
+            ),
         }),
     });
     return {

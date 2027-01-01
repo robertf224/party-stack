@@ -1,5 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { objectRead, BackendError } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash, ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import {
     Cause,
@@ -63,10 +62,10 @@ export const revalidateOnMismatch = (
             );
     return {
         ...backend,
-        query: queryHandler(
-            (document, settings) => check([])(backend.query(document, settings)),
-            (subset, settings) => check(subsetType(subset))(backend.query(subset, settings))
-        ),
+        execute: (document, settings) => {
+            const selection = settings?.coverage && objectRead(document);
+            return check(selection ? subsetType(selection.subset) : [])(backend.execute(document, settings));
+        },
 
         // An action the source rejected before committing it, because it was sent under a
         // definition the source no longer serves, stays queued: it is sent again once the

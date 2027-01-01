@@ -1,11 +1,12 @@
 import {
     BackendError,
-    BackendSnapshotSchema,
+    QueryResultSchema,
+    queryData,
     ActionReceiptSchema,
-    queryHandler,
     requestBudget,
     watchObjects,
 } from "@party-stack/ontology-backend";
+import { runHandlerQuery } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { egressMethods } from "@party-stack/ontology-spec";
@@ -54,7 +55,8 @@ interface View {
 }
 interface Context {
     readonly env: Readonly<Record<string, unknown>>;
-    readonly context: Values;
+    readonly user?: string | number;
+    readonly session: Values;
     readonly parentObject: ParentObject | null;
 }
 const wire = Table.make<unknown>({ name: "ontology-worker" });
@@ -100,13 +102,37 @@ const message = Schema.Union([
 ]);
 const denied = () => new ExecutionError({ reason: "Denied" });
 const invalid = () => failure("InvalidResponse", "Invalid response from isolated code.");
-const adapt = (
-    view: Pick<OntologyView, "open" | "egress"> & Partial<Pick<OntologyView, "backend">>
-): View => ({
-    open: (ref) => view.open(ref).pipe(Effect.map(adapt)),
-    egress: view.egress,
-    ...(view.backend && { query: view.backend.query }),
-});
+// Local artifacts and isolated artifacts receive the same public operations.
+// Only the host sees the installation, principal, partition or raw backend.
+export function adapterEnvironment({
+    user,
+    session,
+    parentObject,
+    definition,
+    env,
+    open,
+    egress,
+}: AdapterRequest) {
+    const follow =
+        (next: OntologyView["open"]) =>
+        (ref: OntologyReference): Effect.Effect<View, BackendError, Scope.Scope> =>
+            Effect.map(next(ref), (view) =>
+                Object.freeze({
+                    open: follow(view.open),
+                    egress: view.egress ?? {
+                        open: () => Effect.fail(failure("NotFound", "Resource not found.")),
+                    },
+                    query: (document: Parameters<typeof runHandlerQuery>[2], options?: { inputs?: Values }) =>
+                        runHandlerQuery(
+                            view.ir,
+                            (doc, settings) => queryData(view.backend, doc, settings),
+                            document,
+                            options
+                        ),
+                })
+            );
+    return Object.freeze({ user, session, parentObject, definition, env, egress, open: follow(open) });
+}
 
 // A guest can only address imports actually granted to this invocation.
 // Each subsequent query and dispatch still runs through the original host view.
@@ -239,12 +265,12 @@ const executionFailure = () =>
 function workerEntry(executor: Executor, code: Executable) {
     const prepare = Effect.fnUntraced(function* (
         client: View,
-        { context, parentObject, env }: Context,
+        { user, session, parentObject, env }: Context,
         params: Values,
         next?: Effect.Effect<WatchCommand>
     ) {
         const input = yield* Effect.try({
-            try: () => wire.encode({ context, parentObject, env, ...params }),
+            try: () => wire.encode({ user, session, parentObject, env, ...params }),
             catch: invalid,
         });
         return { input, dispatch: dispatchFor(env, client, yield* Effect.scope, next) };
@@ -269,22 +295,23 @@ function workerEntry(executor: Executor, code: Executable) {
             )
         );
     const adapter: BackendAdapter["open"] = (request: AdapterRequest) => {
+        const environment = adapterEnvironment(request);
         return Effect.gen(function* () {
-            const opened = yield* invoke(adapt(request), request, {
-                ontology: request.ontology,
+            const opened = yield* invoke(environment, request, {
+                ontology: request.definition,
                 operation: { kind: "open", dynamic: !!request.dynamic },
             }).pipe(
                 Effect.flatMap(Schema.decodeUnknownEffect(activation)),
                 Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
             );
             const ontology = request.dynamic
-                ? yield* checkedDefinition(opened.definition, request.ontology.id!)
-                : request.ontology;
+                ? yield* checkedDefinition(opened.definition, request.definition.id!)
+                : request.definition;
             // Finite invocations can run in different workers. Their permits
             // belong to the active instance, including through a replica.
             const requests = requestBudget(opened.maxConcurrentRequests);
             const run = (operation: Values) =>
-                requests.run(invoke(adapt(request), request, { ontology, operation }));
+                requests.run(invoke(environment, request, { ontology, operation }));
             const types = ontology.objectTypes;
             if (opened.watches.length !== types.length) return yield* invalid();
             const observed = new Map(
@@ -294,7 +321,7 @@ function workerEntry(executor: Executor, code: Executable) {
             );
             const start = observed.size
                 ? yield* watchGroup((next) =>
-                      stream(adapt(request), request, { ontology, operation: { kind: "watch" } }, next)
+                      stream(environment, request, { ontology, operation: { kind: "watch" } }, next)
                   )
                 : undefined;
             const backend = {
@@ -308,24 +335,17 @@ function workerEntry(executor: Executor, code: Executable) {
                 sourceId: identity(["adapter", request.partition, request.node, request.deployment.release]),
                 name: ontology.id ?? "adapter",
                 supportsIdempotency: false,
-                query: queryHandler(
-                    (document, options) =>
-                        run({ kind: "query", document, options }).pipe(
-                            Effect.flatMap(Schema.decodeUnknownEffect(fields)),
-                            Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
-                        ),
-                    (document, options) =>
-                        run({ kind: "query", document, options }).pipe(
-                            Effect.flatMap(Schema.decodeUnknownEffect(BackendSnapshotSchema)),
-                            Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
-                        )
-                ),
+                execute: (document, options) =>
+                    run({ kind: "query", document, options }).pipe(
+                        Effect.flatMap(Schema.decodeUnknownEffect(QueryResultSchema)),
+                        Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+                    ),
                 executeFunction: (name, parameters, uploads) =>
                     uploads?.length
                         ? Effect.fail(failure("NotImplemented", "Streaming uploads require a session."))
                         : run({ kind: "function", name, parameters }),
                 streamFunction: (name, parameters) =>
-                    stream(adapt(request), request, {
+                    stream(environment, request, {
                         ontology,
                         operation: { kind: "function", name, parameters },
                     }),

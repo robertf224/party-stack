@@ -1,5 +1,5 @@
 import { connectModule } from "@party-stack/connect/server";
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, readObjects, BackendError } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectDocument, queryMaterializer } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -98,11 +98,9 @@ class Peer extends EventTarget {
 
 // Installation approves a connector. Each published reference chooses an
 // account and ontology, whose schema the adapter can discover only on open.
-const remote = adapter("foundry", "foundry", {
-    imports: {
-        api: s.egressReference({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
-        ontologyId: s.string(),
-    },
+const remote = adapter("foundry", {
+    imports: { api: s.egressReference(), ontologyId: s.string() },
+    run: "foundry",
 });
 const directory = s.ontology({
     id: "directory",
@@ -232,7 +230,7 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
                 Schema.NonEmptyArray(
                     Schema.Struct({ access: Schema.Struct({ api: SourcedEgressReference }) })
                 )
-            )(query.unwrap(yield* owner.backend.query(query.document)));
+            )(query.unwrap(yield* queryData(owner.backend, query.document)));
             return record.access.api;
         });
         const ref = yield* grant();
@@ -277,7 +275,7 @@ test("a real metadata replica compiles a Foundry adapter from a hosted connectio
             const backend = yield* adapter.backend(replica.ir);
             expect(backend.requestBudget?.concurrency).toBe(options.maxConcurrentRequests);
             expect(adapter.definition.meta.requestBudget).toBe(backend.requestBudget);
-            const snapshot = yield* backend.query(objectSubset("Task"));
+            const snapshot = yield* readObjects(backend, objectSubset("Task"));
             expect(snapshot.rows.map((row) => row.key)).toEqual(["hello"]);
             expect(requests.some((r) => r.path.endsWith("/getFullMetadataBatch"))).toBe(true);
             expect(requests.every((r) => r.header === "Bearer a")).toBe(true);
@@ -401,7 +399,7 @@ test("the connection instance owns the grant across two overlapping request scop
             expect(peers[1]!.readyState).toBe(3);
             const count = requests.length;
             const released = yield* a.backend(ir);
-            expect(yield* Effect.isFailure(released.query(objectSubset("Task")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(released, objectSubset("Task")))).toBe(true);
             expect(requests).toHaveLength(count);
             expect(yield* pool.get(address)).not.toBe(a);
         })
@@ -560,7 +558,7 @@ const publish = Effect.fnUntraced(function* (
             .select(({ source }) => ({ data: source.data })),
         { ir: workspace.ir }
     );
-    const result = sources.unwrap(yield* workspace.backend.query(sources.document));
+    const result = sources.unwrap(yield* queryData(workspace.backend, sources.document));
     const records = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ data: SourcedOntologyReference })))(
         result
     );
@@ -631,7 +629,7 @@ test("an ontology reference opens a hosted adapter that multiplexes two object t
             expect((yield* Stream.runHead(updates))._tag).toBe("Some");
             yield* alice.revoke;
             expect(yield* Effect.flip(open("alice"))).toMatchObject({ kind: "NotFound" });
-            expect(yield* Effect.isFailure(b.backend.query(objectSubset("Task")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(b.backend, objectSubset("Task")))).toBe(true);
             expect(requests).toHaveLength(before);
             yield* Scope.close(second, Exit.void);
             yield* Effect.promise(() => peers[0]!.closed);
@@ -648,13 +646,13 @@ test("reapproving a Connect account cannot reactivate a published adapter or a p
             const published = yield* publish(alice, account);
             const existing = yield* alice.open(published);
             const tasks = objectSubset("Task");
-            expect((yield* existing.backend.query(tasks)).rows[0]?.key).toBe("hello");
+            expect((yield* readObjects(existing.backend, tasks)).rows[0]?.key).toBe("hello");
             yield* account.revoke;
             const fresh = yield* account.reapprove;
             expect(fresh.source).toEqual(account.ref.source);
             expect(fresh.grant).not.toBe(account.ref.grant);
             const before = requests.length;
-            expect(yield* Effect.isFailure(existing.backend.query(tasks))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(existing.backend, tasks))).toBe(true);
             expect(yield* Effect.isFailure(alice.open(published))).toBe(true);
             expect(yield* Effect.isFailure(publish(alice, { connectionId: "stale", ref: account.ref }))).toBe(
                 true
@@ -662,7 +660,7 @@ test("reapproving a Connect account cannot reactivate a published adapter or a p
             expect(requests).toHaveLength(before);
             const updated = yield* publish(alice, { connectionId: "current", ref: fresh });
             const view = yield* alice.open(updated);
-            expect((yield* view.backend.query(tasks)).rows[0]?.key).toBe("hello");
+            expect((yield* readObjects(view.backend, tasks)).rows[0]?.key).toBe("hello");
             expect(requests.length).toBeGreaterThan(before);
         })
     );
@@ -682,13 +680,17 @@ test("a shared service credential keeps separate actor scopes while personal cre
             expect(first.replicaIdentity?.access).not.toBe(second.replicaIdentity?.access);
             const start = requests.length;
             for (const endpoint of [first, second]) {
-                expect((yield* endpoint.backend.query(objectSubset("Task"))).rows[0]?.key).toBe("hello");
+                expect((yield* readObjects(endpoint.backend, objectSubset("Task"))).rows[0]?.key).toBe(
+                    "hello"
+                );
             }
             expect(requests.slice(start).map((r) => r.header)).toEqual(["Bearer service", "Bearer service"]);
             yield* service.revoke;
             const before = requests.length;
             for (const endpoint of [first, second]) {
-                expect(yield* Effect.isFailure(endpoint.backend.query(objectSubset("Task")))).toBe(true);
+                expect(yield* Effect.isFailure(readObjects(endpoint.backend, objectSubset("Task")))).toBe(
+                    true
+                );
             }
             expect(requests).toHaveLength(before);
         })

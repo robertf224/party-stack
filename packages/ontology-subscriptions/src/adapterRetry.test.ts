@@ -35,6 +35,7 @@ it.effect.each([1_000, 1_499, 1_500, 1_501])(
             const restart = Effect.fnUntraced(function* (resultRetentionMs: number) {
                 const runtime = yield* open;
                 const backend = makeOntologyBackend({
+                    execute: () => undefined,
                     ir: ontology,
                     name: "shipping",
                     sourceId: "shipping",

@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { projectFields } from "@party-stack/ontology-spec";
@@ -35,7 +36,7 @@ it.effect("Admin has independent pollable user and group roots and native keyed 
             expect(backend.watch?.(objectDocument(objectSubset(name)))).toBeUndefined();
         }
         const read = objectSubset("FoundryGroup", { where: inArray(field("id"), ["a", "missing"]) });
-        const result = yield* backend.query(read);
+        const result = yield* readObjects(backend, read);
         expect(result.rows).toEqual([{ key: "a", value: publicGroup }]);
         expect(fetch).toHaveBeenCalledTimes(1);
         const request = new Request(fetch.mock.calls[0]![0]);
@@ -53,7 +54,7 @@ it.effect("directory read budgets cover every group page", ({ expect }) =>
             { data: [{ id: "b", name: "Other" }] }
         );
         const backend = yield* makeFoundryAdminBackend({ baseUrl, egress, maxUnboundedRows: 1 });
-        const failure = yield* Effect.flip(backend.query(objectSubset("FoundryGroup")));
+        const failure = yield* Effect.flip(readObjects(backend, objectSubset("FoundryGroup")));
         expect(failure).toMatchObject({ kind: "NotImplemented", operation: "foundry.admin.read" });
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(new URL(new Request(fetch.mock.calls[1]![0]).url).searchParams.get("pageToken")).toBe("more");
@@ -75,7 +76,10 @@ it.effect(
             const { backend, ir } = yield* users.open({ baseUrl, egress });
             expect(ir.objectTypes.map((t) => t.name)).toEqual(["Member"]);
             expect(ir.linkTypes).toEqual([]);
-            const result = yield* backend.query(objectSubset("Member", { where: eq(field("uid"), "a") }));
+            const result = yield* readObjects(
+                backend,
+                objectSubset("Member", { where: eq(field("uid"), "a") })
+            );
             expect(result.rows).toEqual([
                 {
                     key: "a",
@@ -87,7 +91,7 @@ it.effect(
                 },
             ]);
             expect(new Request(fetch.mock.calls[0]![0]).url).toBe(baseUrl + "/api/v2/admin/users/getBatch");
-            const other = yield* Effect.flip(backend.query(objectSubset("FoundryGroup")));
+            const other = yield* Effect.flip(readObjects(backend, objectSubset("FoundryGroup")));
             expect(other.kind).toBeDefined();
             expect(fetch).toHaveBeenCalledTimes(1);
         })
@@ -121,7 +125,7 @@ it.effect(
                 { data: { a: group } }
             );
             const backend = yield* makeFoundryAdminBackend({ baseUrl, egress });
-            const result = yield* backend.query(memberships);
+            const result = yield* queryData(backend, memberships);
             expect(result).toEqual({
                 people: [{ id: "alice", groups: [{ id: "a", details: [{ name: "Blue" }] }] }],
             });
@@ -147,10 +151,12 @@ it.effect(
                 { data: [] }
             );
             const backend = yield* makeFoundryAdminBackend({ baseUrl, egress });
-            const byGroup = yield* backend.query(
+            const byGroup = yield* readObjects(
+                backend,
                 objectSubset(membership, { where: eq(field("groupId"), "a") })
             );
-            const byUser = yield* backend.query(
+            const byUser = yield* readObjects(
+                backend,
                 objectSubset(membership, { where: eq(field("userId"), "alice") })
             );
             expect(byGroup.rows).toEqual(byUser.rows);
@@ -165,8 +171,8 @@ it.effect(
             }).document;
             // The provider returns every current group of this user. The planner
             // applies the original key filter before exposing the result.
-            expect(yield* backend.query(entry)).toEqual({ matches: [byGroup.rows[0]!.value] });
-            expect(yield* backend.query(entry)).toEqual({ matches: [] });
+            expect(yield* queryData(backend, entry)).toEqual({ matches: [byGroup.rows[0]!.value] });
+            expect(yield* queryData(backend, entry)).toEqual({ matches: [] });
             expect(fetch).toHaveBeenCalledTimes(5);
             const second = new URL(new Request(fetch.mock.calls[1]![0]).url);
             expect(second.pathname).toEqual("/api/v2/admin/groups/a/groupMembers");
@@ -185,7 +191,7 @@ it.effect(
             );
             const backend = yield* makeFoundryAdminBackend({ baseUrl, egress, maxUnboundedRows: 1 });
             const fails = (query?: Parameters<typeof objectSubset>[1]) =>
-                Effect.flip(backend.query(objectSubset(membership, query)));
+                Effect.flip(readObjects(backend, objectSubset(membership, query)));
             expect(backend.supports?.(objectDocument(objectSubset(membership)))?.execute).toBe("unsupported");
             expect(
                 backend.supports?.(

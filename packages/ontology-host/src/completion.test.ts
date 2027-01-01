@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     exportedOntology,
@@ -103,7 +104,7 @@ it.effect("a private completion action saves only the projected result across re
                 yield* host.deploy("print", decodeGraph(encodeGraph(graph), graph.id), session("owner"));
             const client = yield* (yield* host.bind("print", app)).get({ user: "alice" });
             const log = yield* client.openExport(output);
-            const read = log.backend.query(objectSubset("Print"));
+            const read = readObjects(log.backend, objectSubset("Print"));
             const status = Effect.fnUntraced(function* (expected: string) {
                 for (let i = 0; i < 50; i++) {
                     const row = (yield* read).rows[0]?.value;

@@ -114,7 +114,7 @@ const test = Effect.gen(function* () {
     }
     for (let i = 0; i < 6; i++) {
         const start = performance.now();
-        const actual = yield* backend.query(document);
+        const { data: actual } = yield* backend.execute(document);
         const elapsed = performance.now() - start;
         if (!q.equalValues(actual, { items: [{ id }] })) throw new Error("Point read failed");
         console.log({ seed, phase: i === 0 ? "first" : "repeat", ms: elapsed });

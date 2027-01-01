@@ -17,7 +17,7 @@ import { Temporal } from "temporal-polyfill";
 import { ownedFixture } from "./testing.js";
 
 const namespace = "inputs";
-const guest = adapter("directory", "books", { imports: { version: s.string() } });
+const guest = adapter("directory", { imports: { version: s.string() }, run: "books" });
 const ref = s.ontologyReference();
 const ir = s.ontology({
     id: "app",

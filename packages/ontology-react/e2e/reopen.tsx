@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { objectResult, type BackendQuery } from "@party-stack/ontology-backend";
 import { Effect, Stream, SubscriptionRef } from "effect";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
@@ -28,6 +28,8 @@ const definitions = [
 const events: string[] = [];
 let opens = 0;
 const status = Effect.runSync(SubscriptionRef.make<Status>({ status: "current", refreshing: false }));
+const execute: BackendQuery = (_, options) =>
+    Effect.succeed(options?.coverage ? objectResult({ rows: [], complete: true }) : { data: {} });
 const client: OntologyServerClient = {
     ontology: () =>
         Effect.gen(function* () {
@@ -44,11 +46,7 @@ const client: OntologyServerClient = {
                     name: "reopen-fixture",
                     sourceId: "reopen",
                     supportsIdempotency: true,
-                    query: queryHandler(
-                        () => Effect.succeed({}),
-                        () => Effect.succeed({ rows: [], complete: true })
-                    ),
-
+                    execute,
                     executeFunction: () => Effect.succeed(undefined),
                     applyAction: (action: { id: string }) =>
                         Effect.succeed({

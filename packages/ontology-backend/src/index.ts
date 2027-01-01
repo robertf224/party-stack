@@ -46,13 +46,23 @@ import { BackendError } from "./errors.js";
 export {
     makeOntologyBackend,
     type ObjectRead,
-    queryHandler,
+    coverageSelection,
+    objectExecutor,
+    objectSnapshot,
+    objectResult,
+    aggregateRead,
+    aggregateResult,
+    queryData,
+    readObjects,
+    type QueryResult,
+    type QuerySettings,
     watchObjects,
     objectRead,
     structuralQueryKey,
     type QueryAdapter,
     liveQueryHandler,
     type BackendLiveQuery,
+    type RetainedDelivery,
     type OpenDelivery,
     type RetainQuery,
     type MaintainQuery,
@@ -60,7 +70,6 @@ export {
     type LiveQueryChange,
     type BackendQuery,
     type DocumentQuery,
-    type Scan,
     type QuerySupport,
 } from "./query.js";
 
@@ -206,13 +215,10 @@ export const BackendCommitSchema = Schema.Struct({
     changes: Schema.Array(ObjectChangeSchema),
     operationId: Schema.optional(Schema.String),
 });
-export const BackendSnapshotSchema = Schema.Struct({
+const coverageFields = {
     fulfilledSubset: Schema.optional(ObjectSubsetSchema),
     fetchedRows: Schema.optional(Schema.Number),
     pushdown: Schema.optional(SourceQueryPlanSchema),
-    rows: Schema.Array(
-        Schema.Struct({ key: KeySchema, value: Schema.Record(Schema.String, Schema.Unknown) })
-    ),
     complete: Schema.Boolean,
     cursor: Schema.optional(Schema.String),
     scannedThrough: Schema.optional(
@@ -224,6 +230,16 @@ export const BackendSnapshotSchema = Schema.Struct({
                 (typeof (input as Cursor).key === "string" || typeof (input as Cursor).key === "number")
         )
     ),
+};
+export const BackendSnapshotSchema = Schema.Struct({
+    ...coverageFields,
+    rows: Schema.Array(
+        Schema.Struct({ key: KeySchema, value: Schema.Record(Schema.String, Schema.Unknown) })
+    ),
+});
+export const QueryResultSchema = Schema.Struct({
+    data: Schema.Record(Schema.String, Schema.Unknown),
+    coverage: Schema.optional(Schema.Struct({ ...coverageFields, keys: Schema.Array(KeySchema) })),
 });
 export const BackendChangePageSchema = Schema.Struct({
     commits: Schema.Array(BackendCommitSchema),
@@ -367,21 +383,15 @@ export interface OntologyBackendService {
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Local planner decision for one fragment. "unsupported" still allows
-     * residual evaluation. The provider's query() remains the execution boundary. */
+     * residual evaluation. The provider's execute() remains the execution boundary. */
     readonly supports?: import("./query.js").QueryAdapter["supports"];
     /** Query IR produces a projection. An object selection asks the same planner
      * for complete keyed rows and the position observed with them. */
-    readonly query: import("./query.js").BackendQuery;
+    readonly execute: import("./query.js").BackendQuery;
     /** A native result stream can answer projections without retaining objects.
      * With a delivery request, atomically maintain a set of complete objects
      * and (for an authorized session) its selected prediction and action rows. */
     readonly liveQuery?: import("./query.js").BackendLiveQuery;
-    /** A durable receiver can acknowledge a position after reconnecting.
-     * Only these modes accept retained live queries. */
-    readonly acknowledgeDelivery?: {
-        readonly committed?: import("./delivery.js").DeliverySubscription["acknowledge"];
-        readonly speculative?: import("./delivery.js").DeliverySubscription["acknowledge"];
-    };
     /** Read-only defaults and edit prefills; never invokes the action. */
     readonly resolveActionParameters?: (
         name: string,

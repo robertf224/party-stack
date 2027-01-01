@@ -1,5 +1,10 @@
 import { parseArgs } from "node:util";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
 /**
@@ -212,8 +217,38 @@ const backend = makeOntologyBackend({
     executeFunction: () => Effect.void,
     // This benchmark's aggregate is the total number of tasks. Count at the
     // source so the first page need not transfer thousands of unrelated rows.
-    group: (request) =>
-        Effect.gen(function* () {
+
+    execute: (document, settings) => {
+        const grouped = aggregateRead(document);
+        if (!grouped)
+            return objectExecutor((request) =>
+                Effect.gen(function* () {
+                    const subset = yield* compileObjectSubset(ir, request);
+                    yield* Effect.sleep(latencyMs);
+                    // `filter`: as an adapter that sends its source only the filter.
+                    const whole = args.source === "filter";
+                    const selected = evaluateQuery(
+                        rows,
+                        whole ? { where: subset.query?.where } : (subset.query ?? {})
+                    );
+                    counters.loads++;
+                    counters.loadedRows += selected.length;
+                    for (const row of selected) counters.loadedBytes += rowBytes.get(String(row.key))!;
+                    return {
+                        complete: true,
+                        rows: selected,
+                        ...(whole
+                            ? {
+                                  fulfilledSubset: objectSubset(subset.objectType, {
+                                      where: subset.query?.where,
+                                  }),
+                              }
+                            : {}),
+                    };
+                }).pipe(Effect.withSpan("Bench.backend.scan"))
+            )(document, settings);
+        const request = grouped.query;
+        return Effect.gen(function* () {
             const measure = request.measures[0];
             if (
                 request.keys.length ||
@@ -231,28 +266,8 @@ const backend = makeOntologyBackend({
             counters.loadedRows++;
             counters.loadedBytes += JSON.stringify(result).length;
             return { rows: [result], approximate: false, truncated: false };
-        }),
-    scan: (request) =>
-        Effect.gen(function* () {
-            const subset = yield* compileObjectSubset(ir, request);
-            yield* Effect.sleep(latencyMs);
-            // `filter`: as an adapter that sends its source only the filter.
-            const whole = args.source === "filter";
-            const selected = evaluateQuery(
-                rows,
-                whole ? { where: subset.query?.where } : (subset.query ?? {})
-            );
-            counters.loads++;
-            counters.loadedRows += selected.length;
-            for (const row of selected) counters.loadedBytes += rowBytes.get(String(row.key))!;
-            return {
-                complete: true,
-                rows: selected,
-                ...(whole
-                    ? { fulfilledSubset: objectSubset(subset.objectType, { where: subset.query?.where }) }
-                    : {}),
-            };
-        }).pipe(Effect.withSpan("Bench.backend.scan")),
+        }).pipe(Effect.flatMap((result) => aggregateResult(grouped.query, result)));
+    },
     // A healthy watch with nothing to report keeps coverage current, as a websocket feed does.
     watch: () => Effect.succeed(Stream.never),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),

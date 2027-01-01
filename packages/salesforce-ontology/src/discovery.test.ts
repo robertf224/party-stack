@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect } from "effect";
@@ -95,7 +96,7 @@ test.each([
         )
     );
     const { meta } = source.definition;
-    const result = await Effect.runPromise(Effect.result(meta.query(objectSubset("ObjectType"))));
+    const result = await Effect.runPromise(Effect.result(readObjects(meta, objectSubset("ObjectType"))));
     expect(result).toMatchObject({ _tag: "Failure", failure: { kind } });
 });
 
@@ -123,7 +124,7 @@ test.each(["ActionType", "Function"])(
             })
         );
         const result = await Effect.runPromise(
-            Effect.result(source.definition.meta.query(objectSubset(kind)))
+            Effect.result(readObjects(source.definition.meta, objectSubset(kind)))
         );
         expect(paths).toEqual(["/services/data/v65.0/composite/batch"]);
         expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "RateLimited" } });

@@ -1,12 +1,14 @@
 import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
 import {
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
     BackendError,
     objectRead,
     watchObjects,
     makeOntologyBackend,
     readBudget,
     namedRows,
-    type Scan,
     readLimitExceeded,
     resolveReadLimits,
 } from "@party-stack/ontology-backend";
@@ -37,10 +39,11 @@ import type {
     SourceQueryPlan,
     SubsetWatchChange,
     SubsetWatchEvent,
+    AttachmentUpload,
 } from "@party-stack/ontology-backend";
-import type { AttachmentUpload } from "@party-stack/ontology-backend";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AggregateQuery } from "@party-stack/ontology-storage";
 import type { Filter } from "@party-stack/ontology-storage";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
@@ -360,82 +363,14 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         skippedCursors.add(warning);
         return Effect.logWarning(warning);
     };
-    return makeOntologyBackend({
-        ir: options.ir,
-        context: options.context,
-        name: "foundry",
-        requestBudget: options.requestBudget,
-        sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
-        // Actions are applied with their request ID as Foundry's idempotency key.
-        supportsIdempotency: true,
-        readLimits: limits,
-        streamFunction: options.streamFunction,
-        executeFunction: (
-            ...call: [
-                name: string,
-                parameters: Record<string, unknown>,
-                attachmentUploads?: readonly AttachmentUpload[],
-            ]
-        ) =>
-            options.executeFunction
-                ? options.executeFunction(...call)
-                : Effect.fail(
-                      new BackendError({
-                          operation: "executeFunction",
-                          kind: "NotImplemented",
-                          message: "No Foundry function implementation.",
-                          retryable: false,
-                      })
-                  ),
-        attachments: options.attachments,
-        encrypted: options.encrypted,
-        group: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
-            const name = subset.from.source.objectType;
-            yield* Effect.annotateCurrentSpan("objectType", name);
-            const definition = options.ir.objectTypes.find((type) => type.name === name);
-            if (!definition)
-                return yield* new BackendError({
-                    operation: "foundry.aggregateSubset",
-                    kind: "NotImplemented",
-                    message: "This object type cannot be aggregated in Foundry.",
-                    retryable: false,
-                });
-            // Groupings and measures work without hints; only filters can need them.
-            const structs = yield* structsOf(
-                definition,
-                subset.where,
-                subset.measures.map(
-                    (measure) => (measure.expression as { value?: { where?: unknown } }).value?.where
-                )
-            );
-            return yield* Effect.tryPromise({
-                try: (signal) =>
-                    aggregateFoundryObjects(
-                        {
-                            client: options.client,
-                            ir: options.ir,
-                            definition,
-                            decodeValue: options.decodeValue ?? ((_type, value) => value),
-                            signal,
-                            structFields: structs,
-                        },
-                        subset
-                    ),
-                catch: (cause) =>
-                    cause instanceof FoundryAggregateUnsupported
-                        ? new BackendError({
-                              operation: "foundry.aggregateSubset",
-                              kind: "NotImplemented",
-                              message: cause.message,
-                              retryable: false,
-                          })
-                        : classifyFoundryFailure("foundry.aggregateSubset", cause),
-            });
-        }),
-        scan: Effect.fn("foundry.scan")(function* (
+    const objects = objectExecutor(
+        Effect.fn("foundry.scan")(function* (
             request: import("@party-stack/ontology-spec/query/ir").ObjectSubset,
             select?: readonly string[],
-            allowance?: Parameters<Scan>[2]
+            allowance?: {
+                readonly maxRows: number;
+                readonly limits: import("@party-stack/ontology-backend").ReadLimits;
+            }
         ) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
@@ -685,7 +620,88 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 complete: true,
                 ...(scannedThrough ? { scannedThrough } : {}),
             };
-        }),
+        })
+    );
+    const aggregate = Effect.fn("Foundry.aggregate")(function* (name: string, subset: AggregateQuery) {
+        yield* Effect.annotateCurrentSpan("objectType", name);
+        const definition = options.ir.objectTypes.find((type) => type.name === name);
+        if (!definition)
+            return yield* new BackendError({
+                operation: "foundry.aggregate",
+                kind: "NotImplemented",
+                message: "This object type cannot be aggregated in Foundry.",
+                retryable: false,
+            });
+        // Groupings and measures work without hints; only filters can need them.
+        const structs = yield* structsOf(
+            definition,
+            subset.where,
+            subset.measures.map(
+                (measure) => (measure.expression as { value?: { where?: unknown } }).value?.where
+            )
+        );
+        return yield* Effect.tryPromise({
+            try: (signal) =>
+                aggregateFoundryObjects(
+                    {
+                        client: options.client,
+                        ir: options.ir,
+                        definition,
+                        decodeValue: options.decodeValue ?? ((_type, value) => value),
+                        signal,
+                        structFields: structs,
+                    },
+                    subset
+                ),
+            catch: (cause) =>
+                cause instanceof FoundryAggregateUnsupported
+                    ? new BackendError({
+                          operation: "foundry.aggregate",
+                          kind: "NotImplemented",
+                          message: cause.message,
+                          retryable: false,
+                      })
+                    : classifyFoundryFailure("foundry.aggregate", cause),
+        });
+    });
+    return makeOntologyBackend({
+        ir: options.ir,
+        context: options.context,
+        name: "foundry",
+        requestBudget: options.requestBudget,
+        sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
+        // Actions are applied with their request ID as Foundry's idempotency key.
+        supportsIdempotency: true,
+        readLimits: limits,
+        streamFunction: options.streamFunction,
+        executeFunction: (
+            ...call: [
+                name: string,
+                parameters: Record<string, unknown>,
+                attachmentUploads?: readonly AttachmentUpload[],
+            ]
+        ) =>
+            options.executeFunction
+                ? options.executeFunction(...call)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "executeFunction",
+                          kind: "NotImplemented",
+                          message: "No Foundry function implementation.",
+                          retryable: false,
+                      })
+                  ),
+        attachments: options.attachments,
+        encrypted: options.encrypted,
+
+        execute: (document, settings) => {
+            if (settings.coverage) return objects(document, settings);
+            const grouped = aggregateRead(document);
+            if (!grouped) return;
+            return aggregate(grouped.objectType, grouped.query).pipe(
+                Effect.flatMap((result) => aggregateResult(grouped.query, result))
+            );
+        },
         applyAction: Effect.fn("Foundry.applyAction")(function* (invocation: ActionRequest) {
             const submitted = yield* options.submitAction(invocation);
             // A retry of a request Foundry already committed. Its edits aren't known, so the

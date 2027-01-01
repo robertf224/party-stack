@@ -1,5 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
@@ -77,8 +76,9 @@ const fixture = Effect.fnUntraced(function* (settings?: { keys?: boolean; owner?
         name: "test",
         sourceId: "authority",
         supportsIdempotency: false,
-        scan: () =>
-            Effect.succeed({ rows: [{ key: "1", value: { id: "1", secret: handle } }], complete: true }),
+        execute: objectExecutor(() =>
+            Effect.succeed({ rows: [{ key: "1", value: { id: "1", secret: handle } }], complete: true })
+        ),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
         encrypted: { decrypt: call },
@@ -300,7 +300,7 @@ test("OntologyReplica decorates encrypted sources and only decrypts explicitly",
                 name: "test",
                 sourceId: "authority",
                 supportsIdempotency: false,
-                scan: () =>
+                execute: objectExecutor(() =>
                     Effect.succeed({
                         rows: [
                             {
@@ -309,7 +309,8 @@ test("OntologyReplica decorates encrypted sources and only decrypts explicitly",
                             },
                         ],
                         complete: true,
-                    }),
+                    })
+                ),
                 applyAction: () => Effect.die("unused"),
                 executeFunction: () => Effect.die("unused"),
                 encrypted: { decrypt: call },

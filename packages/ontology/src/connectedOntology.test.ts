@@ -1,5 +1,5 @@
 import { connectSchema } from "@party-stack/connect/spec";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
@@ -128,7 +128,7 @@ test.each([
         const opened: unknown[] = [];
         const provider: BackendAdapter = {
             version: "1",
-            open: ({ ontology, partition, principal, reference }) =>
+            open: ({ definition: ontology, partition, principal, reference }) =>
                 Effect.sync(() => {
                     if (ontology.id === "crm") opened.push([principal.tenant, principal.user, reference?.id]);
                     return makeOntologyBackend({
@@ -137,7 +137,7 @@ test.each([
                         sourceId: partition.namespace,
                         networks: [],
                         supportsIdempotency: false,
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             compileObjectSubset(ontology, request).pipe(
                                 Effect.map(({ objectType, query }) => ({
                                     rows: evaluateQuery(
@@ -146,7 +146,8 @@ test.each([
                                     ),
                                     complete: true,
                                 }))
-                            ),
+                            )
+                        ),
                         applyAction: () => Effect.die("read only"),
                         executeFunction: () => Effect.die("unexpected function"),
                     });

@@ -1,7 +1,6 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { objectSubset, compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -89,7 +88,7 @@ const fixture = Effect.fnUntraced(function* (
             applyAction: settings?.applyAction ?? (() => Effect.die("Unexpected action")),
             executeFunction: () => Effect.void,
             watch,
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const compiled = yield* compileObjectSubset(ir, request);
                     loads++;
@@ -98,7 +97,8 @@ const fixture = Effect.fnUntraced(function* (
                         rows: evaluateQuery(values, compiled.query),
                         complete: true,
                     };
-                }),
+                })
+            ),
         }),
     });
     return {

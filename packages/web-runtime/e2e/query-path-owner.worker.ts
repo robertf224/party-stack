@@ -1,7 +1,12 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import * as BrowserIndexedDb from "@effect/platform-browser/IndexedDb";
 import * as IndexedDb from "@party-stack/indexeddb-ontology-storage/tables";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
@@ -61,7 +66,7 @@ Effect.runFork(
                 name: "benchmark-visible-read-only",
                 sourceId: parent.sourceId,
                 supportsIdempotency: false,
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const began = performance.now();
@@ -72,7 +77,8 @@ Effect.runFork(
                             durationMs: performance.now() - began,
                         });
                         return snapshot;
-                    }),
+                    })
+                ),
                 watch: () => parent.subscribeChanges,
                 applyAction: () =>
                     Effect.fail(
@@ -124,7 +130,8 @@ Effect.runFork(
                           })
                         : command === "summary"
                           ? Effect.gen(function* () {
-                                const committed = yield* authority.query(
+                                const committed = yield* readObjects(
+                                    authority,
                                     objectSubset("Note", {
                                         where: eq(field("id"), targetId),
                                     })

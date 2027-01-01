@@ -1,8 +1,11 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    makeOntologyBackend,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -71,7 +74,7 @@ const fixture = Effect.fnUntraced(function* () {
         name: "authoritative",
         sourceId: "authoritative",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => ({
                     complete: true,
@@ -80,7 +83,8 @@ const fixture = Effect.fnUntraced(function* () {
                         subset.query
                     ),
                 }))
-            ),
+            )
+        ),
         applyAction: (action) =>
             Effect.sync(() => {
                 submitted.push(action.id);
@@ -1003,7 +1007,7 @@ test("an expired parent session renews without losing queued work or reusing its
                 yield* child.syncOnce;
                 expect(yield* child.pending).toEqual([]);
                 expect(yield* count(child)).toBe(3);
-                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
+                expect((yield* readObjects(owned, objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
             })
         ).pipe(Effect.provide(TestClock.layer()))
     );

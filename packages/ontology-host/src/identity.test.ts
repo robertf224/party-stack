@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectDocument, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compose, owned, implementation, schema as s, onEnter } from "@party-stack/ontology-spec";
@@ -126,9 +127,10 @@ it.effect.each([true, false])(
             const admin = yield* binding.get({ user: "admin" });
             const alice = yield* binding.get({ user: "alice" });
             yield* admin.backend.applyAction({ id: "new", name: "add", parameters: { id: "t" } });
-            expect((yield* alice.backend.query(objectSubset("Account"))).rows).toEqual([]);
+            expect((yield* readObjects(alice.backend, objectSubset("Account"))).rows).toEqual([]);
             yield* alice.backend.applyAction({ id: "start", name: "schedule", parameters: { task: "t" } });
-            const history = (yield* alice.openExport(workflowOntology)).backend.query(
+            const history = readObjects(
+                (yield* alice.openExport(workflowOntology)).backend,
                 objectSubset("WorkflowRun")
             );
             function awaitPhase(...phases: string[]) {
@@ -142,7 +144,7 @@ it.effect.each([true, false])(
                 });
             }
             expect(yield* awaitPhase("sleeping")).toMatchObject({ status: "sleeping" });
-            expect((yield* alice.backend.query(objectSubset("Task"))).rows).toHaveLength(1);
+            expect((yield* readObjects(alice.backend, objectSubset("Task"))).rows).toHaveLength(1);
             if (revoke) {
                 yield* admin.backend.applyAction({
                     id: "remove",
@@ -155,7 +157,7 @@ it.effect.each([true, false])(
                     )
                 ).toBe(true);
                 expect(yield* Effect.isFailure(binding.get({ user: "alice" }))).toBe(true);
-                expect((yield* alice.backend.query(objectSubset("Task"))).rows).toEqual([]);
+                expect((yield* readObjects(alice.backend, objectSubset("Task"))).rows).toEqual([]);
                 const rule = onEnter(
                     queryBuilder<typeof app.Type>()
                         .from({ t: "Task" })
@@ -172,13 +174,13 @@ it.effect.each([true, false])(
                         })
                     )
                 ).toBe(true);
-                expect((yield* admin.backend.query(objectSubset("Rule"))).rows).toEqual([]);
+                expect((yield* readObjects(admin.backend, objectSubset("Rule"))).rows).toEqual([]);
             }
             yield* TestClock.adjust(1000);
             expect(yield* awaitPhase("failed", "completed")).toMatchObject({
                 status: revoke ? "failed" : "completed",
             });
-            expect((yield* admin.backend.query(objectSubset("Task"))).rows).toMatchObject([
+            expect((yield* readObjects(admin.backend, objectSubset("Task"))).rows).toMatchObject([
                 { value: { done: !revoke } },
             ]);
         }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
@@ -204,7 +206,9 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
         yield* signup.backend.applyAction({ id: "signup", name: "signup", parameters: { id: "alice" } });
         yield* host.deploy("tenant", install, installer);
         const ready = yield* binding.get({ user: "alice" });
-        expect((yield* ready.backend.query(objectSubset("Rule"))).rows).toMatchObject([{ key: "installed" }]);
+        expect((yield* readObjects(ready.backend, objectSubset("Rule"))).rows).toMatchObject([
+            { key: "installed" },
+        ]);
     }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 

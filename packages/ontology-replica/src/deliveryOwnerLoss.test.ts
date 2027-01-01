@@ -127,8 +127,7 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                                 ),
                             };
                         }),
-                    acknowledgeDelivery: (position) =>
-                        Effect.flatMap(currentParent, (owner) => owner.acknowledgeDelivery(position)),
+
                     submit: (request) =>
                         Effect.gen(function* () {
                             yield* Effect.flatMap(currentParent, (owner) => owner.submitClient(request));

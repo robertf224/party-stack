@@ -2,17 +2,6 @@ import { immutableDefinition, type JavaScriptArtifact } from "./module.js";
 import type { StateContext } from "./action.js";
 import type { QueryDocument } from "./ir/index.js";
 
-/** Compile only the concrete targets supplied to this code. An unfilled
- * requirement belongs on its enclosing module, where it can be narrowed. */
-export function checkedGrants(input: Readonly<Record<string, EgressBinding>>) {
-    const grants: Record<string, EgressBinding> = Object.create(null);
-    for (const [name, grant] of Object.entries(input)) {
-        if (!name.trim() || name !== name.trim() || !grant || typeof grant.origin !== "string")
-            throw new TypeError("Expected a bound egress import.");
-        grants[name] = egress(grant.origin, grant);
-    }
-    return grants;
-}
 /** Fixed destinations supplied in a handler's environment. A saved
  * connection instead grants access through a policy-visible property. */
 export type FunctionEgress = Readonly<Record<string, readonly string[]>>;
@@ -82,7 +71,6 @@ export type EgressLimits = {
 export type EgressOptions = EgressLimits & Pick<EgressBinding, "requestHeaders" | "handler">;
 export interface EgressRequirement {
     readonly ir: Extract<import("./ir/index.js").TypeDef, { kind: "egressReference" }>;
-    readonly limits: EgressLimits;
 }
 
 function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: EgressLimits) {
@@ -106,24 +94,6 @@ function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: EgressL
         pathPrefix,
         ...(webSocket && { webSocket: true as const }),
     };
-}
-
-/** Limits can narrow a supplied destination, never grant one. Keep omitted
- * fields absent so an unconstrained import uses the supplier's full grant. */
-export function checkedEgressLimits(input: EgressLimits): EgressLimits {
-    if (
-        !input ||
-        typeof input !== "object" ||
-        Array.isArray(input) ||
-        Object.keys(input).some((key) => !["methods", "pathPrefix", "webSocket"].includes(key))
-    )
-        throw new TypeError("Invalid egress requirement.");
-    const checked = permissions(input);
-    return Object.freeze({
-        ...(input.methods !== undefined && { methods: checked.methods }),
-        ...(input.pathPrefix !== undefined && { pathPrefix: checked.pathPrefix }),
-        ...(input.webSocket !== undefined && { webSocket: input.webSocket }),
-    });
 }
 
 function checkedHandler(handler: EgressHandler): EgressHandler {
@@ -212,20 +182,6 @@ export function permitsEgress(grant: EgressBinding, request: EgressBinding) {
         (!request.webSocket || !!grant.webSocket) &&
         withinPrefix(grant.pathPrefix, request.pathPrefix)
     );
-}
-
-export function restrictEgress(input: EgressBinding, restrictions: EgressLimits) {
-    const limits = checkedEgressLimits(restrictions);
-    if (typeof input.origin !== "string") throw new TypeError("Missing egress origin.");
-    const grant = egress(input.origin, input);
-    const bound = egress(grant.origin, {
-        ...grant,
-        ...limits,
-        webSocket: limits.webSocket ?? (Object.keys(limits).length === 0 && !!grant.webSocket),
-    });
-    if (!permitsEgress(grant, bound) || JSON.stringify(bound.handler) !== JSON.stringify(grant.handler))
-        throw new TypeError("Required egress exceeds the supplied grant.");
-    return bound;
 }
 
 /** Metadata crosses the isolate boundary. Request and response body streams

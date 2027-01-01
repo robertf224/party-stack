@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { deploy } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -93,9 +94,9 @@ const fixture = Effect.fnUntraced(function* (provider: Partial<ConnectOAuthServi
             });
             yield* runtime.scheduler.wake;
         });
-        const runs = manager.activity
-            .query(objectSubset("WorkflowRun"))
-            .pipe(Effect.map(({ rows }) => rows.map((row) => row.value)));
+        const runs = readObjects(manager.activity, objectSubset("WorkflowRun")).pipe(
+            Effect.map(({ rows }) => rows.map((row) => row.value))
+        );
         return { ...manager, runtime, runs, save, wake: runtime.scheduler.wake };
     });
     return { slot, open, runtimeForOpen };

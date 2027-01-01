@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -270,7 +271,7 @@ it.effect("owned reads refresh the idle clock and a collected index can be prepa
             .indexes(table)
             .pipe(Effect.map((entries) => entries.find((i) => i.name === automatic)?.usage));
         yield* owner.storage.transaction((tx) => tx.put("Item", { id: "item", rank: 1 }));
-        const read = owner.query(objectSubset("Item", ranked));
+        const read = readObjects(owner, objectSubset("Item", ranked));
         yield* read;
         const initial = yield* usage;
         expect(initial?.reads).toBeGreaterThan(0);

@@ -298,11 +298,11 @@ See the website's authorization boundaries guide for receipts and projected chan
 ## Stateless backend operations
 
 ```ts
+import { readObjects, type ActionRequest } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpBackend } from "@party-stack/ontology-server/rpc/http";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
-import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { Query } from "@party-stack/ontology-storage";
 
 export const readAndApply = Effect.fn("App.readAndApply")(function* (options: {
@@ -312,7 +312,7 @@ export const readAndApply = Effect.fn("App.readAndApply")(function* (options: {
 }) {
     const { url, query, invocation } = options;
     const backend = yield* makeOntologyHttpBackend({ url }).pipe(Effect.provide(FetchHttpClient.layer));
-    const snapshot = yield* backend.query(objectSubset("Issue", query));
+    const snapshot = yield* readObjects(backend, objectSubset("Issue", query));
     const receipt = yield* backend.applyAction(invocation);
     return { snapshot, receipt };
 });

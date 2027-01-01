@@ -9,7 +9,14 @@ import { Temporal } from "temporal-polyfill";
 import { expect } from "vitest";
 import { BackendError } from "./errors.js";
 import { CurrentExecutionContext } from "./policy.js";
-import { liveQuery, structuralQueryKey, resultChanges, executeQuery } from "./query.js";
+import {
+    queryData,
+    readObjects,
+    liveQuery,
+    structuralQueryKey,
+    resultChanges,
+    executeQuery,
+} from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OwnedReadTransaction } from "./owned.js";
@@ -66,11 +73,11 @@ it.effect(
             });
             yield* owner.applyAction(create);
             const readLimits = { maxOverfetchFactor: 2, maxUnboundedRows: 42 };
-            expect(yield* owner.query(inputDoc, { ...request, readLimits })).toEqual(value);
+            expect(yield* queryData(owner, inputDoc, { ...request, readLimits })).toEqual(value);
             expect(
-                yield* owner
-                    .query(inputDoc, { inputs: { key: "b" } })
-                    .pipe(Effect.provideService(CurrentExecutionContext, { user: "request" }))
+                yield* queryData(owner, inputDoc, { inputs: { key: "b" } }).pipe(
+                    Effect.provideService(CurrentExecutionContext, { user: "request" })
+                )
             ).toEqual({ matches: [], echo: "b" });
             expect(offers).toHaveLength(1);
             expect(reads).toEqual([
@@ -78,11 +85,11 @@ it.effect(
                 { context: { user: "request" }, inputs: { key: "b" }, readLimits: undefined },
             ]);
             expect((yield* Effect.result(stale!.get("Note", "a")))._tag).toBe("Failure");
-            expect((yield* Effect.flip(owner.query(inputDoc, { inputs: { key: 3 } }))).kind).toBe(
+            expect((yield* Effect.flip(queryData(owner, inputDoc, { inputs: { key: 3 } }))).kind).toBe(
                 "InvalidRequest"
             );
             // A projected result is never coverage, even when a store accepts every document.
-            expect(yield* owner.query(objectSubset("Note"))).toMatchObject({
+            expect(yield* readObjects(owner, objectSubset("Note"))).toMatchObject({
                 rows: [{ key: "a", value: row }],
                 complete: true,
                 cursor: expect.any(String),
@@ -114,7 +121,7 @@ it.effect("reusing one query Effect gives each execution its own scoped transact
             },
         });
         yield* owner.applyAction(create);
-        const read = owner.query(inputDoc, request);
+        const read = queryData(owner, inputDoc, request);
         const users = ["u1", "u2", "u3"];
         const result = yield* Effect.forEach(
             users,
@@ -161,15 +168,17 @@ it.effect("a native projection leaves lazy index work to the roots the store act
         yield* owner.applyAction(create);
         const before = yield* tables.indexes(note);
         expect(before).toEqual([]);
-        expect(yield* owner.query(doc, { inputs: { key: "old" } })).toEqual({ bodyMatches: [{ id: "a" }] });
+        expect(yield* queryData(owner, doc, { inputs: { key: "old" } })).toEqual({
+            bodyMatches: [{ id: "a" }],
+        });
         expect(yield* tables.indexes(note)).toEqual(before);
-        expect(yield* owner.query({ ...doc, select: [body, byId] }, request)).toEqual({
+        expect(yield* queryData(owner, { ...doc, select: [body, byId] }, request)).toEqual({
             bodyMatches: [],
             byId: [{ id: "a" }],
         });
         expect(yield* tables.indexes(note)).toEqual(before);
         // A request the same store declines uses ordinary index planning.
-        expect(yield* owner.query({ ...doc, select: [root("other", "body")] }, request)).toEqual({
+        expect(yield* queryData(owner, { ...doc, select: [root("other", "body")] }, request)).toEqual({
             other: [],
         });
         expect(yield* tables.indexes(note)).toMatchObject([{ field: { path: ["body"] } }]);
@@ -206,7 +215,7 @@ it.effect("declining a multi-root query splits only independent roots, retaining
             },
         });
         yield* owner.applyAction(create);
-        expect(yield* owner.query(inputDoc, request)).toEqual(value);
+        expect(yield* queryData(owner, inputDoc, request)).toEqual(value);
         expect(offered).toEqual(["matches,echo", "matches", "echo"]);
         expect(accepted).toEqual(["matches"]);
     })
@@ -235,7 +244,7 @@ it.effect(
                     },
                 },
             });
-            expect(yield* Effect.flip(owner.query(inputDoc, request))).toBe(failure);
+            expect(yield* Effect.flip(queryData(owner, inputDoc, request))).toBe(failure);
             expect(attempts).toBeGreaterThan(1);
             expect(attempts).toBeLessThanOrEqual(3);
         })
@@ -388,11 +397,14 @@ for (const fast of [true, false])
                     value: { ...event("fresh", 0), body: "final" },
                 });
                 yield* backend.collectGarbage();
-                expect((yield* backend.query(all)).rows).toHaveLength(3);
+                expect((yield* readObjects(backend, all)).rows).toHaveLength(3);
                 yield* backend.collectGarbage();
                 yield* backend.collectGarbage();
                 expect(expired).toBe(fast ? 3 : 0);
-                expect((yield* backend.query(all)).rows.map((row) => row.key)).toEqual(["boundary", "fresh"]);
+                expect((yield* readObjects(backend, all)).rows.map((row) => row.key)).toEqual([
+                    "boundary",
+                    "fresh",
+                ]);
                 const removed = yield* backend.changes!.pull({ cursor: receipt.cursor });
                 expect(removed.commits.map((commit) => commit.changes.length)).toEqual([100, 1]);
                 const changes = removed.commits.flatMap((commit) => commit.changes);
@@ -417,7 +429,7 @@ it.effect(
                 },
             });
             yield* backend.storage.transaction((tx) => tx.append("Note", [row]));
-            const before = yield* backend.query(all);
+            const before = yield* readObjects(backend, all);
             for (const [values, kind] of [
                 [[row], "Conflict"],
                 [
@@ -447,7 +459,7 @@ it.effect(
                     )
                 );
                 expect(failure.kind).toBe(kind);
-                expect(yield* backend.query(all)).toEqual(before);
+                expect(yield* readObjects(backend, all)).toEqual(before);
             }
         })
 );
@@ -469,9 +481,9 @@ it.effect("a failed expiration cannot lose an object, leave a phantom delete or 
             },
         });
         yield* owner.storage.transaction((tx) => tx.append("Note", [event("a")]));
-        const before = yield* owner.query(all);
+        const before = yield* readObjects(owner, all);
         expect((yield* Effect.flip(owner.collectGarbage())).kind).toBe("InvalidConfiguration");
-        expect(yield* owner.query(all)).toEqual(before);
+        expect(yield* readObjects(owner, all)).toEqual(before);
         expect((yield* owner.changes!.pull({ cursor: before.cursor })).commits).toEqual([]);
     })
 );

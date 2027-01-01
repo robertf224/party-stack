@@ -1,11 +1,11 @@
-import { makeOntologyBackend, objectRead } from "@party-stack/ontology-backend";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, objectRead } from "@party-stack/ontology-backend";
 import { queryObjectTypes, retainQueryDemand } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Stream } from "effect";
 import { guardBackend } from "./guardBackend.js";
 import type { ReplicaService } from "./engine.js";
-import type { BackendError } from "@party-stack/ontology-backend";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Scope } from "effect";
 
@@ -35,7 +35,7 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
     });
     const {
         supports,
-        query: upstreamQuery,
+        execute: upstreamQuery,
         liveQuery: _liveQuery,
         speculative: _parent,
         changes,
@@ -79,7 +79,28 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
             execute: objectRead(document) ? "exact" : forward(document) ? "exact" : "unsupported",
             watch: watch && (supports?.(document).watch ?? "exact") === "exact" ? "exact" : "unsupported",
         }),
-        execute: (document, settings) => (forward(document) ? upstreamQuery(document, settings) : undefined),
+        execute: (document, settings) => {
+            if (settings.coverage)
+                return objectExecutor(
+                    Effect.fn("OntologyProxy.loadSubset")((request) =>
+                        Effect.scoped(
+                            Effect.gen(function* () {
+                                const subset = yield* compileObjectSubset(options.replica.ir, request);
+                                yield* retainQueryDemand(options.replica.demand(subset));
+                                // Refresh coordinates with the replica's existing loop and repairs demand
+                                // before serving. Reads use confirmed rows, never a proxy prediction.
+                                yield* repairInvalidation();
+                                yield* options.replica.syncSubset(subset);
+                                return yield* options.replica.snapshotSubset(
+                                    { ...subset, query: subset.query ?? {} },
+                                    options.confirmed ?? true
+                                );
+                            })
+                        )
+                    )
+                )(document, settings);
+            return forward(document) ? upstreamQuery(document, settings) : undefined;
+        },
         watch:
             watch &&
             ((document) => {
@@ -112,27 +133,12 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         ir: options.replica.ir,
         context: options.context,
         name: `cached:${options.backend.name}`,
-        openDelivery: (query, { delivery: { policy, resume } }) =>
-            options.replica.subscribe(query, policy, resume),
-        acknowledgeDelivery: {
-            committed: (position) => options.replica.acknowledgeDelivery(position, false),
-        },
-        scan: Effect.fn("OntologyProxy.loadSubset")((request) =>
-            Effect.scoped(
-                Effect.gen(function* () {
-                    const subset = yield* compileObjectSubset(options.replica.ir, request);
-                    yield* retainQueryDemand(options.replica.demand(subset));
-                    // Refresh coordinates with the replica's existing loop and repairs demand
-                    // before serving. Reads use confirmed rows, never a proxy prediction.
-                    yield* repairInvalidation();
-                    yield* options.replica.syncSubset(subset);
-                    return yield* options.replica.snapshotSubset(
-                        { ...subset, query: subset.query ?? {} },
-                        options.confirmed ?? true
-                    );
-                })
-            )
-        ),
+        liveQuery: liveQueryHandler(undefined, {
+            open: (query, { delivery: { policy, resume } }) =>
+                options.replica.subscribe(query, policy, resume),
+            acknowledge: { committed: (position) => options.replica.acknowledgeDelivery(position, false) },
+        }),
+
         applyAction: Effect.fn("OntologyProxy.applyAction")(function* (invocation) {
             const receipt = yield* options.backend.applyAction(invocation);
             const affected =

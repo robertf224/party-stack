@@ -420,7 +420,9 @@ test("assembly checks egress and ontology requirements before constructing expor
             built++;
             return {
                 directory,
-                adapter: adapter(api, "client", { imports: { rpc: network } }),
+                adapter: provide(adapter(api, { imports: { rpc: s.egressReference() }, run: "client" }), {
+                    rpc: network,
+                }),
             };
         },
     });
@@ -443,7 +445,7 @@ test("assembly checks egress and ontology requirements before constructing expor
     expect(graph.nodes[graph.root]!.egress?.rpc).toEqual(network);
 });
 
-test("only a handler that imports an outbound grant receives it, bounded to its requested path", () => {
+test("only a handler that imports an outbound grant receives it, with policy bound at issuance", () => {
     const search = s.ontology({
         id: "search",
         functions: {
@@ -452,42 +454,46 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
         },
     });
     const service = module({
-        imports: { lookup: s.egressReference({ methods: ["GET"], pathPrefix: "/api/search" }) },
+        imports: { lookup: s.egressReference() },
         build({ lookup }) {
-            const config = implementation(search, {
-                functions: {
-                    find: { imports: { lookup }, run: { javascript: "export default () => 'ok'" } },
-                    other: { javascript: "export default () => 'a'" },
-                },
-            });
-            implementation(search, {
-                functions: {
-                    find: {
-                        imports: { lookup },
-                        run: async ({ name }, { env, ontology }) => {
-                            expectTypeOf<keyof typeof env>().toEqualTypeOf<"lookup">();
-                            // @ts-expect-error Cannot open an undeclared sibling grant.
-                            await ontology.egress.open(env.other);
-                            const http = await ontology.egress.open(env.lookup);
-                            return (await http.fetch("/api/search?name=" + name)).text();
+            const config = provide(
+                implementation(search, {
+                    functions: {
+                        find: {
+                            imports: { lookup: s.egressReference() },
+                            run: { javascript: "export default () => 'ok'" },
+                        },
+                        other: { javascript: "export default () => 'a'" },
+                    },
+                }),
+                { lookup }
+            );
+            provide(
+                implementation(search, {
+                    functions: {
+                        find: {
+                            imports: { lookup: s.egressReference() },
+                            run: async ({ name }, { env, ontology }) => {
+                                expectTypeOf<keyof typeof env>().toEqualTypeOf<"lookup">();
+                                // @ts-expect-error Cannot open an undeclared sibling grant.
+                                await ontology.egress.open(env.other);
+                                const http = await ontology.egress.open(env.lookup);
+                                return (await http.fetch("/api/search?name=" + name)).text();
+                            },
+                        },
+                        other: (_, { env }) => {
+                            // @ts-expect-error Only find has this grant.
+                            return env.lookup;
                         },
                     },
-                    other: (_, { env }) => {
-                        // @ts-expect-error Only find has this grant.
-                        return env.lookup;
-                    },
-                },
-            });
+                }),
+                { lookup }
+            );
             return { config };
         },
     });
-    const { config } = provide(service, {
-        lookup: egress("https://directory.example", {
-            methods: ["GET", "POST"],
-            pathPrefix: "/api",
-            webSocket: true,
-        }),
-    });
+    const grant = egress("https://directory.example", { pathPrefix: "/api/search" });
+    const { config } = provide(service, { lookup: grant });
     const g = decodeGraph(encodeGraph(build(config)));
     expect(g.nodes[g.root]?.egress?.lookup).toEqual(
         egress("https://directory.example", { pathPrefix: "/api/search" })
@@ -495,12 +501,10 @@ test("only a handler that imports an outbound grant receives it, bounded to its 
     const release = Object.values(g.releases)[0]!.manifest;
     expect(release.implementation.functions.find?.egress).toEqual(["lookup"]);
     expect(release.implementation.functions.other?.egress).toBeUndefined();
-    expect(() =>
-        provide(service, { lookup: egress("https://directory.example", { pathPrefix: "/api/s" }) })
-    ).toThrow(/exceeds/);
-    expect(() =>
-        provide(service, { lookup: egress("https://directory.example", { methods: ["POST"] }) })
-    ).toThrow(/exceeds/);
+    const other = egress("https://other.example", { methods: ["POST"] });
+    const next = build(provide(service, { lookup: other }).config);
+    expect(next.nodes[next.root]?.egress?.lookup).toEqual(other);
+    expect(next.nodes[next.root]).not.toEqual(g.nodes[g.root]);
 });
 
 test("a router travels with the deployment, is pinned by review, and sees only public operations", () => {
@@ -533,10 +537,10 @@ test("a router travels with the deployment, is pinned by review, and sees only p
 test("a named adapter derives its dynamic ontology ID only when the contract is omitted", () => {
     const code = { javascript: "export default () => {}" };
     const options = { imports: { api: s.egressReference() } };
-    const inferred = adapter(code, options);
+    const inferred = adapter({ imports: options.imports, run: code });
     // @ts-expect-error A standalone adapter needs its own contract.
     expect(() => build(inferred)).toThrow(/ID or a named export/);
-    const explicit = build({ exports: { crm: adapter("crm", code, options) } });
+    const explicit = build({ exports: { crm: adapter("crm", { imports: options.imports, run: code }) } });
     const graph = build({ exports: { crm: inferred } }, { lock: lockfile(explicit) });
     expect(graph).toEqual(explicit);
     expect(nodeContract(graph).ontology.id).toBe("crm");
@@ -601,7 +605,9 @@ test("named packages pin every dependency of each root, including the first, ind
         build({
             exports: {
                 profile,
-                crm: adapter("crm", code, { imports: { api: egress("https://crm.example") } }),
+                crm: provide(adapter("crm", { imports: { api: s.egressReference() }, run: code }), {
+                    api: egress("https://crm.example"),
+                }),
             },
         })
     ).toThrow(/egress/);

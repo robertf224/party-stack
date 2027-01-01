@@ -79,14 +79,18 @@ import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
 import {
     boundedReader,
-    queryHandler,
+    objectResult,
+    coverageSelection,
     liveQueryHandler,
     watchObjects,
     queryObjectTypes,
     type QueryReader,
     type QueryWrites,
+    planQuery,
+    type QueryAdapter,
+    type DocumentQuery,
+    type MaintainQuery,
 } from "./query.js";
-import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import { isExternalAction, resolveRelease, type FunctionResolvers } from "./resolveModule.js";
 import {
@@ -130,6 +134,7 @@ import type { Scope } from "effect";
 export { outboundHandler } from "./operation.js";
 export {
     bindInvocation,
+    runHandlerQuery,
     CurrentInvocation,
     type HttpDispatch,
     type OntologyView,
@@ -148,7 +153,7 @@ export interface OwnedReadTransaction {
     ) => Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     readonly projectRows?: QueryReader["projectRows"];
     readonly semijoin?: QueryReader["semijoin"];
-    readonly aggregateSubset?: (
+    readonly aggregate?: (
         objectType: string,
         query: AggregateQuery
     ) => Effect.Effect<AggregateResult | undefined, BackendError>;
@@ -197,11 +202,7 @@ export {
     type ObserveInputs,
 } from "./ivm/live.js";
 export type { QueryMaintenance } from "./ivm/committed.js";
-type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
-    readonly acknowledgeDelivery: {
-        readonly committed: import("./delivery.js").DeliverySubscription["acknowledge"];
-    };
-};
+type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">>;
 /** Trusted persistence access, never exposed by the public backend/RPC contract. */
 export interface OwnedWriteTransaction extends OwnedTransaction {
     /** Insert a batch atomically. An existing key or duplicate aborts the action. */
@@ -553,7 +554,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         ...(native.projectRows && { projectRows: (...args) => boundary(native.projectRows!(...args)) }),
         ...(native.semijoin && { semijoin: (...args) => boundary(native.semijoin!(...args)) }),
         ...(native.aggregate && {
-            aggregateSubset: (name: string, query: AggregateQuery) =>
+            aggregate: (name: string, query: AggregateQuery) =>
                 boundary(Effect.flatMap(object(name), (store) => native.aggregate!(store, query))),
         }),
         ...(native.queryGrouped
@@ -1251,10 +1252,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     );
     function selectedDelivery(binding: string, contract: string, projection?: Projection): SelectedDelivery {
         return {
-            acknowledgeDelivery: { committed: (position) => deliveries.acknowledge(position, binding) },
-            liveQuery: liveQueryHandler(
-                projection ? undefined : nativeLive,
-                Effect.fnUntraced(function* (document, { delivery: { client, policy, resume } }) {
+            liveQuery: liveQueryHandler(projection ? undefined : nativeLive, {
+                acknowledge: { committed: (position) => deliveries.acknowledge(position, binding) },
+                open: Effect.fnUntraced(function* (document, { delivery: { client, policy, resume } }) {
                     if (client)
                         return yield* new BackendError({
                             operation: "liveQuery",
@@ -1319,8 +1319,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                                 })
                             ),
                     });
-                })
-            ),
+                }),
+            }),
         };
     }
     const policies = Object.entries(options.rowRetention ?? {});
@@ -1472,82 +1472,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
               )
             : { watch: watchObjects(() => changesWatch) }),
 
-        query: queryHandler(
-            Effect.fn("OwnedBackend.query")(function* (document, settings) {
-                const context = yield* CurrentExecutionContext;
-                // Offer roots before taking a storage lock or building indexes.
-                // This binding belongs to one execution. The operations are lazy,
-                // so providers can compose them while choosing a plan.
-                let snapshot: OwnedReadTransaction | undefined;
-                const bound = Effect.suspend(() =>
-                    snapshot
-                        ? Effect.succeed(snapshot)
-                        : Effect.fail(fault("query", "InvalidRequest", "The query snapshot is closed."))
-                );
-                const tx: OwnedReadTransaction = {
-                    get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
-                    loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
-                    projectRows: (...args) =>
-                        Effect.flatMap(
-                            bound,
-                            (read) => read.projectRows?.(...args) ?? Effect.succeed(undefined)
-                        ),
-                    semijoin: (...args) =>
-                        Effect.flatMap(
-                            bound,
-                            (read) => read.semijoin?.(...args) ?? Effect.succeed(undefined)
-                        ),
-                    aggregateSubset: (...args) =>
-                        Effect.flatMap(
-                            bound,
-                            (read) => read.aggregateSubset?.(...args) ?? Effect.succeed(undefined)
-                        ),
-                    loadGroupedSubset: (...args) =>
-                        Effect.flatMap(
-                            bound,
-                            (read) => read.loadGroupedSubset?.(...args) ?? Effect.succeed(undefined)
-                        ),
-                };
-                const reader = planner.reader(boundedReader({ ir: options.ir, ...tx }, settings?.readLimits));
-                const execute = store?.execute;
-                const { run, residual } = yield* planQuery(document, {
-                    reader,
-                    context,
-                    inputs: settings?.inputs,
-                    pushdown: planner.fragments(
-                        execute &&
-                            ((fragment, inputs) =>
-                                execute(fragment, {
-                                    tx: settings?.readLimits ? { ...tx, loadSubset: reader.loadSubset } : tx,
-                                    context,
-                                    inputs,
-                                    readLimits: settings?.readLimits,
-                                }))
-                    ),
-                });
-                return yield* trustedStorage.read(
-                    (read) => {
-                        snapshot = read;
-                        return run.pipe(
-                            Effect.map((result) => result.value),
-                            Effect.ensuring(
-                                Effect.sync(() => {
-                                    snapshot = undefined;
-                                })
-                            )
-                        );
-                    },
-                    residual && { ir: options.ir, document: residual }
-                );
-            }),
-            (request, settings) =>
-                boundary(
+        execute: Effect.fn("OwnedBackend.execute")(function* (document, settings) {
+            const context = yield* CurrentExecutionContext;
+            if (settings?.coverage) {
+                const request = yield* coverageSelection(document, settings);
+                const snapshot = yield* boundary(
                     Effect.gen(function* () {
-                        const subset = yield* compileObjectSubset(
-                            options.ir,
-                            request,
-                            yield* CurrentExecutionContext
-                        );
+                        const subset = yield* compileObjectSubset(options.ir, request, context);
                         yield* prepareSubsets([subset]);
                         return yield* storage.read((native) =>
                             Effect.gen(function* () {
@@ -1563,8 +1494,65 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                             })
                         );
                     })
-                )
-        ),
+                );
+                return objectResult(snapshot);
+            }
+            // Offer roots before taking a storage lock or building indexes.
+            // This binding belongs to one execution. The operations are lazy,
+            // so providers can compose them while choosing a plan.
+            let snapshot: OwnedReadTransaction | undefined;
+            const bound = Effect.suspend(() =>
+                snapshot
+                    ? Effect.succeed(snapshot)
+                    : Effect.fail(fault("query", "InvalidRequest", "The query snapshot is closed."))
+            );
+            const tx: OwnedReadTransaction = {
+                get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
+                loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
+                projectRows: (...args) =>
+                    Effect.flatMap(bound, (read) => read.projectRows?.(...args) ?? Effect.succeed(undefined)),
+                semijoin: (...args) =>
+                    Effect.flatMap(bound, (read) => read.semijoin?.(...args) ?? Effect.succeed(undefined)),
+                aggregate: (...args) =>
+                    Effect.flatMap(bound, (read) => read.aggregate?.(...args) ?? Effect.succeed(undefined)),
+                loadGroupedSubset: (...args) =>
+                    Effect.flatMap(
+                        bound,
+                        (read) => read.loadGroupedSubset?.(...args) ?? Effect.succeed(undefined)
+                    ),
+            };
+            const reader = planner.reader(boundedReader({ ir: options.ir, ...tx }, settings?.readLimits));
+            const execute = store?.execute;
+            const { run, residual } = yield* planQuery(document, {
+                reader,
+                context,
+                inputs: settings?.inputs,
+                pushdown: planner.fragments(
+                    execute &&
+                        ((fragment, inputs) =>
+                            execute(fragment, {
+                                tx: settings?.readLimits ? { ...tx, loadSubset: reader.loadSubset } : tx,
+                                context,
+                                inputs,
+                                readLimits: settings?.readLimits,
+                            }))
+                ),
+            });
+            return yield* trustedStorage.read(
+                (read) => {
+                    snapshot = read;
+                    return run.pipe(
+                        Effect.map((result) => ({ data: result.value })),
+                        Effect.ensuring(
+                            Effect.sync(() => {
+                                snapshot = undefined;
+                            })
+                        )
+                    );
+                },
+                residual && { ir: options.ir, document: residual }
+            );
+        }),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
             const operation = external.get(invocation.name);
             if (operation) return yield* handoff(invocation, operation);
@@ -2278,7 +2266,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         core.maintenance!.pipe(Effect.andThen(collectAttachments(pass)));
     const maintenance = Effect.asVoid(collectGarbage());
     yield* scheduleMaintenance({ tables, namespace, scheduler }, maintenance, interval);
-    const local = liveFromStorage(core.storage, core.query, {
+    const local = liveFromStorage(core.storage, core.execute, {
         ir: core.storage.ir,
         context: options.context,
     });
@@ -2286,7 +2274,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         ...core,
         liveQuery: liveQueryHandler(
             (document, settings) => core.liveQuery?.(document, settings) ?? local(document, settings),
-            core.liveQuery && ((document, settings) => core.liveQuery!(document, settings))
+            core.liveQuery?.acknowledge && { acknowledge: core.liveQuery.acknowledge, open: core.liveQuery }
         ),
         ...(installation && { installation }),
         atRevision: (revision, current = { ir: options.ir, backend: service, context: options.context }) =>
@@ -2296,15 +2284,12 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                       fault("revision", "InvalidConfiguration", "Historical bindings require a module.")
                   ),
         maintenance,
-        query: queryHandler(
-            (document, settings) =>
-                Effect.flatMap(CurrentExecutionContext, (context) =>
-                    core
-                        .query(document, settings)
-                        .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
-                ),
-            core.query
-        ),
+        execute: (document, settings) =>
+            Effect.flatMap(CurrentExecutionContext, (context) =>
+                core
+                    .execute(document, settings)
+                    .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
+            ),
         // Incoming HTTP sources may be one-shot. Owned storage accepts bytes into its final
         // byte store first; fingerprinting and retries reopen that store.
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {

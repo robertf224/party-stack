@@ -1,4 +1,5 @@
 import {
+    objectExecutor,
     BackendError,
     makeOntologyBackend,
     type OntologyBackendService,
@@ -26,7 +27,7 @@ const ir: OntologyIR = {
     ],
 };
 const native = (
-    overrides: Partial<OntologyBackendService> & import("@party-stack/ontology-backend").QueryAdapter = {},
+    overrides: Partial<Parameters<typeof makeOntologyBackend>[0]> = {},
     definition: OntologyIR = ir
 ): OntologyBackendService =>
     makeOntologyBackend({
@@ -34,7 +35,7 @@ const native = (
         name: "test",
         sourceId: "test",
         supportsIdempotency: true,
-        scan: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         applyAction: (action) =>
             Effect.succeed({ operationId: action.id, outcome: "committed", affected: [] }),
         executeFunction: () => Effect.succeed("user-1"),
@@ -81,7 +82,7 @@ describe("native OntologyReplica construction", () => {
             name: "uploads",
             sourceId: "uploads",
             supportsIdempotency: true,
-            scan: () => Effect.succeed({ rows: [], complete: true }),
+            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
             executeFunction: () => Effect.void,
             applyAction: (action) =>
                 Effect.gen(function* () {
@@ -138,7 +139,7 @@ describe("native OntologyReplica construction", () => {
         };
         const live = await createOntologyReplica({
             ir: notesIR,
-            backend: adapter(native({ scan: loadSubset }, notesIR)),
+            backend: adapter(native({ execute: objectExecutor(loadSubset) }, notesIR)),
             platform: asPlatformLayer(() => platform()),
         });
         const notes = queryBuilder<{

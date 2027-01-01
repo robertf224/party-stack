@@ -1,5 +1,7 @@
 import { compileLens, projectFields } from "@party-stack/ontology";
 import {
+    readObjects,
+    objectExecutor,
     makeOntologyBackend,
     BackendError,
     type OntologyBackendService,
@@ -32,10 +34,10 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request).pipe(Effect.mapError(rejected));
-                const snapshot = yield* backend.query(request);
+                const snapshot = yield* readObjects(backend, request);
                 return {
                     ...snapshot,
                     rows: snapshot.rows.map((row) => ({
@@ -43,7 +45,8 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
                         value: project[subset.objectType]!(row.value),
                     })),
                 };
-            }),
+            })
+        ),
         applyAction: (invocation) =>
             call(
                 ir.actionTypes.some((action) => action.name === invocation.name),

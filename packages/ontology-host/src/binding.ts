@@ -4,6 +4,7 @@ import {
     type OntologyView,
     type ReferenceSnapshot,
 } from "@party-stack/ontology-backend/owned";
+import { handlerIdentity } from "@party-stack/ontology-spec/utils";
 export {
     CurrentInvocation,
     type OntologyView,
@@ -95,10 +96,12 @@ export interface InstanceRequest extends Invocation {
     readonly partition: RuntimePartition["Service"];
 }
 /** Open only handles issued to this adapter or obtained from an authorized view. */
-export type AdapterRequest = InstanceRequest & { readonly dynamic?: true } & Omit<
-        Effect.Success<ReturnType<typeof bindInvocation>>,
-        "env"
-    > & {
+export type AdapterRequest = Omit<InstanceRequest, "context" | "ontology"> & {
+    readonly user?: string | number;
+    readonly session: Readonly<Values>;
+    readonly definition: OntologyIR;
+    readonly dynamic?: true;
+} & Omit<Effect.Success<ReturnType<typeof bindInvocation>>, "env"> & {
         /** Only declared parameters and issued imports, after validation. */
         readonly env: Readonly<Record<string, unknown>>;
     };
@@ -139,7 +142,7 @@ export function providerEnvironment<
         const { env, open, egress } = yield* bindInvocation(invocation, imports, module.ontology);
         return {
             parentObject: invocation.parentObject ?? null,
-            context: invocation.context as Readonly<Principal<IR>>,
+            ...handlerIdentity(invocation.context),
             env: env as ModuleEnvironment<I, IR, E>,
             egress,
             open,

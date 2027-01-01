@@ -1,5 +1,5 @@
 import { Type, type OntologyIR } from "@party-stack/ontology";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     makeOntologyProtocolClient,
@@ -206,7 +206,7 @@ test("automatic client namespaces separate sources under the declared context ow
                     name: sourceId,
                     sourceId,
                     supportsIdempotency: false,
-                    scan: () => Effect.succeed({ complete: true, rows: [] }),
+                    execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("No action is applied in this test."),
                 }),

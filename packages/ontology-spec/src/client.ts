@@ -15,7 +15,6 @@ type Caller<O extends OntologyDefinition> = Readonly<NonNullable<O["context"]>>;
 /** The read operations common to a query function and a replica. A function
  * borrows the current read transaction. It cannot enqueue or commit actions. */
 export interface OntologyClient<O extends OntologyDefinition = OntologyDefinition> {
-    readonly context: Caller<O>;
     readonly effect: EffectOntologyClient<O>;
     query<const Q extends Selection>(query: Q, ...args: Inputs<Q>): Promise<QueryResult<Q>>;
     query(document: QueryDocument, options?: { readonly inputs?: Values }): Promise<Values>;
@@ -24,12 +23,12 @@ export interface OntologyClient<O extends OntologyDefinition = OntologyDefinitio
     ): Promise<OntologyClient<Child>>;
 }
 
-export interface EffectOntologyClient<O extends OntologyDefinition = OntologyDefinition> {
-    query<const Q extends Selection>(query: Q, ...args: Inputs<Q>): Effect.Effect<QueryResult<Q>, unknown>;
-    query(document: QueryDocument, options?: { readonly inputs?: Values }): Effect.Effect<Values, unknown>;
+export interface EffectOntologyClient<O extends OntologyDefinition = OntologyDefinition, E = unknown> {
+    query<const Q extends Selection>(query: Q, ...args: Inputs<Q>): Effect.Effect<QueryResult<Q>, E>;
+    query(document: QueryDocument, options?: { readonly inputs?: Values }): Effect.Effect<Values, E>;
     open<Child extends OntologyDefinition>(
         reference: OntologyReference<string, Child>
-    ): Effect.Effect<EffectOntologyClient<Child>, unknown, Scope.Scope>;
+    ): Effect.Effect<EffectOntologyClient<Child, E>, E, Scope.Scope>;
 }
 
 type Targets<IR> = string extends OntologyReferenceTargets<IR> ? never : OntologyReferenceTargets<IR>;
@@ -67,11 +66,11 @@ export interface EgressSocket {
     receive(): Promise<EgressMessage | null>;
     close(): Promise<void>;
 }
-export interface EffectEgressClient {
+export interface EffectEgressClient<E = unknown> {
     /** Revalidate the grant before delivering cached or buffered data. */
-    readonly check: Effect.Effect<void, unknown>;
-    webSocket(path: string): Effect.Effect<EffectEgressSocket, unknown, Scope.Scope>;
-    fetch(path: string, options?: EgressRequest): Effect.Effect<Response, unknown>;
+    readonly check: Effect.Effect<void, E>;
+    webSocket(path: string): Effect.Effect<EffectEgressSocket<E>, E, Scope.Scope>;
+    fetch(path: string, options?: EgressRequest): Effect.Effect<Response, E>;
 }
 export interface EgressClient {
     check(): Promise<void>;
@@ -83,13 +82,14 @@ export interface EgressClient {
  * a handle or syncing a connection row never creates a client-side proxy. */
 export interface EffectFunctionOntologyClient<
     O extends OntologyDefinition = OntologyDefinition,
-> extends EffectOntologyClient<O> {
+    E = unknown,
+> extends EffectOntologyClient<O, E> {
     readonly egress: {
-        open(reference: EgressReference): Effect.Effect<EffectEgressClient, unknown, Scope.Scope>;
+        open(reference: EgressReference): Effect.Effect<EffectEgressClient<E>, E, Scope.Scope>;
     };
     open<Child extends OntologyDefinition>(
         reference: OntologyReference<string, Child>
-    ): Effect.Effect<EffectFunctionOntologyClient<Child>, unknown, Scope.Scope>;
+    ): Effect.Effect<EffectFunctionOntologyClient<Child, E>, E, Scope.Scope>;
 }
 export interface FunctionOntologyClient<
     O extends OntologyDefinition = OntologyDefinition,
@@ -104,13 +104,18 @@ export interface FunctionOntologyClient<
 /** Identity at the last reference hop. Two properties may grant access to
  * the same instance. This value belongs to an invocation, never to its store. */
 export type ParentObject = Pick<NonNullable<OntologyReference["source"]>, "objectType" | "primaryKey">;
+/** Only the identity and request fields declared by this ontology reach its
+ * handlers. Parent identity belongs to the invocation and never to a cache. */
+export interface HandlerEnvironment<O extends OntologyDefinition, Env> {
+    readonly user: "user" extends keyof Caller<O> ? Caller<O>["user"] : undefined;
+    readonly session: Omit<Caller<O>, "user">;
+    readonly parentObject: ParentObject | null;
+    readonly env: Env;
+}
 export interface FunctionContext<
     IR extends TypedOntology,
     I extends ModuleImports = {},
     E extends readonly string[] = [],
-> {
-    readonly parentObject: ParentObject | null;
-    readonly context: Caller<IR["Type"]>;
-    readonly env: ModuleEnvironment<I, IR, E>;
+> extends HandlerEnvironment<IR["Type"], ModuleEnvironment<I, IR, E>> {
     readonly ontology: FunctionOntologyClient<IR["Type"]>;
 }

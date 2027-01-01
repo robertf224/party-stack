@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -100,7 +101,7 @@ it.effect("each nested installation requires its own approval, fenced by every a
             name: "register",
             parameters: { provider: pin(installed) },
         });
-        const result = yield* view.backend.query(objectDocument(objectSubset("Team"), ["workspace"]));
+        const result = yield* queryData(view.backend, objectDocument(objectSubset("Team"), ["workspace"]));
         const team = yield* view.open(
             (result.rows as readonly { workspace: OntologyReference }[])[0]!.workspace
         );
@@ -112,15 +113,15 @@ it.effect("each nested installation requires its own approval, fenced by every a
             });
         expect(yield* Effect.isFailure(create(installed))).toBe(true);
         yield* create(editorInstall);
-        const docs = yield* team.backend.query(objectDocument(objectSubset("Document"), ["notes"]));
+        const docs = yield* queryData(team.backend, objectDocument(objectSubset("Document"), ["notes"]));
         const doc = yield* team.open((docs.rows as readonly { notes: OntologyReference }[])[0]!.notes);
         yield* doc.backend.applyAction({ id: "add", name: "add", parameters: { id: "hello" } });
-        expect((yield* doc.backend.query(objectSubset("Note"))).rows).toHaveLength(1);
+        expect((yield* readObjects(doc.backend, objectSubset("Note"))).rows).toHaveLength(1);
 
         const pending = yield* host.plan("second", leaf, child);
         yield* host.deploy("directory", root("1.0.1"), admin);
         expect((yield* Effect.flip(host.deploy(pending, admin))).kind).toBe("ViewReplaced");
         expect((yield* Effect.flip(host.plan("second", leaf, child))).kind).toBe("ViewReplaced");
-        expect(yield* Effect.isFailure(doc.backend.query(objectSubset("Note")))).toBe(true);
+        expect(yield* Effect.isFailure(readObjects(doc.backend, objectSubset("Note")))).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(platform))
 );

@@ -1,5 +1,10 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
+import {
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+    supportsActionRetry,
+} from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { adapter, compose, implementation, schema as s } from "@party-stack/ontology-spec";
@@ -67,9 +72,10 @@ it.effect.each(["checkpoint", "replay", "expired", "shortened", "replaced", "unk
                 providers: [
                     adapterProvider("carrier", {
                         version: "1",
-                        open: ({ context, ontology }) =>
+                        open: ({ user, definition: ontology }) =>
                             Effect.succeed(
                                 makeOntologyBackend({
+                                    execute: () => undefined,
                                     ir: ontology,
                                     name: "carrier",
                                     sourceId: "carrier",
@@ -78,7 +84,7 @@ it.effect.each(["checkpoint", "replay", "expired", "shortened", "replaced", "unk
                                         supportsIdempotency: true,
                                         apply: ({ id, parameters }) =>
                                             Effect.gen(function* () {
-                                                expect(context.user).toBe("alice");
+                                                expect(user).toBe("alice");
                                                 expect(parameters).toEqual({ id: "order-17" });
                                                 requests.push(id);
                                                 const result = receipts.get(id) ?? {
@@ -163,9 +169,12 @@ it.effect.each(["checkpoint", "replay", "expired", "shortened", "replaced", "unk
                 expect(supportsActionRetry(owner, "reserve")).toBe(false);
                 expect(owner.externalReceipts?.has("save") ?? false).toBe(false);
                 const dashboard = yield* openModuleOutput(activation.outputs, workflowOntology, "alice");
-                const state = Effect.map(dashboard.backend.query(objectSubset("WorkflowRun")), (rows) => {
-                    return rows.rows[0]?.value.status;
-                });
+                const state = Effect.map(
+                    readObjects(dashboard.backend, objectSubset("WorkflowRun")),
+                    (rows) => {
+                        return rows.rows[0]?.value.status;
+                    }
+                );
                 yield* runtime.scheduler.start;
                 return { owner, state, wake: runtime.scheduler.wake };
             });
@@ -181,7 +190,7 @@ it.effect.each(["checkpoint", "replay", "expired", "shortened", "replaced", "unk
                 mode === "unknown" ? "uncertain" : mode === "checkpoint" ? "sleeping" : "retrying"
             );
             const { backend } = yield* binding.get({ user: "alice" });
-            expect((yield* backend.query(objectSubset("Receipt"))).rows).toHaveLength(0);
+            expect((yield* readObjects(backend, objectSubset("Receipt"))).rows).toHaveLength(0);
             yield* Scope.close(scope, Exit.void);
             yield* TestClock.adjust(mode === "expired" ? 1400 : 1000);
             const next = yield* start(true);
@@ -197,7 +206,7 @@ it.effect.each(["checkpoint", "replay", "expired", "shortened", "replaced", "unk
             if (mode === "replay") expect(requests[1]).toBe(requests[0]);
             expect(receipts.size).toBe(1);
             expect(yield* next.state).toBe(completed ? "completed" : "uncertain");
-            expect((yield* backend.query(objectSubset("Receipt"))).rows).toMatchObject(
+            expect((yield* readObjects(backend, objectSubset("Receipt"))).rows).toMatchObject(
                 !completed ? [] : [{ value: { id: "order-17", ticket: { number: 1, label: "ticket-1" } } }]
             );
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))

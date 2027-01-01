@@ -5,7 +5,7 @@ import { moduleReference, module, egress, implementation, provide } from "@party
 // The app ships before the adapter. Only its requirements are fixed here.
 const directory = module({
     exports: { directory: s.ontologyReference() },
-    imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() },
+    imports: { api: s.egressReference(), version: s.string() },
 });
 const key = { id: s.string(), api: s.egressReference("network") };
 const app = s.ontology({
@@ -42,4 +42,4 @@ const app = s.ontology({
         }),
     }),
 });
-export default provide(implementation(app), { directory, network: egress("https://remote.example") });
+export default provide(implementation(app), { directory, network: egress("https://remote.example/data") });

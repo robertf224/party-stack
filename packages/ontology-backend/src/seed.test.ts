@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream } from "effect";
 import { expect, test, vi } from "vitest";
-import { objectDocument } from "./query.js";
+import { queryData, objectDocument } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
@@ -123,15 +123,13 @@ test.each(["document", "subscription"])(
                         );
                         const read =
                             path === "document"
-                                ? owner
-                                      .query(selection)
-                                      .pipe(
-                                          Effect.map((result) =>
-                                              (result.rows as { value: Record<string, unknown> }[]).map(
-                                                  (r) => r.value
-                                              )
+                                ? queryData(owner, selection).pipe(
+                                      Effect.map((result) =>
+                                          (result.rows as { value: Record<string, unknown> }[]).map(
+                                              (r) => r.value
                                           )
                                       )
+                                  )
                                 : Effect.scoped(
                                       Effect.gen(function* () {
                                           const delivery = yield* owner.liveQuery!(selection, {

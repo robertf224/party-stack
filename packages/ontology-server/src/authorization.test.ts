@@ -1,7 +1,12 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    queryData,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import {
@@ -93,7 +98,7 @@ test("action checks look up typed project references without exposing administra
         supportsIdempotency: false,
         executeFunction: () => Effect.void,
         applyAction,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -105,11 +110,12 @@ test("action checks look up typed project references without exposing administra
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
     });
     const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: { user: "alice" } }));
     expect(view.ir.objectTypes[0]?.properties.map((p) => p.name)).toEqual(["id"]);
-    expect((await Effect.runPromise(view.backend.query(objectSubset("Project")))).rows).toEqual([
+    expect((await Effect.runPromise(readObjects(view.backend, objectSubset("Project")))).rows).toEqual([
         { key: "allowed", value: { id: "allowed" } },
         { key: "other", value: { id: "other" } },
     ]);
@@ -175,7 +181,7 @@ test("projection preserves unsupported subset watches and provider polling defau
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
                 watch: () => undefined,
@@ -210,7 +216,7 @@ test.each(["watchSubset", "changes"] as const)(
                         name: "test",
                         sourceId: "test",
                         supportsIdempotency: false,
-                        scan: () => Effect.succeed({ rows: [], complete: true }),
+                        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
                         ...(origin === "watchSubset"
@@ -305,7 +311,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
         attachments: { read, metadata, stage },
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -329,7 +335,8 @@ test("attachment reads re-find the handle in an authorized source row and declar
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
     });
     ir.user = Type.string({});
     ir.policy = {
@@ -440,7 +447,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     rows: evaluateQuery(
@@ -452,7 +459,8 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                     ),
                     complete: true,
                 })
-            ),
+            )
+        ),
         applyAction: (invocation) =>
             Effect.sync(() => {
                 applied = invocation;
@@ -494,12 +502,13 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
     expect(view.ir.actionTypes[0]?.parameters.map((parameter) => parameter.name)).toEqual(["id"]);
     await Effect.runPromise(
         Effect.gen(function* () {
-            expect((yield* view.backend.query(objectSubset("Item", { limit: 1 }))).rows).toEqual([
+            expect((yield* readObjects(view.backend, objectSubset("Item", { limit: 1 }))).rows).toEqual([
                 { key: "visible", value: { id: "visible", owner: "alice" } },
             ]);
-            const hiddenProbe = yield* view.backend
-                .query(objectSubset("Item", { where: eq(field("private"), "secret") }))
-                .pipe(Effect.flip);
+            const hiddenProbe = yield* readObjects(
+                view.backend,
+                objectSubset("Item", { where: eq(field("private"), "secret") })
+            ).pipe(Effect.flip);
             expect(hiddenProbe.kind).toBe("NotFound");
             expect(hiddenProbe.issues).toBeUndefined();
             expect(hiddenProbe.cause).toBeUndefined();
@@ -578,7 +587,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -596,7 +605,8 @@ test("parameter resolution uses projected defaults and authorized row/property r
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
         applyAction: (invocation) =>
             Effect.sync(() => {
                 invoked = true;
@@ -697,7 +707,7 @@ test.each([
                     cursor: "private-journal-position",
                 };
             }),
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 if (committed && failure === "error")
                     return yield* new BackendError({
@@ -717,7 +727,8 @@ test.each([
                         subset.query ?? {}
                     ),
                 };
-            }),
+            })
+        ),
     });
     const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: { user: "alice" } }));
     const receipt = await Effect.runPromise(
@@ -789,7 +800,7 @@ test.each([
             functions: [{ function: "summary", check: literal(true) }],
         },
     };
-    const loads = vi.fn((request: Parameters<OntologyBackendService["query"]>[0]) =>
+    const loads = vi.fn((request: import("@party-stack/ontology-spec/query/ir").ObjectSubset) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             return {
@@ -806,7 +817,7 @@ test.each([
         name: "receipt-proof",
         sourceId: "receipt-proof",
         supportsIdempotency: true,
-        scan: loads,
+        execute: objectExecutor(loads),
         executeFunction: () => Effect.succeed("Public summary computed from private data"),
         applyAction: (request) =>
             Effect.succeed({
@@ -862,7 +873,7 @@ test("a projected backend keeps the read limits of its source", async () => {
             sourceId: "bounded",
             supportsIdempotency: false,
             ...(readLimits ? { readLimits } : {}),
-            scan: () => Effect.succeed({ rows: [], complete: true }),
+            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
             applyAction: () => Effect.die("unused"),
             executeFunction: () => Effect.die("unused"),
         });
@@ -922,7 +933,7 @@ test("private store projection and live hooks never supply a public result or au
                     "owned"
                 );
                 const doc = objectDocument(objectSubset("Item"));
-                expect(yield* view.backend.query(doc)).toEqual({ rows: [{ value: { id: "a" } }] });
+                expect(yield* queryData(view.backend, doc)).toEqual({ rows: [{ value: { id: "a" } }] });
                 const first = yield* Stream.runHead(liveQuery(view.backend, view.ir, doc));
                 expect(first).toMatchObject({
                     _tag: "Some",
@@ -938,7 +949,7 @@ test("private store projection and live hooks never supply a public result or au
                 expect(revoked.commits.flatMap((c) => c.changes)).toMatchObject([
                     { kind: "delete", objectType: "Item", key: "a" },
                 ]);
-                expect((yield* view.backend.query(doc)).rows).toEqual([]);
+                expect((yield* queryData(view.backend, doc)).rows).toEqual([]);
                 // A projected journal removes the object from the principal's
                 // entire visible ontology. The private object still exists.
                 expect((yield* backend.storage.read((tx) => tx.get("Item", "a")))?.owner).toBe("bob");

@@ -1,3 +1,4 @@
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -275,14 +276,14 @@ test("a serialized installation provisions public client registrations and renew
                     name: "connectClientCredentials",
                     parameters: { applicationId: "sync" },
                 };
-                expect((yield* alice.query(objectSubset("OAuthApplication"))).rows.map((r) => r.key)).toEqual(
-                    ["personal"]
-                );
+                expect(
+                    (yield* readObjects(alice, objectSubset("OAuthApplication"))).rows.map((r) => r.key)
+                ).toEqual(["personal"]);
                 expect(yield* Effect.isFailure(alice.applyAction(connect))).toBe(true);
                 yield* admin.applyAction(connect);
                 expect(requests).toEqual([{ user: serviceUser, grant: "client" }]);
-                expect((yield* alice.query(objectSubset("OAuthConnection"))).rows).toEqual([]);
-                const list = admin.query(objectSubset("OAuthConnection"));
+                expect((yield* readObjects(alice, objectSubset("OAuthConnection"))).rows).toEqual([]);
+                const list = readObjects(admin, objectSubset("OAuthConnection"));
                 const first = (yield* list).rows[0]!.value;
                 expect(first).toMatchObject({ owner: serviceUser, renewAt: tick(9000) });
                 expect(first).not.toHaveProperty("accessToken");
@@ -299,7 +300,7 @@ test("a serialized installation provisions public client registrations and renew
                 const activity = yield* (yield* binding.get({ user: serviceUser })).openExport(
                     workflowOntology
                 );
-                const log = yield* activity.backend.query(objectSubset("WorkflowRun"));
+                const log = yield* readObjects(activity.backend, objectSubset("WorkflowRun"));
                 expect(log.rows).toHaveLength(1);
                 expect(JSON.stringify(log)).not.toContain("sensitive");
                 expect((yield* list).rows[0]!.value.renewAt).toEqual(tick(18000));
@@ -361,27 +362,27 @@ testHosted(
         const connectionId = (first.result as { connectionId: string }).connectionId;
         expect(second.result).not.toEqual(first.result);
         const list = objectSubset("OAuthConnection");
-        expect((yield* bob.query(list)).rows.map((r) => r.value.owner)).toEqual(["bob"]);
-        expect((yield* alice.query(list)).rows.map((r) => r.value.owner)).toEqual(["alice"]);
-        expect((yield* admin.query(list)).rows).toHaveLength(2);
+        expect((yield* readObjects(bob, list)).rows.map((r) => r.value.owner)).toEqual(["bob"]);
+        expect((yield* readObjects(alice, list)).rows.map((r) => r.value.owner)).toEqual(["alice"]);
+        expect((yield* readObjects(admin, list)).rows).toHaveLength(2);
         expect(
             yield* Effect.isFailure(bob.applyAction(begin("foreign", oauth.redirectUrl, connectionId)))
         ).toBe(true);
         const forget = { id: "remove", name: "forgetConnection", parameters: { connectionId } };
         expect(yield* Effect.isFailure(bob.applyAction(forget))).toBe(true);
-        expect((yield* admin.query(list)).rows).toHaveLength(2);
+        expect((yield* readObjects(admin, list)).rows).toHaveLength(2);
         yield* alice.applyAction(forget);
-        expect((yield* alice.query(list)).rows).toHaveLength(0);
+        expect((yield* readObjects(alice, list)).rows).toHaveLength(0);
         yield* TestClock.adjust(9000);
         // Hold the network response past the alarm. The owner can still
         // serve reads while the provider is busy and has not rotated yet.
         yield* Deferred.await(requested);
-        expect((yield* bob.query(list)).rows[0]?.value.renewAt).toEqual(tick(9000));
+        expect((yield* readObjects(bob, list)).rows[0]?.value.renewAt).toEqual(tick(9000));
         yield* Deferred.succeed(reply, undefined);
         expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
             { status: "completed", action: "renewConnection", requestedBy: serviceUser },
         ]);
-        expect((yield* admin.query(list)).rows.map((row) => row.value)).toMatchObject([
+        expect((yield* readObjects(admin, list)).rows.map((row) => row.value)).toMatchObject([
             { owner: "bob", renewAt: tick(18_000) },
         ]);
         expect(requests).toEqual([
@@ -389,7 +390,7 @@ testHosted(
             { user: serviceUser, grant: "exchange" },
             { user: serviceUser, grant: "refresh" },
         ]);
-        const rows = (yield* bob.query(list)).rows;
+        const rows = (yield* readObjects(bob, list)).rows;
         expect(rows[0]!.value.owner).toBe("bob");
         expect(rows[0]!.value.renewAt).toEqual(tick(18000));
         expect(JSON.stringify(rows)).not.toContain("sensitive");
@@ -460,7 +461,7 @@ for (const remove of [true, false])
             yield* host.deploy("workspace", build(workspace), install);
             const anonymous = yield* binding.get({});
             expect(
-                yield* Effect.result(anonymous.backend.query(objectSubset("OAuthApplication")))
+                yield* Effect.result(readObjects(anonymous.backend, objectSubset("OAuthApplication")))
             ).toMatchObject({ _tag: "Failure", failure: { kind: "NotFound" } });
             const admin = yield* binding.get(caller);
             yield* admin.backend.applyAction({
@@ -494,7 +495,7 @@ testHosted(
         yield* TestClock.adjust(9000);
         const admin = yield* binding.get({ user: serviceUser });
         const activity = yield* admin.openExport(workflowOntology);
-        const log = activity.backend.query(objectSubset("WorkflowRun"));
+        const log = readObjects(activity.backend, objectSubset("WorkflowRun"));
         expect(yield* renewal(yield* binding.get({ user: serviceUser }))).toMatchObject([
             { status: "uncertain", attempts: 1, requestedBy: serviceUser, action: "renewConnection" },
         ]);
@@ -524,7 +525,7 @@ testHosted(
         const a = yield* alice.applyAction(login(sealed));
         const b = yield* bob.applyAction(login(yield* seal(bob, "sensitive-bob")));
         expect(a.result).not.toEqual(b.result);
-        const keys = alice.query(objectSubset("ApiKeyConnection"));
+        const keys = readObjects(alice, objectSubset("ApiKeyConnection"));
         const key = (yield* keys).rows[0]!.value;
         expect(key).toMatchObject({ owner: "alice", userId: "remote-account", status: "active" });
         expect(key).not.toHaveProperty("apiKey");
@@ -568,9 +569,9 @@ testHosted(
                 })
             )
         ).toBe(true);
-        const list = yield* alice.query(objectSubset("ExternalSessionConnection"));
+        const list = yield* readObjects(alice, objectSubset("ExternalSessionConnection"));
         const issuer = (yield* binding.get({ user: serviceUser })).backend;
-        const privateRows = issuer.query(objectSubset("ExternalSessionConnection"));
+        const privateRows = readObjects(issuer, objectSubset("ExternalSessionConnection"));
         const saved = (yield* privateRows).rows[0]!.value;
         expect(JSON.stringify(saved)).not.toContain("sensitive-session");
         expect(saved).not.toHaveProperty("sessionId");
@@ -646,7 +647,10 @@ const approved = Schema.decodeUnknownSync(
     Schema.NonEmptyArray(Schema.Struct({ access: Schema.Struct({ crm: SourcedEgressReference }) }))
 );
 const oauthAccess = Effect.fnUntraced(function* (view: BoundOntology) {
-    const { rows } = yield* view.backend.query(objectDocument(objectSubset("OAuthConnection"), ["access"]));
+    const { rows } = yield* queryData(
+        view.backend,
+        objectDocument(objectSubset("OAuthConnection"), ["access"])
+    );
     return approved(rows)[0].access.crm;
 });
 const accessDeployment = Effect.fnUntraced(function* () {
@@ -720,7 +724,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
             }),
         ],
     };
-    const rows = alice.backend.query(document);
+    const rows = queryData(alice.backend, document);
     return { admin, alice, bob, connection, rows, calls, approve, login, document, binding };
 });
 testHosted(
@@ -1016,7 +1020,7 @@ testHosted(
             },
         });
         const personalId = (completed.result as { connectionId: string }).connectionId;
-        const pending = yield* forms.backend.query(objectSubset("OAuthConnection"));
+        const pending = yield* readObjects(forms.backend, objectSubset("OAuthConnection"));
         expect(pending.rows[0]?.value.access).toBeUndefined();
         const manage = (connection: string, allow: string[]) =>
             admin.applyAction({
@@ -1026,11 +1030,11 @@ testHosted(
             });
         yield* manage(id, ["crm"]);
         yield* manage(personalId, ["crm"]);
-        const rows = yield* forms.backend.query(objectSubset("OAuthConnection"));
+        const rows = yield* readObjects(forms.backend, objectSubset("OAuthConnection"));
         expect(rows.rows.map((row) => row.key)).toEqual([id]);
         expect(rows.rows[0]!.value.owner).toEqual(serviceUser);
         expect(
-            JSON.stringify({ link, rows, apps: yield* admin.query(objectSubset("OAuthApplication")) })
+            JSON.stringify({ link, rows, apps: yield* readObjects(admin, objectSubset("OAuthApplication")) })
         ).not.toMatch(/only-in-vault|machine-token|personal-token|ciphertext/);
         expect(
             yield* Effect.isFailure(
@@ -1065,7 +1069,7 @@ testHosted(
         const asShared = { ...login, parameters: { ...login.parameters, shared: true } };
         expect(yield* Effect.isFailure(alice.backend.applyAction(asShared))).toBe(true);
         yield* admin.backend.applyAction(approve("personal"));
-        expect((yield* bob.backend.query(document)).rows).toEqual([]);
+        expect((yield* queryData(bob.backend, document)).rows).toEqual([]);
         const provision = Effect.fnUntraced(function* (who: BoundOntology, key: string, shared?: boolean) {
             const apiKey = yield* who.backend.encrypted!.encrypt!({
                 actionType: "connectApiKey",
@@ -1091,10 +1095,10 @@ testHosted(
                 parameters: { connection: id, allow: enabled ? ["crm"] : [] },
             });
         yield* allow(personal);
-        const pending = yield* bob.backend.query(objectSubset("ApiKeyConnection"));
+        const pending = yield* readObjects(bob.backend, objectSubset("ApiKeyConnection"));
         expect(pending.rows[0]?.value.access).toBeUndefined();
         yield* allow(shared);
-        const { rows } = yield* bob.backend.query(document);
+        const { rows } = yield* queryData(bob.backend, document);
         expect(rows).toHaveLength(1);
         const handle = approved(rows)[0].access.crm;
         expect(handle.source).toEqual({
@@ -1119,7 +1123,7 @@ testHosted(
         expect(yield* provision(admin, "new-organization-key", true)).toBe(shared);
         expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
         yield* allow(shared);
-        const fresh = approved((yield* bob.backend.query(document)).rows)[0].access.crm;
+        const fresh = approved((yield* queryData(bob.backend, document)).rows)[0].access.crm;
         expect(yield* Effect.isFailure(bob.egress!.open(handle))).toBe(true);
         expect(yield* Effect.isFailure(client.fetch("/api/info"))).toBe(true);
         yield* (yield* bob.egress!.open(fresh)).fetch("/api/info");

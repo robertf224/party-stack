@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, BackendError } from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
@@ -132,7 +132,7 @@ export function makeOAuthAuthorizationClient(options: {
         const { connectionId } = yield* Schema.decodeUnknownEffect(Completed)(receipt.result).pipe(
             Effect.mapError(invalid)
         );
-        const rows = yield* options.backend.query({
+        const rows = yield* queryData(options.backend, {
             select: [
                 q.sub("connection", {
                     from: { source: { objectType: "OAuthConnection" }, binding: "c" },

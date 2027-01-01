@@ -1,5 +1,5 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
+import { queryData, BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { DeliveryFrameCodec } from "@party-stack/ontology-backend/delivery";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
@@ -85,10 +85,13 @@ export async function runQueryPathBenchmark() {
                 let selected: ClientView | undefined;
                 const backend = {
                     ...client.backend,
-                    liveQuery: liveQueryHandler(client.backend.liveQuery, (query, options) => {
-                        if (options.delivery.client)
-                            selected = { query, generation: options.delivery.client.generation };
-                        return client.backend.liveQuery!(query, options);
+                    liveQuery: liveQueryHandler(client.backend.liveQuery, {
+                        acknowledge: client.backend.liveQuery?.acknowledge ?? {},
+                        open: (query, options) => {
+                            if (options.delivery.client)
+                                selected = { query, generation: options.delivery.client.generation };
+                            return client.backend.liveQuery!(query, options);
+                        },
                     }),
                 };
                 const child = yield* makeReplicaKernel({
@@ -117,7 +120,7 @@ export async function runQueryPathBenchmark() {
                 );
                 const read = Effect.fnUntraced(function* () {
                     const began = performance.now();
-                    const value = yield* client.backend.query(queryDocument);
+                    const value = yield* queryData(client.backend, queryDocument);
                     return { value: value as Record<string, unknown>, rpcMs: performance.now() - began };
                 });
                 yield* Effect.promise(() => command("metrics"));

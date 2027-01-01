@@ -51,7 +51,7 @@ const definition = mod({
         accounts,
         selected: user,
         preview: s.boolean(),
-        chat: s.egressReference({ methods: ["POST"], pathPrefix: "/messages" }),
+        chat: s.egressReference(),
     },
     build({ directory, model, enabled, retries, administrator, label }) {
         expectTypeOf(administrator).toEqualTypeOf<{ group: number; role: "author" | "viewer" }>();
@@ -89,7 +89,6 @@ test("a module's plain IR can drive an installer without a factory or its implem
     expect(copy.imports[1]).not.toHaveProperty("limits");
     expect(copy.exports?.find((f) => f.name === "chat")).toMatchObject({
         type: { kind: "egressReference", value: { egress: "chat" } },
-        limits: { methods: ["POST"], pathPrefix: "/messages" },
     });
     expect(copy.exports?.map((f) => f.name)).toEqual(["accounts", "selected", "preview", "chat"]);
     expect(copy.objectKeys.Group?.kind).toBe("integer");
@@ -104,8 +103,7 @@ test("a module's plain IR can drive an installer without a factory or its implem
     expect(checked.administrator).not.toBe(inputs.administrator);
     const app = provide(definition, inputs);
     expect(app.accounts).toBe(directory);
-    expect(app.chat.methods).toEqual(["POST"]);
-    expect(app.chat.pathPrefix).toBe("/messages");
+    expect(app.chat).toEqual(inputs.model);
     expect(app.selected).toEqual(inputs.administrator);
     expect(
         provide(definition, { ...inputs, directory: buildModule(directory), label: "workspace" }).preview
@@ -183,9 +181,19 @@ test("reject incompatible values, resources and forged installation descriptors"
             build: () => ({}),
         })
     ).toThrow(/Conflicting/);
-    expect(() => provide(definition, { ...inputs, model: egress("https://restricted.example") })).toThrow(
-        /grant/
-    );
+    const reduced = egress("https://restricted.example/messages");
+    expect(provide(definition, { ...inputs, model: reduced }).chat).toEqual(reduced);
+    expect(() =>
+        checkModuleInputs(
+            {
+                ...copy,
+                imports: copy.imports.map((f) =>
+                    f.name === "model" ? { ...f, limits: { methods: ["POST"] } } : f
+                ),
+            },
+            inputs
+        )
+    ).toThrow();
     expect(() => checkModuleInputs({ ...copy, types: copy.types.concat(copy.types) }, inputs)).toThrow(
         /Duplicate/
     );
@@ -236,22 +244,25 @@ test("a registry can inspect and install a published implementation with no acce
         functions: { time: s.functionSignature({ parameters: {}, returnType: s.string() }) },
         actionTypes: { save: s.actionType({ parameters: {} }) },
     });
-    const module = implementation(app, {
-        imports: { directory: { ontology: accounts, range: "^1" } },
-        functions: {
-            time: {
-                imports: { clock: egress("https://deployment-only.example") },
-                run: { javascript: "time" },
+    const module = provide(
+        implementation(app, {
+            imports: { directory: { ontology: accounts, range: "^1" } },
+            functions: {
+                time: {
+                    imports: { clock: s.egressReference() },
+                    run: { javascript: "time" },
+                },
             },
-        },
-        actionTypes: {
-            save: {
-                mode: "effect",
-                imports: { remote: egress("https://another.example") },
-                javascript: "save",
+            actionTypes: {
+                save: {
+                    mode: "effect",
+                    imports: { remote: s.egressReference() },
+                    javascript: "save",
+                },
             },
-        },
-    });
+        }),
+        { clock: egress("https://deployment-only.example"), remote: egress("https://another.example") }
+    );
     const { bindings, ...code } = module;
     const release = decodeRelease(encodeRelease(buildModule(code)));
     const shape = releaseInterface(release);
@@ -304,7 +315,7 @@ test("snapshot values before validating them and preserve shared resources", () 
 });
 
 test("module imports can be filled by a package or deferred until an action chooses a reviewed release", () => {
-    const args = { api: s.egressReference({ methods: ["GET"] }), deployment: s.string() };
+    const args = { api: s.egressReference(), deployment: s.string() };
     const source = mod({ imports: args, exports: { ontology: accounts } });
     // @ts-expect-error A signature is not an implementation you can deploy.
     expect(() => build(source)).toThrow(/requires a provider/);
@@ -367,21 +378,21 @@ test("module imports can be filled by a package or deferred until an action choo
         signature: source.signature,
     });
     const code = { javascript: "export default () => {}" };
-    const packaged = adapter(accounts, code, { imports: args });
+    const packaged = adapter(accounts, { imports: args, run: code });
     const fixed = build(provide(catalog, { directory: packaged }).app);
     expect(Object.keys(fixed.nodes)).toHaveLength(2);
     expect(fixed.nodes[fixed.root]?.imports.directory).not.toHaveProperty("module");
     expect(() => provide(catalog, { directory: adapter(accounts, code) })).toThrow(/inputs/);
     expect(() =>
         provide(catalog, {
-            directory: adapter(accounts, code, { imports: { ...args, api: s.egressReference() } }),
+            directory: adapter(accounts, { imports: { ...args, api: s.string() }, run: code }),
         })
     ).toThrow(/inputs/);
     // @ts-expect-error The signature describes the inputs. It cannot select a release on its own.
     expect(() => createOntology(source, { api: { egress: "url" }, deployment: "org" })).toThrow(/Select/);
 });
 
-test("late module imports must be reached through an authorized reference and cannot change the reviewed grant", () => {
+test("late module imports must be reached through an authorized reference and cannot change the reviewed signature", () => {
     const provider = mod({ exports: { ontology: accounts } });
     const service = implementation(s.ontology({ id: "fixed" }), { imports: { directory: accounts } });
     expect(() => build(provide(service, { directory: provider }))).toThrow(/below a reference/);
@@ -398,14 +409,17 @@ test("late module imports must be reached through an authorized reference and ca
         })
     );
     const narrow = mod({
-        imports: { api: s.egressReference({ methods: ["GET"] }) },
+        imports: { api: s.egressReference() },
         exports: { ontology: accounts },
     });
-    const unrestricted = mod({ imports: { api: s.egressReference() }, exports: { ontology: accounts } });
+    const extended = mod({
+        imports: { api: s.egressReference(), edition: s.string() },
+        exports: { ontology: accounts },
+    });
     const release = (upstream: typeof narrow) =>
         provide(app, { directory: provide(proxy(accounts), { upstream }) });
     const reviewed = build(release(narrow));
-    expect(() => build(release(unrestricted), { lock: lockfile(reviewed) })).toThrow(/lock/i);
+    expect(() => build(release(extended), { lock: lockfile(reviewed) })).toThrow(/lock/i);
     const mismatched = mod({ exports: { ontology: s.ontology({ id: "directory" }) } });
     expect(() =>
         build(provide(app, { directory: { ...provider, signature: mismatched.signature } }))
@@ -413,7 +427,7 @@ test("late module imports must be reached through an authorized reference and ca
 });
 
 test("one signature supplies typed named outputs and retains their identities when wired under local IDs", () => {
-    const imports = { api: s.egressReference({ methods: ["GET"] }) };
+    const imports = { api: s.egressReference() };
     const order = s.ontology({ id: "orders" });
     const customer = s.ontology({ id: "customers" });
     const crm = mod({ imports, exports: { orders: order, customers: customer } });

@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { objectResult } from "@party-stack/ontology-backend";
 import { Effect, Layer } from "effect";
 import { Component, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -37,10 +37,12 @@ const setups = Object.fromEntries(
                                             name: "provider-fixture",
                                             sourceId: userId,
                                             supportsIdempotency: true,
-                                            query: queryHandler(
-                                                () => Effect.succeed({}),
-                                                () => Effect.succeed({ rows: [], complete: true })
-                                            ),
+                                            execute: (_, options) =>
+                                                Effect.succeed(
+                                                    options?.coverage
+                                                        ? objectResult({ rows: [], complete: true })
+                                                        : { data: {} }
+                                                ),
 
                                             executeFunction: () => Effect.succeed(undefined),
                                             applyAction: (action: { id: string; name: string }) =>

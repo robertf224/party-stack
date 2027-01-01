@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -82,7 +82,7 @@ const fixture = Effect.fnUntraced(function* (settings?: {
             executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     if (settings?.latencyMs) yield* Effect.sleep(settings.latencyMs);
@@ -92,7 +92,8 @@ const fixture = Effect.fnUntraced(function* (settings?: {
                     );
                     loads.push({ subset, rows: found.length });
                     return { complete: true, rows: found };
-                }),
+                })
+            ),
             // Like Foundry: every change to a row of the watched filter, whatever the window.
             watch: () =>
                 Effect.gen(function* () {

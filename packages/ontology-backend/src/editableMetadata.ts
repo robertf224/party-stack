@@ -6,7 +6,6 @@ import { Effect, Schema, Stream } from "effect";
 import { BackendError } from "./errors.js";
 import { makeOwnedBackend } from "./owned.js";
 import { CurrentActionAuthorization } from "./policy.js";
-import { queryHandler } from "./query.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedWriteTransaction } from "./owned.js";
 import type { OntologyIR, OntologyPatch } from "@party-stack/ontology-spec";
@@ -141,10 +140,7 @@ export const makeEditableMetadataBackend = Effect.fn("Metadata.editable")(functi
         sourceId: backend.sourceId,
         networks: [],
         supportsIdempotency: true,
-        query: queryHandler(
-            (document, settings) => Effect.flatMap(read, () => backend.query(document, settings)),
-            (selection, settings) => Effect.flatMap(read, () => backend.query(selection, settings))
-        ),
+        execute: (document, settings) => Effect.flatMap(read, () => backend.execute(document, settings)),
         changes: {
             mode: "journal",
             pull: (settings) => Effect.flatMap(read, () => changes.pull(settings)),

@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { objectResult, coverageSelection, readObjects } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, like } from "@party-stack/ontology-storage";
@@ -50,11 +50,20 @@ for (const shape of ["equality", "ordered prefix window"] as const)
                         ...owned,
                         changes: undefined,
                         liveQuery: undefined,
-                        acknowledgeDelivery: undefined,
+
                         watch: undefined,
-                        query: queryHandler(owned.query, (subset: Parameters<typeof owned.query>[0]) =>
-                            Effect.delay(owned.query(subset), 300)
-                        ),
+                        execute: (
+                            ...[requestDocument, requestSettings]: Parameters<typeof owned.execute>
+                        ) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((subset) => {
+                                        return Effect.delay(readObjects(owned, subset), 300);
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return owned.execute(requestDocument, requestSettings);
+                        },
                     };
                     const parent = yield* makeReplica({
                         namespace: "worker",

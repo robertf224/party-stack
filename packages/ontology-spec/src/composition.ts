@@ -1,13 +1,6 @@
 export { moduleReference } from "./author.js";
 import { combineImplementations } from "./combine.js";
-import {
-    checkedGrants,
-    declaredEgress,
-    fixedEgress,
-    type EgressBinding,
-    type EgressRequirement,
-    type EgressLimits,
-} from "./egress.js";
+import { declaredEgress, fixedEgress, type EgressBinding, type EgressRequirement } from "./egress.js";
 import {
     linkTypeId,
     validate,
@@ -91,9 +84,6 @@ type Adaptable = ModuleComposition & {
     readonly upstream?: never;
     readonly compose?: never;
 };
-type GrantInputs = Readonly<Record<string, EgressBinding | EgressRequirement | Value>>;
-type FixedInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? K : never]: E[K] };
-type InstanceInputs<E> = { readonly [K in keyof E as E[K] extends EgressBinding ? never : K]: E[K] };
 type AdapterEnvironment<E> = {
     readonly [K in keyof E]: E[K] extends { ir: { kind: "egressReference" } }
         ? EgressReference<K & string>
@@ -101,46 +91,56 @@ type AdapterEnvironment<E> = {
           ? E[K]["Type"]
           : EgressReference<K & string>;
 };
-type AdapterOptions<E extends GrantInputs> = { readonly imports: E };
 type WithEnvironment<
     Open extends InlineAdapter,
     IR,
     I extends ModuleImports,
-    E extends GrantInputs,
+    E extends RuntimeInputs,
 > = InlineAdapter extends Open
     ? Open
     : (
-          request: Omit<Parameters<Open>[0], "env"> & {
-              readonly env: ModuleEnvironment<I, IR> & AdapterEnvironment<E>;
-          }
+          request: Pick<
+              import("./client.js").EffectFunctionOntologyClient<
+                  Model<IR>,
+                  import("effect").Effect.Error<ReturnType<Open>>
+              >,
+              "open" | "egress"
+          > &
+              import("./client.js").HandlerEnvironment<
+                  Model<IR>,
+                  ModuleEnvironment<I, IR> & AdapterEnvironment<E>
+              > & {
+                  readonly definition: IR;
+              }
       ) => ReturnType<Open>;
-type Adapted<M, E extends GrantInputs> = Omit<M, "adapter" | "egress"> & {
+type Adapted<M, E extends RuntimeInputs> = Omit<M, "adapter" | "egress"> & {
     readonly adapter: AdapterInput;
-    readonly egress: readonly Keys<FixedInputs<E>>[];
-    readonly bindings: FixedInputs<E>;
-    readonly parameters: InstanceInputs<E>;
+    readonly egress: readonly EgressInputs<E>[];
+    readonly parameters: Readonly<E>;
+    readonly bindings: {};
 };
+type EgressInputs<E> = { [K in keyof E]: E[K] extends EgressRequirement ? K : never }[keyof E] & string;
+type AdapterEntry<F, E> = F | { readonly run: F; readonly imports: E };
 
 export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
-    /** In a named package, the export name supplies the dynamic ontology ID. */
-    <const E extends GrantInputs = {}>(
-        implementation: Exclude<AdapterSource, string> | WithEnvironment<Open, OntologyIR, {}, E>,
-        options?: AdapterOptions<E>
+    /** In a named package the export supplies the dynamic ontology ID. */
+    <const E extends RuntimeInputs = {}>(
+        implementation: AdapterEntry<
+            Exclude<AdapterSource, string> | WithEnvironment<Open, OntologyIR, {}, E>,
+            E
+        >
     ): Adapted<{ readonly dynamic: true }, E>;
-    /** Supply a logical identifier when the authority describes its own schema on open. */
-    <const Id extends string, const E extends GrantInputs = {}>(
+    <const Id extends string, const E extends RuntimeInputs = {}>(
         id: Id,
-        implementation: AdapterSource | WithEnvironment<Open, OntologyIR, {}, E>,
-        options?: AdapterOptions<E>
+        implementation: AdapterEntry<AdapterSource | WithEnvironment<Open, OntologyIR, {}, E>, E>
     ): Adapted<{ readonly ontology: OntologyIR & { readonly id: Id }; readonly dynamic: true }, E>;
-    <const IR extends OntologyIR, const E extends GrantInputs = {}>(
+    <const IR extends OntologyIR, const E extends RuntimeInputs = {}>(
         ontology: IR,
-        implementation: AdapterSource | WithEnvironment<Open, IR, {}, E>,
-        options?: AdapterOptions<E>
+        implementation: AdapterEntry<AdapterSource | WithEnvironment<Open, IR, {}, E>, E>
     ): Adapted<{ readonly ontology: IR }, E>;
-    <const M extends Adaptable, const E extends GrantInputs = {}>(
+    <const M extends Adaptable, const E extends RuntimeInputs = {}>(
         contract: M,
-        implementation:
+        implementation: AdapterEntry<
             | AdapterSource
             | WithEnvironment<
                   Open,
@@ -148,7 +148,8 @@ export interface AdapterBuilder<Open extends InlineAdapter = InlineAdapter> {
                   M extends { readonly imports: infer I extends ModuleImports } ? I : {},
                   E
               >,
-        options?: AdapterOptions<E>
+            E
+        >
     ): Adapted<M, E>;
 }
 
@@ -170,33 +171,39 @@ function providerContract(contract: OntologyIR | Adaptable | string) {
 }
 
 function adapterModule(
-    first: OntologyIR | Adaptable | AdapterInput,
-    second?: AdapterInput | AdapterOptions<GrantInputs>,
-    third?: AdapterOptions<GrantInputs>
+    first: OntologyIR | Adaptable | AdapterEntry<AdapterInput, RuntimeInputs>,
+    second?: AdapterEntry<AdapterInput, RuntimeInputs>
 ) {
-    const implicit = typeof first === "function" || (typeof first === "object" && "javascript" in first);
+    if (arguments.length > 2) throw new TypeError("Declare imports on the handler.");
+    const implicit =
+        typeof first === "function" ||
+        (typeof first === "object" && ("javascript" in first || "run" in first));
     const module = implicit ? { dynamic: true as const } : providerContract(first);
-    const implementation = implicit ? first : second;
-    const options = implicit ? second : third;
-    if (!implementation || (typeof implementation === "string" && !implementation.trim()))
+    const entry = implicit ? first : second;
+    if (!entry || (implicit && second !== undefined)) throw new TypeError("Declare imports on the handler.");
+    const declaration = typeof entry === "object" && "run" in entry ? entry : undefined;
+    const implementation = declaration ? declaration.run : entry;
+    if (!implementation || (typeof implementation === "string" && (implicit || !implementation.trim())))
         throw new TypeError("An adapter must have a binding name.");
-    if (options !== undefined && (typeof options !== "object" || !("imports" in options)))
-        throw new TypeError("Declare adapter imports beside the handler.");
-    const fixed: Record<string, EgressBinding> = Object.create(null);
-    const parameters: Record<string, EgressRequirement | Value> = Object.create(null);
-    for (const [name, input] of Object.entries(options?.imports ?? {})) {
-        if (!name.trim() || name !== name.trim() || !input || typeof input !== "object")
-            throw new TypeError("Expected a named adapter import.");
-        if ("origin" in input) fixed[name] = input;
-        else if ("ir" in input) parameters[name] = input;
-        else throw new TypeError("Expected an egress binding or a typed instance input.");
+    const parameters = declaration?.imports ?? {};
+    const egress: string[] = [];
+    for (const [name, input] of Object.entries(parameters)) {
+        if (
+            !name.trim() ||
+            name !== name.trim() ||
+            !input ||
+            typeof input !== "object" ||
+            !("ir" in input) ||
+            "limits" in input
+        )
+            throw new TypeError("Expected a typed adapter import. Supply it with provide().");
+        if (input.ir.kind === "egressReference") egress.push(name);
     }
-    const bindings = checkedGrants(fixed);
     return immutableDefinition({
         ...module,
         adapter: implementation,
-        egress: Object.keys(bindings).sort(),
-        bindings,
+        egress: egress.sort(),
+        bindings: {},
         parameters,
     });
 }
@@ -415,8 +422,6 @@ export interface ModuleField extends FieldDef {
     /** A string target requires only the logical ID. A full declaration pins the schema as well. */
     readonly contract?: string;
     readonly range?: string;
-    /** An omitted restriction passes on the installer's original grant. */
-    readonly limits?: EgressLimits;
     /** Interface of a provider chosen by the supplying module. */
     readonly module?: ModuleInterface;
     /** Named export of the required module, independent of the local binding name. */
@@ -751,6 +756,7 @@ type FixedSlots<M> = M extends { readonly egress: infer E }
 type PropertySlots<O> =
     true extends Targets<O, "dynamic"> ? string : OntologyReferenceTargets<O> | EgressReferenceTargets<O>;
 type Slots<M> =
+    | EgressParameters<M>
     | FixedSlots<M>
     | (M extends { readonly imports: infer I } ? Keys<I> : never)
     | (M extends UpstreamModule | ComposedModule
@@ -760,10 +766,8 @@ type Slots<M> =
             : M extends { readonly ontology: infer O }
               ? PropertySlots<O>
               : never);
-type Bound<M> =
-    | (M extends { readonly bindings: infer P } ? Keys<P> : never)
-    | (M extends { readonly parameters: infer P } ? Keys<P> : never);
-
+type Bound<M> = M extends { readonly bindings: infer P } ? Keys<P> : never;
+type EgressParameters<M> = M extends { readonly parameters: infer P } ? EgressInputs<P> : never;
 /** The same slot map drives partial provision, resolution and the loader.
  * An inferred slot can also carry an explicit version/contract. */
 export function moduleSlots(node: ModuleNode) {
@@ -817,18 +821,22 @@ type PropertyBinding<M, K> = M extends { readonly ontology: infer O }
           ? EgressBinding
           : ModuleProvider
     : ModuleBinding;
-type BindingFor<M, K> =
-    K extends FixedSlots<M>
-        ? EgressBinding
-        : M extends { readonly imports: infer I }
-          ? K extends keyof I
-              ? ModuleProvider
-              : PropertyBinding<M, K>
-          : PropertyBinding<M, K>;
+type BindingFor<M, K> = K extends EgressParameters<M> | FixedSlots<M>
+    ? EgressBinding
+    : M extends { readonly imports: infer I }
+      ? K extends keyof I
+          ? ModuleProvider
+          : PropertyBinding<M, K>
+      : PropertyBinding<M, K>;
 
-type Provided<M, B> = Omit<M, "bindings"> & {
-    readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
-};
+type Provided<M, B> = Omit<M, "bindings" | "parameters"> &
+    (M extends { readonly parameters: infer P }
+        ? Exclude<keyof P, keyof B> extends never
+            ? {}
+            : { readonly parameters: Omit<P, keyof B> }
+        : {}) & {
+        readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & B;
+    };
 
 type SelectionFor<M> = M extends { readonly ontology: infer IR extends OntologyIR }
     ? IR
@@ -951,7 +959,19 @@ export function provide(
         typeof input === "function"
             ? capture(module, self, input({ self }))
             : { bindings: input, locals: undefined };
-    const { slots, egress } = moduleSlots(module);
+    // Satisfying a handler input at assembly removes it from the signature
+    // of all instances. A later caller cannot resupply that capability.
+    const current = "parameters" in module ? module.parameters : undefined;
+    const remaining =
+        current &&
+        Object.fromEntries(
+            Object.entries(current).filter(
+                ([slot, input]) => input.ir.kind !== "egressReference" || !Object.hasOwn(bindings, slot)
+            )
+        );
+    const configured = remaining ? { ...module, parameters: remaining } : module;
+    if (remaining && !Object.keys(remaining).length) Reflect.deleteProperty(configured, "parameters");
+    const { slots, egress } = moduleSlots(configured);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
         if (egress.has(slot) !== "origin" in bindings[slot]!)
@@ -959,7 +979,7 @@ export function provide(
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
     return immutableDefinition({
-        ...module,
+        ...configured,
         bindings: { ...module.bindings, ...bindings },
         ...(locals && Object.keys(locals).length && { locals: { ...module.locals, ...locals } }),
         ...(typeof input === "function" && { scopes: [...(module.scopes ?? []), scope] }),

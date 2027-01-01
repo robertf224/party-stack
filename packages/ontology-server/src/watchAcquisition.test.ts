@@ -1,6 +1,11 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
-import { acquireWatch } from "@party-stack/ontology-backend/query";
+import {
+    objectExecutor,
+    readObjects,
+    queryData,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
+import { objectDocument, acquireWatch } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
@@ -63,7 +68,7 @@ test("RPC keeps server scan budgets private and independent of caller settings",
                         sourceId: "bounded",
                         ir,
                         readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows: 4 },
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.sync(() => {
                                 const limit = request.page?.limit;
                                 calls.push(limit);
@@ -73,7 +78,8 @@ test("RPC keeps server scan budgets private and independent of caller settings",
                                         .slice(0, limit)
                                         .map((key) => ({ key, value: { id: key } })),
                                 };
-                            }),
+                            })
+                        ),
                         applyAction: source.applyAction,
                         executeFunction: source.executeFunction,
                         supportsIdempotency: true,
@@ -85,15 +91,15 @@ test("RPC keeps server scan budgets private and independent of caller settings",
                     const settings = { readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows } };
                     const selection = objectSubset("Item");
                     const document = objectDocument(selection);
-                    expect(yield* Effect.flip(backend.query(selection, settings))).toMatchObject({
+                    expect(yield* Effect.flip(readObjects(backend, selection, settings))).toMatchObject({
                         kind: "NotImplemented",
                     });
-                    expect(yield* Effect.flip(backend.query(document, settings))).toMatchObject({
+                    expect(yield* Effect.flip(queryData(backend, document, settings))).toMatchObject({
                         kind: "NotImplemented",
                     });
                 }
                 // An explicit window is allowed to ask for more than the unbounded ceiling.
-                const exact = yield* backend.query(objectSubset("Item", { limit: 5 }));
+                const exact = yield* readObjects(backend, objectSubset("Item", { limit: 5 }));
                 expect(exact.rows).toHaveLength(5);
                 expect(calls).toEqual([5, 5, 5, 5, 5]);
             })
@@ -112,7 +118,7 @@ test("an RPC query may scan more on the server than a replica can pull to comput
                         sourceId: "remote-order",
                         ir,
                         readLimits: { maxOverfetchFactor: 8, maxUnboundedRows: 10_000 },
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.sync(() => {
                                 const limit = request.page?.limit;
                                 calls.push(limit);
@@ -122,7 +128,8 @@ test("an RPC query may scan more on the server than a replica can pull to comput
                                         .slice(0, limit)
                                         .map((key) => ({ key, value: { id: key } })),
                                 };
-                            }),
+                            })
+                        ),
                         applyAction: source.applyAction,
                         executeFunction: source.executeFunction,
                         supportsIdempotency: true,

@@ -1,5 +1,9 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteChunks, collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Fiber, Stream } from "effect";
@@ -82,7 +86,7 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        scan: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         executeFunction: (_name, parameters, uploads) =>
             Effect.gen(function* () {
                 if (parameters.ignore) return yield* Effect.as(Effect.sleep(10), "ignored");

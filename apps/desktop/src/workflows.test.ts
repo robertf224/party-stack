@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodePlatform } from "@party-stack/node-runtime";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { onEnter } from "@party-stack/ontology-spec";
@@ -101,7 +102,7 @@ test.each(["manual", "automatic"])(
             const worker = yield* (yield* host.bind("apps", catalog)).get({ user: "installer" });
             const dashboard = yield* (mode === "manual" ? view : worker).openExport(workflowOntology);
             const settle = (status: string) =>
-                dashboard.backend.query(objectSubset("WorkflowRun")).pipe(
+                readObjects(dashboard.backend, objectSubset("WorkflowRun")).pipe(
                     Effect.repeat({
                         schedule: Schedule.spaced("50 millis"),
                         times: 240,
@@ -122,7 +123,7 @@ test.each(["manual", "automatic"])(
                             const { backend, settle, submit } = yield* boot;
                             const receipts = yield* submit;
                             expect(yield* settle("waiting")).toEqual(expected.map(() => "waiting"));
-                            expect((yield* backend.query(objectSubset("Install"))).rows).toEqual([]);
+                            expect((yield* readObjects(backend, objectSubset("Install"))).rows).toEqual([]);
                             return receipts;
                         })
                     );
@@ -136,7 +137,7 @@ test.each(["manual", "automatic"])(
                                 parameters: { id: "A" },
                             });
                             expect(yield* settle("completed")).toEqual(expected.map(() => "completed"));
-                            const installs = (yield* backend.query(objectSubset("Install"))).rows;
+                            const installs = (yield* readObjects(backend, objectSubset("Install"))).rows;
                             expect(installs).toHaveLength(expected.length);
                             expect(installs.map((row) => row.value)).toEqual(
                                 expect.arrayContaining(expected)

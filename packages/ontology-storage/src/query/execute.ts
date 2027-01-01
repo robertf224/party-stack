@@ -94,7 +94,7 @@ export interface QueryReader<E> {
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
     /** Optional native aggregation of one object type, after this reader's filtering.
      * Authorization wrappers must omit this unless their policy leaves every row visible. */
-    readonly aggregateSubset?: (
+    readonly aggregate?: (
         objectType: string,
         query: AggregateQuery
     ) => Effect.Effect<AggregateResult | undefined, E>;
@@ -1088,10 +1088,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     ): Effect.fn.Return<{ groups: Scope[]; approximate: boolean; truncated: boolean } | undefined, E> {
         if (options.strategy === "reference" || options.canReadProperty) return undefined;
         const reader = yield* attempt(() => source(q.from.source));
-        if (!reader.aggregateSubset) return undefined;
+        if (!reader.aggregate) return undefined;
         const plan = yield* lowerGroup(q, parent);
         if (!plan) return undefined;
-        const result = yield* reader.aggregateSubset(objectType(q.from.source), plan.query);
+        const result = yield* reader.aggregate(objectType(q.from.source), plan.query);
         if (!result) return undefined;
         if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated))
             return yield* fail("An exact aggregate returned an estimate.", "InvalidResponse");

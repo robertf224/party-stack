@@ -1,5 +1,10 @@
 import { it } from "@effect/vitest";
-import { type OntologyBackendService, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    queryData,
+    type OntologyBackendService,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import {
     implementation as makeImplementation,
     owned,
@@ -70,12 +75,15 @@ const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
 const clockImport = { api: destination("https://time.example") };
 const grants = { direct: ["api"] } as const;
-const module = makeImplementation(app, {
-    functions: {
-        direct: { imports: clockImport, run: { javascript: "direct" } },
-        viaRecord: { javascript: "viaRecord" },
-    },
-});
+const module = provide(
+    makeImplementation(app, {
+        functions: {
+            direct: { imports: { api: s.egressReference() }, run: { javascript: "direct" } },
+            viaRecord: { javascript: "viaRecord" },
+        },
+    }),
+    { api: clockImport.api }
+);
 const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
 const provideEgress = { saved: destination("https://api.example", bounds) };
 const graph = build(provide(module, provideEgress));
@@ -104,12 +112,15 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() => provide(module, clockImport)).toThrow();
     expect(() =>
         build(
-            makeImplementation(app, {
-                functions: {
-                    direct: { imports: { saved: provideEgress.saved }, run: { javascript: "direct" } },
-                    viaRecord: { javascript: "viaRecord" },
-                },
-            })
+            provide(
+                makeImplementation(app, {
+                    functions: {
+                        direct: { imports: { saved: s.egressReference() }, run: { javascript: "direct" } },
+                        viaRecord: { javascript: "viaRecord" },
+                    },
+                }),
+                { saved: provideEgress.saved }
+            )
         )
     ).toThrow(/already declares/);
     for (const pathPrefix of ["//host", "/api/../private", "/api%2fprivate", "relative", "/api?key=example"])
@@ -136,38 +147,41 @@ const fixture = () => {
     const calls: { request: Request }[] = [];
     let leaked: EgressClient | undefined;
     let copied = false;
-    const handlers = makeImplementation(app, {
-        functions: {
-            direct: {
-                imports: clockImport,
-                run: async (_, { env, ontology }) => {
-                    if (false) {
-                        // @ts-expect-error A row grant never appears in env.
-                        void env.saved;
-                        // @ts-expect-error An egress grant cannot be opened as an ontology.
-                        await ontology.open(env.api);
-                    }
-                    try {
-                        await ontology.egress.open({ ...env.api });
-                    } catch {
-                        copied = true;
-                    }
-                    leaked = await ontology.egress.open(env.api);
-                    return (await leaked.fetch("/now")).text();
+    const handlers = provide(
+        makeImplementation(app, {
+            functions: {
+                direct: {
+                    imports: { api: s.egressReference() },
+                    run: async (_, { env, ontology }) => {
+                        if (false) {
+                            // @ts-expect-error A row grant never appears in env.
+                            void env.saved;
+                            // @ts-expect-error An egress grant cannot be opened as an ontology.
+                            await ontology.open(env.api);
+                        }
+                        try {
+                            await ontology.egress.open({ ...env.api });
+                        } catch {
+                            copied = true;
+                        }
+                        leaked = await ontology.egress.open(env.api);
+                        return (await leaked.fetch("/now")).text();
+                    },
                 },
+                viaRecord: (_, { ontology, env }) =>
+                    Effect.gen(function* () {
+                        // @ts-expect-error The other function owns the fixed grant.
+                        if (env.api !== undefined) throw new Error("Unexpected fixed capability.");
+                        const [row] = yield* ontology.effect.query(read);
+                        if (!row) return "no row";
+                        const remote = yield* ontology.effect.egress.open(row.egress);
+                        const res = yield* remote.fetch("/api/info?name=Ann%20A");
+                        return yield* Effect.promise(() => res.text());
+                    }),
             },
-            viaRecord: (_, { ontology, env }) =>
-                Effect.gen(function* () {
-                    // @ts-expect-error The other function owns the fixed grant.
-                    if (env.api !== undefined) throw new Error("Unexpected fixed capability.");
-                    const [row] = yield* ontology.effect.query(read);
-                    if (!row) return "no row";
-                    const remote = yield* ontology.effect.egress.open(row.egress);
-                    const res = yield* remote.fetch("/api/info?name=Ann%20A");
-                    return yield* Effect.promise(() => res.text());
-                }),
-        },
-    });
+        }),
+        { api: clockImport.api }
+    );
     const fetch = (request: Request) =>
         Effect.sync(() => {
             calls.push({ request });
@@ -287,7 +301,7 @@ it.live("a policy grants and revokes code access while the connection stays visi
         });
         const lookup = () => alice.backend.executeFunction("viaRecord", {});
         const visible = () =>
-            alice.backend.query({
+            queryData(alice.backend, {
                 select: [sub("rows", { ...all, select: [selectField("id", field("c", "id"))] })],
             });
         expect((yield* visible()).rows).toEqual([{ id: "one" }]);
@@ -317,20 +331,23 @@ it.live(
         Effect.gen(function* () {
             const f = fixture();
             const directory = s.ontology({ id: "directory", functions: { time: fn } });
-            const application = adapter(directory, "directory", {
-                imports: { service: destination("https://time.example", { pathPrefix: "/clock" }) },
-            });
+            const application = provide(
+                adapter(directory, { imports: { service: s.egressReference() }, run: "directory" }),
+                { service: destination("https://time.example", { pathPrefix: "/clock" }) }
+            );
             const host = yield* f.host({
                 providers: [
                     adapterProvider("directory", {
                         version: "1",
-                        open: ({ ontology, partition, env, egress }) =>
+                        open: ({ definition: ontology, partition, env, egress }) =>
                             Effect.succeed(
                                 makeOntologyBackend({
                                     ir: ontology,
                                     name: "directory",
                                     sourceId: partition.namespace,
-                                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                                    execute: objectExecutor(() =>
+                                        Effect.succeed({ rows: [], complete: true })
+                                    ),
                                     action: () => undefined,
                                     executeFunction: () =>
                                         Effect.scoped(
@@ -366,7 +383,7 @@ it.live(
 );
 
 const issued = Effect.fnUntraced(function* (backend: OntologyBackendService) {
-    const data = yield* backend.query({
+    const data = yield* queryData(backend, {
         select: [sub("rows", { ...all, where: eq(field("c", "id"), literal("one")) })],
     });
     const [{ egress }] = data.rows as [{ egress: EgressReference }];
@@ -680,7 +697,7 @@ it.live("a projected parent row grants only its own egress property to the child
         const parent = yield* (yield* host.bind("library", library)).get({});
         for (const id of ["one", "two"])
             yield* parent.backend.applyAction({ ...create, id, parameters: { ...create.parameters, id } });
-        const data = yield* parent.backend.query({
+        const data = yield* queryData(parent.backend, {
             select: [
                 sub("rows", {
                     ...all,
@@ -731,12 +748,15 @@ it.live("a provider evaluates an outer host policy in its current read transacti
                 }),
             ],
         });
-        const nested = makeImplementation(app, {
-            functions: {
-                direct: { imports: clockImport, run: module.functions.direct },
-                viaRecord: { external: "probe", version: "1" },
-            },
-        });
+        const nested = provide(
+            makeImplementation(app, {
+                functions: {
+                    direct: { imports: { api: s.egressReference() }, run: module.functions.direct },
+                    viaRecord: { external: "probe", version: "1" },
+                },
+            }),
+            { api: clockImport.api }
+        );
         yield* host.deploy("docs", build(provide(nested, provideEgress)));
         const binding = yield* host.bind("docs", app);
         const alice = yield* binding.get({ user: "alice" });

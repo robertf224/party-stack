@@ -49,6 +49,12 @@ export function projectLifecycle<T extends ObjectTypeDef>(object: T, visible: Re
  * service account use the same identifier. No claims or tokens belong here. */
 export type UserId = string | number;
 
+/** Split an already projected caller. The host's unprojected principal never
+ * crosses the handler boundary. A missing session is normal for durable work. */
+export function handlerIdentity(context: Readonly<Record<string, unknown>>) {
+    const { user, ...session } = context;
+    return { user: user === undefined ? undefined : userId(user), session: Object.freeze(session) };
+}
 export function userId(value: unknown): UserId {
     if (typeof value === "string" && value.trim()) return value;
     if (typeof value === "number" && Number.isSafeInteger(value)) return value;

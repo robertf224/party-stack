@@ -6,7 +6,7 @@ import { Table, field, gt } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Effect, Stream } from "effect";
 import { expect } from "vitest";
-import { liveQuery, objectDocument } from "./query.js";
+import { readObjects, queryData, liveQuery, objectDocument } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 const { notes, v1, v2, contentAndPins } = notesUpgradeFixture;
@@ -29,7 +29,7 @@ it.effect(
                 "HistoryExpired"
             );
             expect((yield* Effect.flip(first.applyAction(edit))).kind).toBe("SchemaMismatch");
-            const head = (yield* second.query(all)).cursor;
+            const head = (yield* readObjects(second, all)).cursor;
             yield* second.applyAction({ id: "pin", name: "pin", parameters: { note: "a" } });
             yield* second.applyAction({
                 id: "newer",
@@ -51,12 +51,12 @@ it.effect(
             expect((yield* second.changes!.pull({ cursor: head })).commits.map((c) => c.operationId)).toEqual(
                 ["pin", "newer"]
             );
-            expect((yield* prior.backend.query(all)).rows).toEqual([
+            expect((yield* readObjects(prior.backend, all)).rows).toEqual([
                 { key: "a", value: { id: "a", body: "newer" } },
             ]);
             const queued = { ...edit, id: "queued", parameters: { note: "a", body: "queued" } };
             yield* prior.backend.applyAction(queued);
-            expect((yield* second.query(all)).rows[0]?.value).toEqual({
+            expect((yield* readObjects(second, all)).rows[0]?.value).toEqual({
                 id: "a",
                 content: "queued",
                 pinned: true,
@@ -71,7 +71,9 @@ it.effect(
             expect(
                 (yield* reopened.changes!.pull({ cursor: head })).commits.map((c) => c.operationId)
             ).toEqual(["pin", "newer", "queued"]);
-            expect((yield* (yield* reopened.atRevision("1")).backend.query(all)).rows[0]?.value).toEqual({
+            expect(
+                (yield* readObjects((yield* reopened.atRevision("1")).backend, all)).rows[0]?.value
+            ).toEqual({
                 id: "a",
                 body: "queued",
             });
@@ -85,7 +87,7 @@ it.effect(
             const options = { namespace, tables: yield* memory() };
             const current = yield* ownedFixture({ ...options, module: contentAndPins });
             const { ir, backend } = yield* current.atRevision("1");
-            expect(backend.acknowledgeDelivery).toBeUndefined();
+            expect(backend.liveQuery?.acknowledge).toBeUndefined();
             expect(backend.changes).toBeUndefined();
             expect(backend).not.toHaveProperty("storage");
             yield* backend.applyAction(create);
@@ -96,8 +98,8 @@ it.effect(
                 limit: 1,
             });
             const query = objectDocument(window, ["body"]);
-            expect(yield* backend.query(query)).toEqual({ rows: [{ body: "before" }] });
-            expect((yield* backend.query(window)).rows.map((r) => r.value)).toEqual([
+            expect(yield* queryData(backend, query)).toEqual({ rows: [{ body: "before" }] });
+            expect((yield* readObjects(backend, window)).rows.map((r) => r.value)).toEqual([
                 { id: "b", body: "before" },
             ]);
             const next = yield* Stream.toPull(liveQuery(backend, ir, query));
@@ -155,7 +157,11 @@ it.effect(
                 (yield* Effect.flip(third.applyAction({ ...edit, parameters: { note: "a", priority: 2 } })))
                     .kind
             ).toBe("Conflict");
-            expect((yield* third.query(all)).rows[0]?.value).toEqual({ id: "a", priority: 2, pinned: false });
+            expect((yield* readObjects(third, all)).rows[0]?.value).toEqual({
+                id: "a",
+                priority: 2,
+                pinned: false,
+            });
         })
 );
 
@@ -172,7 +178,7 @@ it.effect(
                 )).kind
             ).toBe("InvalidConfiguration");
             expect((yield* readModuleState(options.tables, namespace))?.revision).toBe("1");
-            expect((yield* first.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(first, all)).rows).toHaveLength(1);
             let calls = 0;
             const second = yield* ownedFixture({
                 ...options,
@@ -205,17 +211,17 @@ it.effect("a watch-only store invalidates queries without publishing cursors or 
         expect((yield* Effect.flip(store.liveQuery!(objectDocument(all), { delivery: {} }))).kind).toBe(
             "NotImplemented"
         );
-        expect(store.acknowledgeDelivery).toBeUndefined();
+        expect(store.liveQuery?.acknowledge).toBeUndefined();
         expect(store.storage.projectReplication).toBeUndefined();
         const changes = yield* Stream.toPull(watch);
         const receipt = yield* store.applyAction(create);
         expect(receipt.cursor).toBeUndefined();
         expect(yield* changes).toEqual([undefined]);
-        expect((yield* store.query(all)).cursor).toBeUndefined();
+        expect((yield* readObjects(store, all)).cursor).toBeUndefined();
         yield* store.storage.transaction((tx) => tx.put("Note", { id: "a", body: "edited" }));
         expect(yield* changes).toEqual([undefined]);
         const reopened = yield* ownedFixture(noReplay);
-        expect((yield* reopened.query(all)).rows[0]?.value.body).toBe("edited");
+        expect((yield* readObjects(reopened, all)).rows[0]?.value.body).toBe("edited");
         const journal = Table.make<unknown>({ name: JSON.stringify(["backend", namespace, "journal"]) });
         expect(yield* tables.query(journal, {})).toEqual([]);
         expect((yield* Effect.flip(ownedFixture({ ...options, history: { maxCommits: 1 } }))).kind).toBe(

@@ -1,5 +1,11 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    queryData,
+    makeOntologyBackend,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
@@ -66,7 +72,9 @@ const app = provide(implementation(workspace), {
     editor: provide(editing, { upstream: cached }),
 });
 const lines = (backend: OntologyBackendService) =>
-    backend.query(objectSubset("Line")).pipe(Effect.map(({ rows }) => rows.map((row) => row.value.text)));
+    readObjects(backend, objectSubset("Line")).pipe(
+        Effect.map(({ rows }) => rows.map((row) => row.value.text))
+    );
 const provider: BackendAdapter = {
     version: "1",
     open: ({ partition }) =>
@@ -74,8 +82,8 @@ const provider: BackendAdapter = {
             expect(yield* Effect.isFailure(providerEnvironment({ imports: { sibling: document } }))).toBe(
                 true
             );
-            const { context, env, open } = yield* providerEnvironment(editing);
-            expect(Object.keys(context)).toEqual([]);
+            const { session, env, open } = yield* providerEnvironment(editing);
+            expect(Object.keys(session)).toEqual([]);
             expect(env.upstream.ontology).toBe("document");
             // Serialized references and caller-constructed IDs never carry private access.
             expect(yield* Effect.isFailure(open({ ...env.upstream }))).toBe(true);
@@ -88,7 +96,7 @@ const provider: BackendAdapter = {
                 sourceId: partition.namespace,
                 networks: [],
                 supportsIdempotency: true,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: (request) =>
                     Effect.scoped(Effect.flatMap(upstream, (u) => u.backend.applyAction(request))),
                 executeFunction: () => Effect.scoped(Effect.flatMap(upstream, (u) => lines(u.backend))),
@@ -125,7 +133,7 @@ it.live(
             const home = yield* (yield* host.bind("office", workspace)).get({ tenant: "one" });
             for (const id of ["a", "b"])
                 yield* home.backend.applyAction({ id, name: "add", parameters: { id } });
-            const { rows } = yield* home.backend.query({
+            const { rows } = yield* queryData(home.backend, {
                 select: [
                     sub("rows", {
                         from: { source: { objectType: "Page" }, binding: "p" },

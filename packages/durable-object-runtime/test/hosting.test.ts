@@ -1,4 +1,10 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    queryData,
+    readObjects,
+    objectExecutor,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, type BackendAdapter } from "@party-stack/ontology-host";
@@ -120,7 +126,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                         const create = Effect.fnUntraced(function* (tenant: string, id: string) {
                             const home = yield* pads(tenant).get({ tenant, user: "alice" });
                             yield* home.backend.applyAction({ name: "add", id, parameters: { id } });
-                            const result = yield* home.backend.query(pages);
+                            const result = yield* queryData(home.backend, pages);
                             return (result.pages as { id: string; pad: OntologyReference }[]).find(
                                 (row) => row.id === id
                             )!.pad;
@@ -154,7 +160,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                             ],
                             { concurrency: "unbounded" }
                         );
-                        expect((yield* peer.backend.query(rows)).rows).toMatchObject([
+                        expect((yield* readObjects(peer.backend, rows)).rows).toMatchObject([
                             { key: "1", value: { id: "1", text: "red", author: "alice" } },
                         ]);
                         // The caller owns the receipt, even when the two editors share one object.
@@ -162,9 +168,9 @@ it("hosts one object per tenant and document, including after eviction and alarm
                             ...append("gold"),
                             parameters: { id: "2", text: "gold" },
                         });
-                        expect((yield* first.backend.query(rows)).rows).toHaveLength(2);
-                        expect((yield* separate.backend.query(rows)).rows).toEqual([]);
-                        expect((yield* other.backend.query(rows)).rows[0]?.value.text).toBe("blue");
+                        expect((yield* readObjects(first.backend, rows)).rows).toHaveLength(2);
+                        expect((yield* readObjects(separate.backend, rows)).rows).toEqual([]);
+                        expect((yield* readObjects(other.backend, rows)).rows[0]?.value.text).toBe("blue");
                         return a;
                     })
                 );
@@ -188,7 +194,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                     id: "same",
                     parameters: { id: "2", text: "gold" },
                 });
-                expect((yield* again.backend.query(rows)).rows).toMatchObject([
+                expect((yield* readObjects(again.backend, rows)).rows).toMatchObject([
                     { value: { text: "red", author: "alice" } },
                     // This write can only come from the service user on a cold alarm wake.
                     { value: { text: "acknowledged", author: "bob" } },
@@ -203,7 +209,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 yield* coldWake;
                 yield* coldWake;
                 const third = Effect.map(
-                    again.backend.query(rows),
+                    readObjects(again.backend, rows),
                     ({ rows }) => rows.find((r) => r.key === "3")?.value.text
                 );
                 expect(yield* third).toEqual("hold");
@@ -214,7 +220,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 // The approval action and a durable checkpoint must survive
                 // independent of the request, the watcher and the JS heap.
                 expect(yield* third).toEqual("acknowledged!");
-                const reviews = Effect.map(again.backend.query(objectSubset("Credit")), ({ rows }) =>
+                const reviews = Effect.map(readObjects(again.backend, objectSubset("Credit")), ({ rows }) =>
                     rows.filter((r) => r.key === "review/3").map((r) => r.value.author)
                 );
                 expect(yield* reviews).toEqual(["service"]);
@@ -263,7 +269,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
                 const pad = yield* root.get({ tenant: "blue", user: "alice" });
                 for (const id of ["one", "two"])
                     yield* pad.backend.applyAction({ name: "append", id, parameters: { id, text: id } });
-                const result = yield* pad.backend.query({
+                const result = yield* queryData(pad.backend, {
                     select: [
                         sub("runs", {
                             from: { source: { objectType: "Run" }, binding: "r" },
@@ -414,7 +420,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                     ir: workspace,
                     networks: [],
                     supportsIdempotency: true,
-                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                    execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                     applyAction: ({ id, parameters }) =>
                         Effect.scoped(
                             Effect.gen(function* () {
@@ -432,7 +438,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                             Effect.gen(function* () {
                                 const { env, open } = yield* providerEnvironment(application);
                                 const pad = yield* open(env.reader);
-                                return (yield* pad.backend.query(rows)).rows.map(
+                                return (yield* readObjects(pad.backend, rows)).rows.map(
                                     ({ value }) => String(value.author) + " wrote " + String(value.text)
                                 );
                             })
@@ -526,11 +532,12 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                     supportsIdempotency: false,
                     executeFunction: () => Effect.die("no functions"),
                     applyAction: () => Effect.die("read only"),
-                    scan: () =>
+                    execute: objectExecutor(() =>
                         Effect.succeed({
                             rows: [{ key: id, value: { id, text: id + "/" + String(principal.user) } }],
                             complete: true,
-                        }),
+                        })
+                    ),
                 });
             }),
     };
@@ -545,11 +552,11 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 const root = yield* host.bind(install, library);
                 const alice = yield* root.get({ tenant: "one", user: "alice" });
                 yield* alice.backend.applyAction({ name: "add", id: "a", parameters: { id: "a" } });
-                const stored = (yield* alice.backend.query(objectSubset("Page"))).rows[0]!.value
+                const stored = (yield* readObjects(alice.backend, objectSubset("Page"))).rows[0]!.value
                     .pad as OntologyReference;
                 expect(stored.source).toBeUndefined();
                 expect(yield* Effect.isFailure(alice.open(stored))).toBe(true);
-                const { pages } = yield* alice.backend.query({
+                const { pages } = yield* queryData(alice.backend, {
                     select: [
                         sub("pages", {
                             from: { source: { objectType: "Page" }, binding: "p" },

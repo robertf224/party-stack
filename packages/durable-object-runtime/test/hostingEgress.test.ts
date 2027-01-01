@@ -1,8 +1,14 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { CurrentInvocation } from "@party-stack/ontology-host/projection";
-import { adapter, implementation as makeImplementation, provide, egress } from "@party-stack/ontology-spec";
+import {
+    schema as s,
+    adapter,
+    implementation as makeImplementation,
+    provide,
+    egress,
+} from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runtime";
@@ -17,9 +23,13 @@ const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<Hos
 const saved = egress("https://profiles.example", { pathPrefix: "/api", webSocket: true });
 const directory = egress("https://profiles.example", { pathPrefix: "/api", methods: ["POST"] });
 const module = provide(
-    adapter(makeImplementation(api, { imports }), "reader", {
-        imports: { audit, directory },
-    }),
+    provide(
+        adapter(makeImplementation(api, { imports }), {
+            imports: { audit: s.egressReference(), directory: s.egressReference() },
+            run: "reader",
+        }),
+        { audit, directory }
+    ),
     {
         saved,
         vault: provide(adapter(vault, "inventory"), { saved }),
@@ -73,14 +83,14 @@ it("a hosted function uses private and projected grants without trusting the obj
                     adapterProvider("reader", durableObjectProvider(namespace, release.id)),
                     adapterProvider("inventory", {
                         version: "1",
-                        open: ({ partition, ontology: ir }) =>
+                        open: ({ partition, definition: ir }) =>
                             Effect.succeed(
                                 makeOntologyBackend({
                                     ir,
                                     sourceId: partition.namespace,
                                     name: "inventory",
                                     networks: [],
-                                    scan: () =>
+                                    execute: objectExecutor(() =>
                                         Effect.map(CurrentInvocation, (invocation) => {
                                             const id = ir.id === "vault" ? "nested" : "external";
                                             const grant = invocation!.egressIssuers!.saved + ":" + id;
@@ -94,7 +104,8 @@ it("a hosted function uses private and projected grants without trusting the obj
                                                     revoked && id === "external" ? [] : [{ key: id, value }],
                                                 complete: true,
                                             };
-                                        }),
+                                        })
+                                    ),
                                     action: () => undefined,
                                     executeFunction: () => Effect.die("no functions"),
                                 })

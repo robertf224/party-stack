@@ -18,7 +18,7 @@ import { deployFixture, ownedFixture } from "./testing.js";
 const saved = s.egressReference("saved");
 const fields = { id: s.string(), label: s.string(), access: s.optional(saved) };
 const account = s.objectType({ primaryKey: "id", properties: fields });
-const guest = adapter("directory", "people", { imports: { api: s.egressReference() } });
+const guest = adapter("directory", { imports: { api: s.egressReference() }, run: "people" });
 const ir = s.ontology({
     id: "accounts",
     objectTypes: {

@@ -30,7 +30,6 @@ export * from "./composition.js";
 export { componentSchema } from "./combine.js";
 export {
     egress,
-    checkedEgressLimits,
     type HttpExchange,
     type HttpEvent,
     type HttpRequest,
@@ -41,7 +40,6 @@ export {
     actionEgress,
     declaredEgress,
     fixedEgress,
-    restrictEgress,
     permitsEgress,
     type FunctionEgress,
     type EgressBinding,
@@ -70,6 +68,7 @@ export type {
     FunctionOntologyClient,
     EffectFunctionOntologyClient,
     ModuleEnvironment,
+    HandlerEnvironment,
     FunctionContext,
     ParentObject,
 } from "./client.js";

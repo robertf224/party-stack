@@ -2,6 +2,7 @@ import { Type } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -75,7 +76,7 @@ test("async reads cannot make parallel patches overwrite each other's fields or 
                 mutators: {},
             });
             yield* backend.storage.transaction((tx) => tx.put("Item", { id: "one", left: 0, right: 0 }));
-            const before = yield* backend.query(objectSubset("Item"));
+            const before = yield* readObjects(backend, objectSubset("Item"));
             yield* backend.storage.transaction((tx) =>
                 Effect.all(
                     [
@@ -114,7 +115,7 @@ test("a caught read-back failure cannot leave committed object changes missing f
                     )
                 )
             );
-            const rows = (yield* backend.query(objectSubset("Item"))).rows;
+            const rows = (yield* readObjects(backend, objectSubset("Item"))).rows;
             expect(rows).toHaveLength(1);
             expect((yield* backend.changes!.pull({})).commits.flatMap((commit) => commit.changes)).toEqual([
                 { kind: "put", objectType: "Item", key: "one", value: rows[0]!.value },

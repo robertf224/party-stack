@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -112,12 +112,12 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                 const bob = yield* local.ontology("bob");
                 expect(alice.context).toEqual({ user: "alice" });
                 expect(bob.context).toEqual({ user: "bob" });
-                expect((yield* alice.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual(
-                    ["a"]
-                );
-                expect((yield* bob.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual([
-                    "b",
-                ]);
+                expect(
+                    (yield* readObjects(alice.backend, objectSubset("Item"))).rows.map(({ key }) => key)
+                ).toEqual(["a"]);
+                expect(
+                    (yield* readObjects(bob.backend, objectSubset("Item"))).rows.map(({ key }) => key)
+                ).toEqual(["b"]);
                 expect(
                     yield* Effect.result(
                         alice.backend.applyAction({
@@ -194,7 +194,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 expect(Exit.isFailure(yield* Fiber.await(subscription))).toBe(true);
                 const replacement = yield* makeOntologyLocalClient(server);
                 const reopened = yield* replacement.ontology();
-                expect((yield* reopened.backend.query(objectSubset("Item"))).rows).toHaveLength(2);
+                expect((yield* readObjects(reopened.backend, objectSubset("Item"))).rows).toHaveLength(2);
             })
         )
     );

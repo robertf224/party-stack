@@ -80,9 +80,9 @@ export const followMetaReplica = (
             };
             const ir = yield* pull(
                 {
-                    query: (document, settings) =>
+                    execute: (document, settings) =>
                         executeQuery(document, { reader, inputs: settings?.inputs }).pipe(
-                            Effect.map((result) => result.value)
+                            Effect.map((result) => ({ data: result.value }))
                         ),
                 },
                 select

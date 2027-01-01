@@ -62,7 +62,9 @@ const program = Effect.gen(function* () {
     // In a server, supply these values from a verified session.
     const view = yield* books.get({ user: "sam" });
     yield* view.backend.applyAction({ name: "add", id: "create-1", parameters: { id: "intro" } });
-    const { entries } = yield* view.backend.query({
+    const {
+        data: { entries },
+    } = yield* view.backend.execute({
         select: [
             sub("entries", {
                 from: { source: { objectType: "Entry" }, binding: "e" },
@@ -347,7 +349,7 @@ const summarize = Effect.gen(function* () {
     const byStatus = runs
         .groupBy(({ run }) => ({ status: run.status }))
         .select(({ status }) => ({ status, total: count() }));
-    return yield* activity.backend.query(compileQuery({ byStatus }).document);
+    return (yield* activity.backend.execute(compileQuery({ byStatus }).document)).data;
 });
 ```
 
@@ -433,9 +435,10 @@ extra rows gives no additional rights to open references on those rows.
 Low-level provider code can use `providerEnvironment` from
 `@party-stack/ontology-host/projection` inside an active provider operation.
 
-The handler's `context` contains the authenticated fields declared by its ontology.
-Its `env` contains private references supplied by the host. The two can use
-the same names independently. A private reference belongs to that invocation. It cannot be reconstructed
+A handler receives `user`, `session`, `parentObject` and `env`. Only declared
+session fields are visible. Under `runAs`, an action uses the service account
+as `user`, keeps the initiating account in `caller` and drops session claims.
+The host keeps deployment credentials and storage keys private. A private reference belongs to that invocation. It cannot be reconstructed
 by copying its fields, sent to another caller, or used after leaving that
 invocation. A reference-valued property already declares a dependency by
 ontology ID. Adding an import with that ID can specify a contract and version
@@ -480,29 +483,33 @@ actions. It grants no access to replica administration. See the
 Use `actionTypes` for every action implementation. A bare JavaScript handler reads an authorized snapshot and returns `{ edits, result }`. The owner validates the edits and commits them with the receipt. For code that needs transaction or encryption access, declare the execution mode alongside `run`.
 
 ```ts
-import { implementation, egress } from "@party-stack/ontology/module";
+import { implementation, provide, egress } from "@party-stack/ontology/module";
+import * as s from "@party-stack/ontology/schema";
 
-export default implementation(vault, {
-    actionTypes: {
-        save: {
-            mode: "atomic",
-            runAs: "vault",
-            run: async ({ id, secret }, ctx) => {
-                const plaintext = await ctx.encrypted.decrypt(secret);
-                const data = await ctx.encrypted.encrypt(plaintext);
-                await ctx.transaction((tx) => tx.put("Entry", { id, data }));
+export default provide(
+    implementation(vault, {
+        actionTypes: {
+            save: {
+                mode: "atomic",
+                runAs: "vault",
+                run: async ({ id, secret }, ctx) => {
+                    const plaintext = await ctx.encrypted.decrypt(secret);
+                    const data = await ctx.encrypted.encrypt(plaintext);
+                    await ctx.transaction((tx) => tx.put("Entry", { id, data }));
+                },
+            },
+            notify: {
+                mode: "effect",
+                imports: { alerts: s.egressReference() },
+                run: async ({ id }, ctx) => {
+                    const response = await ctx.env.alerts.fetch("/notify", { method: "POST", body: id });
+                    return response.ok;
+                },
             },
         },
-        notify: {
-            mode: "effect",
-            imports: { alerts: egress("https://alerts.example", { methods: ["POST"] }) },
-            run: async ({ id }, ctx) => {
-                const response = await ctx.env.alerts.fetch("/notify", { method: "POST", body: id });
-                return response.ok;
-            },
-        },
-    },
-});
+    }),
+    { alerts: egress("https://alerts.example", { methods: ["POST"] }) }
+);
 ```
 
 Bundle the source with `bundleDeployment`. The build extracts each handler and its lexical dependencies. An already bundled implementation can provide `javascript` and `export` instead of `run`. The artifact exports a normal function of `(parameters, ctx)`. The runtime handles serialization. Use the platform executor for isolation. A trusted Node loader runs in process and provides no sandbox.
@@ -571,17 +578,20 @@ const reader = module({
     exports: { reader: s.ontologyReference(statusContract) },
     build({ service }) {
         return {
-            reader: implementation(statusContract, {
-                functions: {
-                    status: {
-                        imports: { service },
-                        run: async (_, { ontology, env }) => {
-                            const http = await ontology.egress.open(env.service);
-                            return (await http.fetch("/api/status")).text();
+            reader: provide(
+                implementation(statusContract, {
+                    functions: {
+                        status: {
+                            imports: { service: s.egressReference() },
+                            run: async (_, { ontology, env }) => {
+                                const http = await ontology.egress.open(env.service);
+                                return (await http.fetch("/api/status")).text();
+                            },
                         },
                     },
-                },
-            }),
+                }),
+                { service }
+            ),
         };
     },
 });
@@ -591,15 +601,11 @@ const app = provide(reader, { service: egress(origin + "/api/status") });
 A module declares the imports that `provide` accepts at build time.
 An implementation supplies the behavior of one ontology.
 Use `provide` for its remaining reference targets or ontology bindings.
-A fixed grant can also go directly into a function's `imports` if the
-target is already known. No separate egress list is needed.
-
-Bundle the handler and keep `platform` alive for the whole serving scope.
-Only `status` receives `env.service`. An `s.egressReference()` import
-uses the supplied grant as is. To narrow it at the module boundary, use
-`s.egressReference({ methods: ["GET"], pathPrefix: "/api/status" })`
-as the import type. An explicit restriction disables WebSockets unless it
-includes `webSocket: true`. Exceeding the supplied grant fails assembly.
+A handler declares the inputs it uses and `provide` supplies them.
+Only `status` receives `env.service`. The enclosing module can accept that
+destination as an input or supply it internally. A caller can also bind an
+unfilled input with a stored handle at instance creation. Restrictions
+belong to the issued grant. An import does not change it.
 
 Review `plan.nodes[i].functionEgress` and `plan.nodes[i].egress` before installation.
 A string in `allow` approves HTTPS requests on that exact origin. For a
@@ -610,7 +616,12 @@ Its `fetch(request)` returns an Effect and must preserve the destination,
 cancellation signal, omitted ambient credentials and manual redirect mode.
 
 An adapter can consume the same binding through
-`adapter(books, "catalog", { imports: { service: egress(origin + "/api/status") } })`.
+
+```ts
+const catalog = adapter(books, { imports: { service: s.egressReference() }, run: "catalog" });
+const configured = provide(catalog, { service: egress(origin + "/api/status") });
+```
+
 A trusted adapter uses `yield* providerEnvironment(driver)` inside an invocation.
 
 To supply different credentials to different instances, declare a required input
@@ -619,8 +630,9 @@ ontology reference. An ordinary action can then bind the readable account's
 egress handle and a typed value when it creates the reference.
 
 ```ts
-const data = adapter(Directory, directoryAdapter, {
-    imports: { api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() },
+const data = adapter(Directory, {
+    run: directoryAdapter,
+    imports: { api: s.egressReference(), version: s.string() },
 });
 const cached = provide(cachedProxy(Directory), { upstream: data });
 
@@ -658,7 +670,7 @@ in the release graph. The host resolves that import when a caller opens
 an instance.
 
 ```ts
-const imports = { api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }), version: s.string() };
+const imports = { api: s.egressReference(), version: s.string() };
 const directory = module({ imports, exports: { ontology: Directory } });
 const app = provide(implementation(App), { directory });
 
@@ -675,7 +687,7 @@ const { ontology: data } = instantiate(lookup(connectorRef).provider, {
 const customerGraph = build({
     exports: {
         ontology: provide(replica(Directory), {
-            upstream: adapter(Directory, directoryAdapter, { imports }),
+            upstream: adapter(Directory, { imports, run: directoryAdapter }),
         }),
     },
 });
@@ -776,7 +788,7 @@ covers both path restrictions and revoking a previously opened connection.
 
 ```ts
 // In the application
-const imports = { api: s.egressReference({ methods: ["GET"], pathPrefix: "/users" }) };
+const imports = { api: s.egressReference() };
 const profile = module({ imports, exports: { ontology: Profile } });
 const parameters = { provider: s.moduleReference(profile) };
 // In the action program
@@ -801,24 +813,18 @@ to `adapter` and return the same `{ definition, backend }` pair used by a
 replica. Discovery runs on first open and fixes the schema for this activation.
 
 ```ts
-const foundry = adapter(
-    "foundry",
-    ({ env, egress, context }) =>
+const foundry = adapter("foundry", {
+    imports: { api: s.egressReference(), ontologyId: s.string() },
+    run: ({ env, egress, user }) =>
         Effect.gen(function* () {
             return yield* makeFoundryAdapter({
                 baseUrl: "https://stack.example",
                 ontologyId: env.ontologyId,
                 egress: yield* egress.open(env.api),
-                context,
+                context: { user },
             });
         }),
-    {
-        imports: {
-            api: s.egressReference({ pathPrefix: "/api", methods: ["GET", "POST"], webSocket: true }),
-            ontologyId: s.string(),
-        },
-    }
-);
+});
 ```
 
 Store `createOntology(foundry, { api, ontologyId })` in an `s.ontologyReference()`

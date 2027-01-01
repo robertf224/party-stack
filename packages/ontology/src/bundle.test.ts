@@ -188,9 +188,9 @@ test("a static module export carries its inline implementation but no assembly v
             'import * as s from "@party-stack/ontology/schema";',
             'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
             "const reader=module({imports:{upstream:s.egressReference(),service:s.egressReference(),label:s.string()},build({upstream:service,label}){",
-            "return {reader:implementation(contract,{functions:{status:{imports:{service},run:async (_,{ontology,env})=>{",
+            "return {reader:provide(implementation(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ontology,env})=>{",
             'const api=await ontology.egress.open(env.service);return (await api.fetch("/api/status")).text()',
-            "}}}})};",
+            "}}}}),{service})};",
             "}});",
             'const upstream=egress("https://status.example/api",{handler:{run:async r=>{await r.forward({path:"/api/selected"})}}});',
             'const service=egress("https://other.example/api",{handler:{run:async r=>{await r.forward({path:"/api/unused"})}}});',
@@ -252,8 +252,8 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const status=egress("https://health.example",{pathPrefix:"/status",requestHeaders:["x-label"],handler:{run: async(request,ctx)=>{if(request.kind==="fetch") await request.forward({headers:{"x-label":marker+ctx.user}})}}});',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:status},run:async (_,{env,context,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+context.user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
-                "export default provide(app,()=>{const local=catalog;return {library:local}});",
+                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:s.egressReference()},run:async (_,{env,user,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                "export default provide(app,()=>{const local=catalog;return {library:local,api:status}});",
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(entry));
@@ -303,7 +303,10 @@ test("a packaged app resolves each nested module's inline functions from their o
         // The runtime would select the final property. Never sign a package
         // with the first handler the source walker happens to encounter.
         const source = await readFile(entry, "utf8");
-        const ambiguous = source.replace("imports:{api:status}", "imports:{api:status,...{api:status}}");
+        const ambiguous = source.replace(
+            "library:local,api:status",
+            "library:local,api:status,...{api:status}"
+        );
         expect(ambiguous).not.toBe(source);
         await writeFile(entry, ambiguous);
         await expect(Effect.runPromise(bundleDeployment(entry))).rejects.toThrow(/static properties/);
@@ -350,23 +353,23 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
         await writeFile(
             path,
             [
-                'import {implementation,egress,ActionImplementationError} from "@party-stack/ontology/module";',
+                'import {implementation,provide,egress,ActionImplementationError} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const args = {parameters:{ticket:s.string()},returnType:s.string()};",
                 'const app = s.ontology({id:"support",objectTypes:{Ticket:s.objectType({primaryKey:"id",properties:{id:s.string()}})},actionTypes:{save:s.actionType(args),send:s.actionType(args)}});',
                 'const receiver=egress("https://alerts.example",{methods:["POST"]});',
                 'const prefix="/cleanup/";',
                 'const after = async(data,{env})=>{await env.sink.fetch(prefix+data,{method:"POST"})};',
-                "export default implementation(app,{actionTypes:{",
-                'save:{mode:"atomic",imports:{sink:receiver},run:async({ticket},ctx)=>{',
+                "export default provide(implementation(app,{actionTypes:{",
+                'save:{mode:"atomic",imports:{sink:s.egressReference()},run:async({ticket},ctx)=>{',
                 'if(Object.keys(ctx.env).length)throw Error("unexpected grant during a transaction");',
                 'await ctx.transaction(tx=>tx.put("Ticket",{id:ticket}));ctx.afterCommit(ticket);',
                 'if(ticket==="blocked")throw new ActionImplementationError("InvalidRequest");return ticket;},afterCommit:after},',
-                'send:{mode:"effect",imports:{api:receiver},run: async({ticket},ctx)=>{',
+                'send:{mode:"effect",imports:{api:s.egressReference()},run: async({ticket},ctx)=>{',
                 'if(ctx.env.sink)throw Error("another handler granted egress");',
                 'const saved=await ctx.transaction(tx=>tx.get("Ticket",ticket));',
                 'if(!saved)return "no ticket";',
-                'return (await ctx.env.api.fetch("/alert/"+saved.id,{method:"POST"})).text()}}}});',
+                'return (await ctx.env.api.fetch("/alert/"+saved.id,{method:"POST"})).text()}}}}),{api:receiver,sink:receiver});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(path));

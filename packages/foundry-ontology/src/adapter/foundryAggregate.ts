@@ -1,6 +1,6 @@
 import { OntologyObjectSets } from "@osdk/foundry.ontologies";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { and, eq, field as storageField, not, rebindFilter, rowBinding } from "@party-stack/ontology-storage";
+import { and, eq, field as storageField, not, rowBinding } from "@party-stack/ontology-storage";
 import { scalarKey, timeBucketValue } from "@party-stack/ontology-storage/query";
 import { Temporal } from "temporal-polyfill";
 import { foundryErrorName } from "./foundryErrors.js";
@@ -17,7 +17,7 @@ import type {
 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSnapshot, AggregateSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AggregateResult, AggregateQuery } from "@party-stack/ontology-storage";
 import type { Filter } from "@party-stack/ontology-storage";
 
 /** A grouped query part Foundry's aggregate endpoint cannot answer exactly as asked. */
@@ -127,18 +127,17 @@ export interface FoundryAggregateOptions {
 }
 
 /**
- * Answer an aggregate subset with Foundry's aggregate endpoint, or throw
+ * Answer a grouped query with Foundry's aggregate endpoint, or throw
  * `FoundryAggregateUnsupported`. Each distinct measure filter is one request, joined on the
  * group keys; the unfiltered request lists the groups.
  */
 export async function aggregateFoundryObjects(
     options: FoundryAggregateOptions,
-    subset: AggregateSubset
-): Promise<AggregateSnapshot> {
+    subset: AggregateQuery
+): Promise<AggregateResult> {
     const { ir, definition } = options;
     const exact = subset.accuracy === "exact";
-    const local = (e: Expression) => rebindFilter(e, rowBinding, subset.from.binding);
-    const where = subset.where && local(subset.where);
+    const where = subset.where;
     const arrays = arrayProperties(ir, definition);
     const nullFree = nullFreeProperties(ir, definition);
     const structs = options.structFields ?? new Map();
@@ -179,7 +178,7 @@ export async function aggregateFoundryObjects(
     };
 
     const groupings: Grouping[] = subset.keys.map((key) => {
-        const e = local(key.expression);
+        const e = key.expression;
         if (e.kind !== "timeBucket") {
             const target = targetOf(e, "groups");
             return {
@@ -271,7 +270,7 @@ export async function aggregateFoundryObjects(
         unsupported("Foundry groups by each property once per request.");
 
     const metrics: Metric[] = subset.measures.map((measure) => {
-        const e = local(measure.expression);
+        const e = measure.expression;
         const number = (raw: unknown) => (raw == null ? undefined : Number(raw));
         switch (e.kind) {
             case "count": {

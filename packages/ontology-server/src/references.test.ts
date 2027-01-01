@@ -1,6 +1,6 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { adapterProvider } from "@party-stack/ontology-host";
@@ -85,7 +85,7 @@ const data = (objectType: string) => ({
     ],
 });
 const row = Effect.fnUntraced(function* (client: OntologyEndpoint, objectType: string) {
-    const response = yield* client.backend.query(data(objectType));
+    const response = yield* queryData(client.backend, data(objectType));
     return (response.rows as { target: OntologyReference }[])[0]!.target;
 });
 
@@ -108,7 +108,9 @@ test.each(["http", "local", "worker"])(
                                             sourceId: partition.namespace,
                                             ir: media,
                                             supportsIdempotency: false,
-                                            scan: () => Effect.succeed({ rows: [], complete: true }),
+                                            execute: objectExecutor(() =>
+                                                Effect.succeed({ rows: [], complete: true })
+                                            ),
                                             applyAction: () => Effect.die("unexpected action"),
                                             executeFunction: (_name, _parameters, uploads) =>
                                                 collectByteBlob(uploads![0]!.blob).pipe(
@@ -218,7 +220,7 @@ test.each(["http", "local", "worker"])(
                     });
                     const count = calls.length;
                     expect(yield* Effect.isFailure(size)).toBe(true);
-                    expect(yield* Effect.isFailure(middle.backend.query(data("Item")))).toBe(true);
+                    expect(yield* Effect.isFailure(queryData(middle.backend, data("Item")))).toBe(true);
                     expect(yield* Effect.isFailure(last.definition.refresh)).toBe(true);
                     expect(calls).toHaveLength(count);
                 })
@@ -257,7 +259,9 @@ test("identical public contexts cannot cross hidden accounts, even on a shared s
                 expect(bob.description.replicaIdentity!.key).not.toEqual(
                     alice.description.replicaIdentity!.key
                 );
-                expect((yield* Effect.flip(alice.backend.query(data("Item")))).kind).toBe("SourceMismatch");
+                expect((yield* Effect.flip(queryData(alice.backend, data("Item")))).kind).toBe(
+                    "SourceMismatch"
+                );
                 expect(yield* Effect.isFailure(alice.open(first))).toBe(true);
                 expect((yield* row(bob, "Item")).id).toEqual(first.id);
                 user = "alice";
@@ -408,7 +412,7 @@ test("a device reopens offline and may change its authorized route without chang
                             id: "gone",
                             parameters: { entry: "one" },
                         });
-                        expect(yield* Effect.isFailure(local.backend.query(items))).toBe(true);
+                        expect(yield* Effect.isFailure(readObjects(local.backend, items))).toBe(true);
                     })
                 );
                 // The original property is gone. Another readable one targets

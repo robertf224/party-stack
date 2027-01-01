@@ -44,13 +44,13 @@ interface GuestView {
 }
 interface EffectView extends Api {
     open: (ref: unknown) => Effect.Effect<EffectView, unknown>;
-    backend: { query: Api["query"] };
 }
 
 function bridge(body: string, dispatch: Callback) {
-    const { env, context, parentObject, ontology, operation, parameters } = wire.decode(body) as {
+    const { env, user, session, parentObject, ontology, operation, parameters } = wire.decode(body) as {
         env: Values;
-        context: Values;
+        user?: string | number;
+        session: Values;
         parentObject: unknown;
         ontology: OntologyIR;
         parameters: Values;
@@ -148,16 +148,15 @@ function bridge(body: string, dispatch: Callback) {
     const asEffect = (v: GuestView): EffectView => ({
         ...v.effect,
         open: (ref) => Effect.tryPromise(async () => asEffect(await v.open(ref))),
-        backend: { query: v.effect.query },
     });
     const root = view(0);
-    const base = { env, context, parentObject };
+    const base = { env, user, session, parentObject };
     return {
         parameters,
         operation,
-        fn: { ...base, ontology: { ...root, context, effect: asEffect(root) } },
+        fn: { ...base, ontology: { ...root, effect: asEffect(root) } },
         next: Effect.tryPromise(() => call<WatchCommand>({ kind: "nextWatch" })),
-        adapter: { ...base, ontology, open: asEffect(root).open, egress: root.effect.egress },
+        adapter: { ...base, definition: ontology, open: asEffect(root).open, egress: root.effect.egress },
     };
 }
 
@@ -188,8 +187,8 @@ export function guestAdapter(handler: Run) {
                         // Discover and probe once in the same guest activation.
                         // Opening a watch remains a separate scoped operation.
                         const ir = operation.dynamic
-                            ? yield* discover(source, adapter.ontology.id!)
-                            : adapter.ontology;
+                            ? yield* discover(source, adapter.definition.id!)
+                            : adapter.definition;
                         const backend = yield* backendFor(source, ir);
                         return wire.encode({
                             ...(operation.dynamic && { definition: ir }),
@@ -199,10 +198,10 @@ export function guestAdapter(handler: Run) {
                             ),
                         });
                     }
-                    const backend = yield* backendFor(source, adapter.ontology);
+                    const backend = yield* backendFor(source, adapter.definition);
                     switch (operation.kind) {
                         case "query":
-                            return wire.encode(yield* backend.query(operation.document, operation.options));
+                            return wire.encode(yield* backend.execute(operation.document, operation.options));
                         case "action":
                             return wire.encode(yield* backend.applyAction(operation.invocation));
                         case "function":
@@ -244,7 +243,7 @@ export function guestAdapterStream(handler: Run) {
                 const result = yield* (
                     handler as (api: unknown) => Effect.Effect<AdapterResult, unknown, Scope.Scope>
                 )(adapter);
-                const backend = yield* backendFor(result, adapter.ontology);
+                const backend = yield* backendFor(result, adapter.definition);
                 if (operation.kind === "function" && backend.streamFunction)
                     return backend.streamFunction(operation.name, operation.parameters);
                 if (operation.kind === "watch") return guestWatches(backend, next);

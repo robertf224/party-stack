@@ -1,10 +1,17 @@
-import { queryHandler, makeQueryCheck } from "@party-stack/ontology-backend";
-import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
-import { liveQueryHandler } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    readObjects,
+    queryData,
+    makeQueryCheck,
+    makeOntologyBackend,
+    supportsActionRetry,
+    BackendError,
+    liveQueryHandler,
+} from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
-import { objectDocument } from "@party-stack/ontology-backend/query";
-import { liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
+import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
@@ -99,7 +106,7 @@ test.each(["owned", "proxy", "cached-proxy", "replica"] as const)(
                 Effect.gen(function* () {
                     const owned = yield* setup();
                     yield* owned.applyAction({ id: "seed", name: "increment", parameters: {} });
-                    const queries = vi.spyOn(owned, "query");
+                    const queries = vi.spyOn(owned, "execute");
                     const cache = yield* makeReplica({
                         namespace: "query-cache",
                         ir,
@@ -145,7 +152,7 @@ test.each(["owned", "proxy", "cached-proxy", "replica"] as const)(
                             ],
                         });
                         expect(result).toEqual({ counters: [{ id: "one", doubled: 2 }] });
-                        expect(queries.mock.calls.filter(([request]) => "select" in request)).toHaveLength(
+                        expect(queries.mock.calls.filter(([, settings]) => !settings?.coverage)).toHaveLength(
                             kind === "cached-proxy" ? 0 : 1
                         );
                     }).pipe(
@@ -174,7 +181,7 @@ test("automatic finite queries reject incomplete source subsets", async () => {
                         ...owned,
                         ir,
 
-                        scan: () => Effect.succeed({ rows: [], complete: false }),
+                        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: false })),
                     }),
                 }).pipe(
                     Effect.flatMap((server) => makeOntologyHttpHandler(server)),
@@ -221,7 +228,9 @@ test("RPC preserves scoped journals and mixed per-action retry guarantees", asyn
                     name: "scoped",
                     sourceId: "scoped",
                     ir: definition,
-                    execute: () => Effect.succeed({ rows: [], complete: true, cursor: "start" }),
+                    execute: objectExecutor(() =>
+                        Effect.succeed({ rows: [], complete: true, cursor: "start" })
+                    ),
                     executeFunction: () => Effect.void,
                     action: (name) => ({
                         supportsIdempotency: name === "increment",
@@ -310,10 +319,10 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                         change: { set: [{ name: "counters", query }] },
                     },
                 });
-                expect((yield* pins.query(objectSubset("Pin"))).rows).toHaveLength(1);
+                expect((yield* readObjects(pins, objectSubset("Pin"))).rows).toHaveLength(1);
                 expect(yield* replica.demand.pins.list).toMatchObject([{ name: "counters" }]);
                 // The same resource serves the replica's status as its one `Replica` row.
-                const status = yield* pins.query(objectSubset("Replica")).pipe(
+                const status = yield* readObjects(pins, objectSubset("Replica")).pipe(
                     Effect.map((snapshot) => snapshot.rows),
                     Effect.repeat({
                         until: (rows) => rows.length > 0,
@@ -342,14 +351,14 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                     failure: { kind: "Forbidden" },
                 });
                 allowed = false;
-                const denied = yield* Effect.result(pins.query(objectSubset("Pin")));
-                expect(yield* Effect.result(pins.query(objectSubset("PendingAction")))).toMatchObject({
+                const denied = yield* Effect.result(readObjects(pins, objectSubset("Pin")));
+                expect(yield* Effect.result(readObjects(pins, objectSubset("PendingAction")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "Forbidden" },
                 });
                 expect(denied).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
                 // Ordinary application reads are unaffected by the administrative denial.
-                expect((yield* remote.backend.query(objectSubset("Counter"))).complete).toBe(true);
+                expect((yield* readObjects(remote.backend, objectSubset("Counter"))).complete).toBe(true);
             })
         )
     );
@@ -478,7 +487,7 @@ test("domain RPC carries selected state, resumable ordered actions and acknowled
                         ?.operationId
                 ).toBe("one");
                 yield* speculativeSource(source).submit(request);
-                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+                expect((yield* readObjects(owned, objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
                 const resumed = yield* speculativeSource(source).openClient(session.client);
                 expect(resumed.acceptedThrough).toBe(1);
                 expect(resumed.connectionId).not.toBe(session.connectionId);
@@ -497,7 +506,7 @@ test("speculative delivery checks its client session before acquiring upstream d
         Effect.scoped(
             Effect.gen(function* () {
                 const owned = yield* setup();
-                const loads = vi.spyOn(owned, "query");
+                const loads = vi.spyOn(owned, "execute");
                 const parent = yield* makeReplica({
                     namespace: "delivery-admission",
                     ir,
@@ -555,7 +564,7 @@ test.each(["native", "journal", "object"])("live grouped results over RPC with %
                                               return result;
                                           })
                                         : undefined,
-                                acknowledgeDelivery: undefined,
+
                                 changes:
                                     mode === "object"
                                         ? undefined
@@ -591,7 +600,7 @@ test.each(["native", "journal", "object"])("live grouped results over RPC with %
                         }),
                     ],
                 };
-                const reads = vi.spyOn(remote.backend, "query");
+                const reads = vi.spyOn(remote.backend, "execute");
                 const pull = yield* Stream.toPull(materializeQuery(liveQuery(remote.backend, ir, document)));
                 expect(yield* pull).toEqual([{ totals: [{ sum: 1 }] }]);
                 yield* owned.applyAction({ id: "update", name: "increment", parameters: {} });
@@ -684,26 +693,28 @@ test.each(["Unavailable", "Forbidden"] as const)(
                                 enableRealtime: true,
                                 backend: {
                                     ...source,
-                                    liveQuery: liveQueryHandler(source.liveQuery, (...args) =>
-                                        Effect.gen(function* () {
-                                            attempts++;
-                                            const subscription = yield* source.liveQuery(...args);
-                                            return {
-                                                ...subscription,
-                                                frames: Stream.concat(
-                                                    subscription.frames.pipe(Stream.take(1)),
-                                                    Stream.fail(
-                                                        new BackendError({
-                                                            operation: "LiveQuery",
-                                                            kind,
-                                                            retryable: kind === "Unavailable",
-                                                            message: "Disconnected.",
-                                                        })
-                                                    )
-                                                ),
-                                            };
-                                        })
-                                    ),
+                                    liveQuery: liveQueryHandler(source.liveQuery, {
+                                        acknowledge: source.liveQuery?.acknowledge ?? {},
+                                        open: (...args) =>
+                                            Effect.gen(function* () {
+                                                attempts++;
+                                                const subscription = yield* source.liveQuery(...args);
+                                                return {
+                                                    ...subscription,
+                                                    frames: Stream.concat(
+                                                        subscription.frames.pipe(Stream.take(1)),
+                                                        Stream.fail(
+                                                            new BackendError({
+                                                                operation: "LiveQuery",
+                                                                kind,
+                                                                retryable: kind === "Unavailable",
+                                                                message: "Disconnected.",
+                                                            })
+                                                        )
+                                                    ),
+                                                };
+                                            }),
+                                    }),
                                 },
                                 authorize: () => Effect.void,
                             })
@@ -777,18 +788,20 @@ test("RPC selected delivery releases upstream interest with the client scope", a
                 const owned = yield* setup();
                 const { source: parentSource } = yield* openParent(owned);
                 let leases = 0;
-                const liveQuery = liveQueryHandler(parentSource.liveQuery, (...args) =>
-                    Effect.gen(function* () {
-                        yield* Effect.acquireRelease(
-                            Effect.sync(() => leases++),
-                            () =>
-                                Effect.sync(() => {
-                                    leases--;
-                                })
-                        );
-                        return yield* parentSource.liveQuery(...args);
-                    })
-                );
+                const liveQuery = liveQueryHandler(parentSource.liveQuery, {
+                    acknowledge: parentSource.liveQuery?.acknowledge ?? {},
+                    open: (...args) =>
+                        Effect.gen(function* () {
+                            yield* Effect.acquireRelease(
+                                Effect.sync(() => leases++),
+                                () =>
+                                    Effect.sync(() => {
+                                        leases--;
+                                    })
+                            );
+                            return yield* parentSource.liveQuery(...args);
+                        }),
+                });
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
@@ -879,21 +892,23 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                                     }))
                                 ),
                         },
-                        liveQuery: liveQueryHandler(parentSource.liveQuery, (...args) =>
-                            Effect.gen(function* () {
-                                yield* Effect.acquireRelease(
-                                    Effect.sync(() => {
-                                        acquisitions++;
-                                        leases++;
-                                    }),
-                                    () =>
+                        liveQuery: liveQueryHandler(parentSource.liveQuery, {
+                            acknowledge: parentSource.liveQuery?.acknowledge ?? {},
+                            open: (...args) =>
+                                Effect.gen(function* () {
+                                    yield* Effect.acquireRelease(
                                         Effect.sync(() => {
-                                            leases--;
-                                        })
-                                );
-                                return yield* parentSource.liveQuery(...args);
-                            })
-                        ),
+                                            acquisitions++;
+                                            leases++;
+                                        }),
+                                        () =>
+                                            Effect.sync(() => {
+                                                leases--;
+                                            })
+                                    );
+                                    return yield* parentSource.liveQuery(...args);
+                                }),
+                        }),
                     },
                     authorize: (_request, headers) =>
                         headers.authorization === "Bearer test"
@@ -1142,7 +1157,6 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                         sourceId: parentSource.sourceId,
                         speculative: parentSource.speculative,
                         liveQuery: parentSource.liveQuery,
-                        acknowledgeDelivery: parentSource.acknowledgeDelivery,
                     },
                     traces,
                     authorize: (request) =>
@@ -1317,7 +1331,7 @@ test("stateless backend calls use the same HTTP server without opening a replica
                         parameters: {},
                     });
                     expect(receipt.outcome).toBe("committed");
-                    const snapshot = yield* backend.query(objectSubset("Counter"));
+                    const snapshot = yield* readObjects(backend, objectSubset("Counter"));
                     expect(snapshot.rows[0]?.value.count).toBe(1);
                     expect(yield* backend.validateAction!("increment", {})).toEqual({ certain: false });
                     const changes = yield* backend.changes!.pull({});
@@ -1347,7 +1361,16 @@ test("authorization makes an owned server read-only and defects never escape as 
                     enableRealtime: true,
                     backend: {
                         ...owned,
-                        query: queryHandler(owned.query, () => Effect.die(new Error("private-token"))),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap(() => {
+                                        return Effect.die(new Error("private-token"));
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return owned.execute(requestDocument, requestSettings);
+                        },
                     },
                     ir,
                     authorize: (request) =>
@@ -1373,7 +1396,7 @@ test("authorization makes an owned server read-only and defects never escape as 
                         failure: { kind: "Forbidden", actionOutcome: "not-committed" },
                     });
                     expect(JSON.stringify(denied)).not.toContain("private policy");
-                    const defect = yield* Effect.result(backend.query(objectSubset("Counter")));
+                    const defect = yield* Effect.result(readObjects(backend, objectSubset("Counter")));
                     expect(defect).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "Internal", actionOutcome: "unknown" },
@@ -1385,7 +1408,7 @@ test("authorization makes an owned server read-only and defects never escape as 
                         handleRequest(new Request(input, init))
                     )
                 );
-                expect((yield* owned.query(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* readObjects(owned, objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -1425,27 +1448,29 @@ test.each(["owned", "replica"] as const)(
                                 url: "https://ontology.test/rpc",
                             }).pipe(Effect.flatMap((server) => server.ontology()));
                             expect(!!backend.speculative).toBe(kind === "replica");
-                            const query = vi.spyOn(backend, "query");
+                            const query = vi.spyOn(backend, "execute");
                             const pull = vi.spyOn(backend.changes!, "pull");
                             const apply = vi.spyOn(backend, "applyAction");
                             let holdView = false;
                             const resumeView = yield* Deferred.make<void>();
                             const open = backend.liveQuery!;
                             const delivery = vi.spyOn(backend, "liveQuery").mockImplementation(
-                                liveQueryHandler(open, (...args) =>
-                                    open(...args).pipe(
-                                        Effect.map((stream) => ({
-                                            ...stream,
-                                            frames: stream.frames.pipe(
-                                                Stream.tap(() =>
-                                                    holdView && kind === "replica"
-                                                        ? Deferred.await(resumeView)
-                                                        : Effect.void
-                                                )
-                                            ),
-                                        }))
-                                    )
-                                )
+                                liveQueryHandler(open, {
+                                    acknowledge: open?.acknowledge ?? {},
+                                    open: (...args) =>
+                                        open(...args).pipe(
+                                            Effect.map((stream) => ({
+                                                ...stream,
+                                                frames: stream.frames.pipe(
+                                                    Stream.tap(() =>
+                                                        holdView && kind === "replica"
+                                                            ? Deferred.await(resumeView)
+                                                            : Effect.void
+                                                    )
+                                                ),
+                                            }))
+                                        ),
+                                })
                             );
                             const submit = backend.speculative && vi.spyOn(backend.speculative, "submit");
                             const child = yield* makeReplica({
@@ -1528,9 +1553,9 @@ test.each(["owned", "replica"] as const)(
                             });
                             const current = yield* child.query(document, { readFrom: "local" });
                             expect(current).toEqual(yield* child.query(document, { readFrom: "committed" }));
-                            expect((yield* owned.query(counters)).rows.map((row) => row.value)).toEqual([
-                                { id: "one", count: 2 },
-                            ]);
+                            expect(
+                                (yield* readObjects(owned, counters)).rows.map((row) => row.value)
+                            ).toEqual([{ id: "one", count: 2 }]);
                             expect(pull).not.toHaveBeenCalled();
                             expect(delivery).toHaveBeenCalled();
                             for (const [, settings] of delivery.mock.calls)
@@ -1584,7 +1609,9 @@ test("a replica server keeps its committed facet separate from speculative publi
                         url: "https://ontology.test/rpc",
                     }).pipe(Effect.flatMap((server) => server.ontology()));
                     expect(connection.backend.changes).toBeDefined();
-                    expect((yield* connection.backend.query(objectSubset("Counter"))).rows).toEqual([]);
+                    expect((yield* readObjects(connection.backend, objectSubset("Counter"))).rows).toEqual(
+                        []
+                    );
                     const source = speculativeSource(connection);
                     const session = yield* source.openClient();
                     const selected = yield* source.read(session, {
@@ -1603,7 +1630,7 @@ test("a replica server keeps its committed facet separate from speculative publi
                     )
                 );
                 expect(yield* replicaController(replica).pending).toHaveLength(1);
-                expect((yield* owned.query(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* readObjects(owned, objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -1706,9 +1733,9 @@ test("only replica servers advertise speculative state; owned and proxy roles ex
                             })
                         );
                         expect(connection.backend.changes).toBeDefined();
-                        expect((yield* connection.backend.query(objectSubset("Counter"))).complete).toBe(
-                            true
-                        );
+                        expect(
+                            (yield* readObjects(connection.backend, objectSubset("Counter"))).complete
+                        ).toBe(true);
                     }).pipe(
                         Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
                             handleRequest(new Request(input, init))
@@ -1799,9 +1826,13 @@ test("HTTP Watch runs version checks on the server and observes a write during t
                         liveQuery: undefined,
                         watch: undefined,
                         check: () => check,
-                        query: queryHandler(
-                            (document, options) =>
-                                owned.query(document, options).pipe(
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return owned.execute(requestDocument, requestSettings);
+                            return (() => {
+                                const document = requestDocument;
+                                const options = requestSettings;
+                                return queryData(owned, document, options).pipe(
                                     Effect.tap(() =>
                                         Effect.gen(function* () {
                                             calls.push("query");
@@ -1815,9 +1846,9 @@ test("HTTP Watch runs version checks on the server and observes a write during t
                                             }
                                         })
                                     )
-                                ),
-                            owned.query
-                        ),
+                                );
+                            })().pipe(Effect.map((data) => ({ data })));
+                        },
                     },
                     authorize: () => Effect.void,
                 });
@@ -1978,22 +2009,31 @@ test.each([
                             enableRealtime: true,
                             backend: {
                                 ...owned,
-                                query: queryHandler(owned.query, () =>
-                                    Effect.fail(
-                                        new BackendError({
-                                            operation: "loadSubset",
-                                            kind,
-                                            message: "private detail",
-                                            retryable: false,
-                                        })
-                                    )
-                                ),
+                                execute: (requestDocument, requestSettings) => {
+                                    if (requestSettings?.coverage)
+                                        return coverageSelection(requestDocument, requestSettings).pipe(
+                                            Effect.flatMap(() => {
+                                                return Effect.fail(
+                                                    new BackendError({
+                                                        operation: "loadSubset",
+                                                        kind,
+                                                        message: "private detail",
+                                                        retryable: false,
+                                                    })
+                                                );
+                                            }),
+                                            Effect.map((snapshot) => objectResult(snapshot))
+                                        );
+                                    return owned.execute(requestDocument, requestSettings);
+                                },
                             },
                             authorize: () => Effect.void,
                         })
                     )
                 );
-                const result = yield* Effect.result(client.Query({ selection: objectSubset("Counter") }));
+                const result = yield* Effect.result(
+                    client.Query({ document: objectDocument(objectSubset("Counter")), coverage: true })
+                );
                 expect(result).toMatchObject({
                     _tag: "Failure",
                     failure: { _tag: "BackendError", kind, retryable: false },
@@ -2141,11 +2181,11 @@ test.each(
                         expect(child.upstreamKind).toBe(
                             connection.description.speculative ? "speculative" : "committed"
                         );
-                        expect(connection.backend.acknowledgeDelivery?.committed).toBeDefined();
+                        expect(connection.backend.liveQuery?.acknowledge?.committed).toBeDefined();
                         if (deliveryStrategy === "snapshot")
                             expect(connection.backend.changes).toBeUndefined();
                         if (connection.backend.speculative)
-                            expect(connection.backend.acknowledgeDelivery?.speculative).toBeDefined();
+                            expect(connection.backend.liveQuery?.acknowledge?.speculative).toBeDefined();
                     }).pipe(
                         Effect.provide(FetchHttpClient.layer),
                         Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
@@ -2223,7 +2263,6 @@ test("explicit incremental configuration rejects a source without native deliver
                             backend: {
                                 ...backend,
                                 liveQuery: undefined,
-                                acknowledgeDelivery: undefined,
                             },
                             ir,
                             deliveryStrategy: "incremental",
@@ -2332,7 +2371,7 @@ test("a scoped attachment source cancels its unconsumed RPC download without clo
                 expect(active).toBe(1);
                 yield* Scope.close(second, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(active).toBe(0)));
-                expect((yield* connection.backend.query(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* readObjects(connection.backend, objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -2380,8 +2419,14 @@ test.each([undefined, false, true])(
                         expect(description.delivery).toBe(enabled);
                         expect(Boolean(description.changes)).toBe(enabled);
                         yield* route.ApplyAction({ id: `action-${name}`, name: "increment", parameters: {} });
-                        expect(yield* route.Query({ selection: objectSubset("Counter") })).toMatchObject({
-                            snapshot: { rows: [expect.anything()] },
+                        expect(
+                            yield* route.Query({
+                                document: objectDocument(objectSubset("Counter")),
+                                coverage: true,
+                            })
+                        ).toMatchObject({
+                            data: { rows: [expect.anything()] },
+                            coverage: { complete: true },
                         });
                         if (!enabled) {
                             const denied = [

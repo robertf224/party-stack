@@ -1,6 +1,6 @@
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { crc32, deflateSync } from "node:zlib";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
@@ -203,7 +203,7 @@ const source = makeOntologyBackend({
     executeFunction: () => Effect.void,
     applyAction: () => Effect.die("Read-only benchmark"),
     watch: () => Effect.succeed(Stream.never),
-    scan: (request) =>
+    execute: objectExecutor((request) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             remote.calls++;
@@ -224,7 +224,8 @@ const source = makeOntologyBackend({
             remote.rows += selected.length;
             remote.bytes += Buffer.byteLength(JSON.stringify(selected));
             return { complete: true, rows: selected };
-        }),
+        })
+    ),
     attachments: {
         metadata: ({ id }) => Effect.sync(() => ({ size: images.get(id)!.size, type: "image/png" })),
         read: ({ id }, options) =>

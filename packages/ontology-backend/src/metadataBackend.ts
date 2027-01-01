@@ -3,7 +3,7 @@ import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream } from "effect";
 import { BackendError } from "./errors.js";
-import { makeOntologyBackend } from "./query.js";
+import { objectExecutor, makeOntologyBackend } from "./query.js";
 import { compileObjectSubset } from "./subset.js";
 import type { OntologyBackendService, SubsetWatchEvent } from "./index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -26,7 +26,7 @@ export function makeMetadataBackend(
         name: "local-metadata",
         sourceId: "local-metadata",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(schema, request), (subset) =>
                 Effect.suspend(() => {
                     const rows: Record<string, readonly object[]> = {
@@ -68,7 +68,8 @@ export function makeMetadataBackend(
                         complete: true,
                     });
                 })
-            ),
+            )
+        ),
         ...(options.replaced && {
             watch: () => Effect.succeed(Stream.map(options.replaced!, (): SubsetWatchEvent => "reset")),
         }),

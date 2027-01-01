@@ -1,13 +1,22 @@
 import {
+    readObjects,
     intersectReadLimits,
     isUnknownActionOutcome,
     readBudget,
     requestedRows,
     type ReadLimits,
+    BackendError,
+    classifyBackendFailure,
+    ActionReceiptSchema,
+    supportsActionRetry,
 } from "@party-stack/ontology-backend";
 import { objectDocument, planQueryPoll } from "@party-stack/ontology-backend/query";
-import { compileSubscription } from "@party-stack/ontology-backend/subset";
-import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
+import {
+    compileSubscription,
+    objectSubset,
+    resolveSubsetSnapshot,
+    coversSubset,
+} from "@party-stack/ontology-backend/subset";
 import {
     ontologyDefinitionSignatures,
     ontologyDefinitionContractSignature,
@@ -17,18 +26,20 @@ import { tableUsage, indexSweep } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
 import { decodeHydration, encodeHydration, hydrationBinding } from "./hydration.js";
 import { pendingActionRecord, sessionOntology } from "./systemOntology.js";
-import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/ontology-backend";
+import type {
+    ConnectionLifecycle,
+    ConnectionMonitor,
+    ActionRequest,
+    ActionReceipt,
+    OntologyBackendService,
+    SubsetWatchChange,
+} from "@party-stack/ontology-backend";
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { NetworkConnectivity } from "@party-stack/runtime";
 
 export { makeCachedProxy } from "./proxy.js";
-import {
-    BackendError,
-    classifyBackendFailure,
-    ActionReceiptSchema,
-    supportsActionRetry,
-} from "@party-stack/ontology-backend";
+
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
 import {
     makeDeliveryManager,
@@ -170,12 +181,6 @@ import {
     type ReplicaRowsBatch,
 } from "./visible.js";
 import type { Evidence } from "./queryProgress.js";
-import type {
-    ActionRequest,
-    ActionReceipt,
-    OntologyBackendService,
-    SubsetWatchChange,
-} from "@party-stack/ontology-backend";
 import type {
     ClientLease,
     ClientPolicy,
@@ -654,8 +659,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
               })
             : undefined;
     const parentSession = bindParent(adapter);
-    const hasDelivery =
-        !!adapter.liveQuery && !!adapter.acknowledgeDelivery?.[parentSession ? "speculative" : "committed"];
+    const hasDelivery = !!adapter.liveQuery?.acknowledge?.[parentSession ? "speculative" : "committed"];
     if (options.startSync !== false && parentSession && !hasDelivery)
         return yield* fault(
             "InvalidConfiguration",
@@ -2452,31 +2456,30 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const loadSubset = (subset: CompiledSubset, reason: ReplicaLoad["reason"], maxCandidates?: number) =>
         diagnostics.load(
             { operation: "loadSubset", reason, subset },
-            adapter
-                .query(
-                    objectSubset(subset.objectType, subset.query),
-                    maxCandidates !== undefined && Number.isSafeInteger(maxCandidates)
-                        ? {
-                              readLimits: {
-                                  maxOverfetchFactor: adapter.readLimits?.maxOverfetchFactor ?? Infinity,
-                                  maxUnboundedRows: Math.min(
-                                      adapter.readLimits?.maxUnboundedRows ?? Infinity,
-                                      maxCandidates
-                                  ),
-                              },
-                          }
-                        : undefined
-                )
-                .pipe(
-                    Effect.flatMap((snapshot) =>
-                        resolveSubsetSnapshot(
-                            options.ir,
-                            objectSubset(subset.objectType, subset.query),
-                            snapshot,
-                            options.context
-                        )
+            readObjects(
+                adapter,
+                objectSubset(subset.objectType, subset.query),
+                maxCandidates !== undefined && Number.isSafeInteger(maxCandidates)
+                    ? {
+                          readLimits: {
+                              maxOverfetchFactor: adapter.readLimits?.maxOverfetchFactor ?? Infinity,
+                              maxUnboundedRows: Math.min(
+                                  adapter.readLimits?.maxUnboundedRows ?? Infinity,
+                                  maxCandidates
+                              ),
+                          },
+                      }
+                    : undefined
+            ).pipe(
+                Effect.flatMap((snapshot) =>
+                    resolveSubsetSnapshot(
+                        options.ir,
+                        objectSubset(subset.objectType, subset.query),
+                        snapshot,
+                        options.context
                     )
-                ),
+                )
+            ),
             (snapshot) => ({
                 rows: snapshot.snapshot.rows.length,
                 fetchedRows: snapshot.snapshot.fetchedRows,
@@ -3388,7 +3391,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         if (!first) return;
         // Establish the new starting cursor before loading selected snapshots. Their
         // existing per-subset barriers prevent catch-up from overwriting newer data.
-        const anchor = yield* backend.query(objectSubset(first.name, { limit: 0 }));
+        const anchor = yield* readObjects(backend, objectSubset(first.name, { limit: 0 }));
         if (!anchor.cursor)
             return yield* fault("NotImplemented", "History recovery requires coordinated snapshot cursors.");
         const requests = new Map<string, CompiledSubset>();

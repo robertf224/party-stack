@@ -45,9 +45,15 @@ pipeline and returns canonical ID mappings with the successful receipt. Those
 mappings are not installed ahead of the receipt. Explicit eager staging uses the
 native attachments.stage capability, where available.
 
-`query(document, { inputs })` executes a projection. `query(subset)` reads a keyed snapshot
-for replication. `watch(document)` acquires a watch. The adapter planner can choose different
-execution and watch fragments for the same query. Every `changes` provider declares its
+`execute(document, { inputs })` returns `{ data, coverage? }`. A projection,
+a complete object read and an aggregate use the same operation. An ordinary
+read consumes `data`. A replica requests `coverage: true` for one object
+selection and consumes the ordered keys and completeness evidence alongside
+the data. An incomplete read cannot prove absence. `readObjects` handles the
+conversion for callers that need keyed rows.
+
+The adapter planner can choose different execution and watch fragments for the
+same query. Every `changes` provider declares its
 mode. With `mode: "journal"`, `changes.pull({ cursor })` replays ordered commits for
 the covered types. In an owned backend this reads the same journal that the write
 transaction appends to. A cursor older than the retention floor yields `HistoryExpired`.
@@ -55,10 +61,17 @@ transaction appends to. A cursor older than the retention floor yields `HistoryE
 
 `backend.supports(document)` exposes the same local decision the adapter
 planner uses, including its optional structural cache. In-process layers can
-forward an exact fragment to the child’s authorized `query`. A candidate
+forward an exact fragment to the child’s authorized `execute`. A candidate
 scan still needs the residual evaluator, and an unsupported document may be
 split into independent roots. Physical reads still check the request and
-budgets. A group adapter may decline a particular aggregate expression.
+budgets. An adapter can decline a fragment synchronously
+before I/O. Once it starts the read, errors propagate to the caller.
+
+`capabilityKey(document)` optionally identifies equivalent answers to
+`supports`. Return the same key only if execution and watch support agree
+for both documents. For example, include the relevant pattern shape when
+a provider accepts only prefix matches. Omit the hook if a safe equivalence
+is difficult to prove. It never caches data or authorization decisions.
 
 An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
 Start without a cursor for the current authorized rows. Apply the whole response and
@@ -73,7 +86,7 @@ registered and buffering, even if the returned stream stays quiet indefinitely.
 Closing the acquisition Scope releases the subscription.
 
 ```ts
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument, readObjects } from "@party-stack/ontology-backend/query";
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -87,7 +100,7 @@ export const readAndWatch = Effect.fn("App.readAndWatch")(function* (
     const acquire = backend.watch?.(objectDocument(subset));
     if (!acquire) return;
     const changes = yield* acquire;
-    const snapshot = yield* backend.query(subset);
+    const snapshot = yield* readObjects(backend, subset);
     // Process the snapshot, then consume changes to refresh it.
     return { snapshot, changes };
 });
@@ -159,7 +172,7 @@ A client of an RPC endpoint opens one `LiveQuery` stream and the server plans it
 A replica can instead ask `backend.liveQuery(document, { delivery: { resume } })`
 to retain complete objects at a resumable position. This mode returns a scoped
 `DeliverySubscription` with frames and an acknowledgment. The binding exposes
-`acknowledgeDelivery.committed` for a retained view that can be acknowledged
+`liveQuery.acknowledge.committed` for a retained view that can be acknowledged
 after a reconnect. A session can supply `delivery.client` to combine domain rows,
 predictions and authorized system state. Its acknowledgments use the speculative
 channel. `liveQueryHandler` implements both overloads. Applications use
@@ -398,7 +411,7 @@ const current =
         adopt: ["1"], // Only when upgrading an unversioned store whose layout is known.
     });
 const { ir, backend } = yield * current.atRevision("1");
-const result = yield * backend.query(oldDocument);
+const { data: result } = yield * backend.execute(oldDocument);
 ```
 
 Opening the same release again is a no-op. Pass `expected: null` to require an

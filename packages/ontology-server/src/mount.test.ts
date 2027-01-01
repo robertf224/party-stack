@@ -1,5 +1,5 @@
 import { connectModule } from "@party-stack/connect/server";
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
@@ -196,7 +196,8 @@ test("a nested webhook keeps the original bytes for verification and invokes onl
             expect((yield* http(new Request(origin + path))).status).toBe(405);
             expect((yield* http(post("/other" + path, data, token, headers))).status).toBe(404);
             expect(
-                (yield* (yield* binding.get({ user: "source" })).backend.query(
+                (yield* readObjects(
+                    (yield* binding.get({ user: "source" })).backend,
                     objectSubset("Event")
                 )).rows.map((r) => r.value)
             ).toEqual([data]);
@@ -249,7 +250,7 @@ test("routers map query, headers, nested JSON and delivery keys to ordinary type
             expect((yield* get("message=a&message=b")).status).toBe(400);
             expect((yield* get("another=field")).status).toBe(400);
             expect(
-                (yield* (yield* open()).backend.query(objectSubset("Event"))).rows.map((r) => r.value)
+                (yield* readObjects((yield* open()).backend, objectSubset("Event"))).rows.map((r) => r.value)
             ).toEqual([
                 { id: "event", text: "event text" },
                 { id: "q", text: "hello world" },

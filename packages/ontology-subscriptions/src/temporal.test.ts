@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { queryHandler } from "@party-stack/ontology-backend";
+import { queryData } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { schema as s } from "@party-stack/ontology-spec";
 import { and, eq, gt, gte, lt, lte, not, now, or, queryBuilder } from "@party-stack/ontology-spec/query";
@@ -105,10 +105,16 @@ it.effect(
             const source = ownedQuery(
                 {
                     ...backend,
-                    query: queryHandler((document, settings) => {
-                        docs.push(document.select.length);
-                        return backend.query(document, settings);
-                    }, backend.query),
+                    execute: (requestDocument, requestSettings) => {
+                        if (requestSettings?.coverage)
+                            return backend.execute(requestDocument, requestSettings);
+                        return (() => {
+                            const document = requestDocument;
+                            const settings = requestSettings;
+                            docs.push(document.select.length);
+                            return queryData(backend, document, settings);
+                        })().pipe(Effect.map((data) => ({ data })));
+                    },
                 },
                 {
                     nextBoundary0: active,

@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Tracer } from "effect";
@@ -58,7 +58,7 @@ test("snapshot prior-value reads use native keys and distinguish inserts, change
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        scan: () => Effect.succeed({ rows, complete: true }),
+                        execute: objectExecutor(() => Effect.succeed({ rows, complete: true })),
                     }),
                     tables: {
                         ...storage,

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -72,11 +72,12 @@ const fixture = (initial: readonly Item[]) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                         complete: true,
                         rows: evaluateQuery(truth, subset.query ?? {}),
-                    })),
+                    }))
+                ),
             }),
         });
         // While held, the parent never hears about the child's new views: a read the

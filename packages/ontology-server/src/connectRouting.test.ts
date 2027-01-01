@@ -1,5 +1,5 @@
 import { makeConnectManager, connectPublicOntologyIR, ConnectError } from "@party-stack/connect";
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type } from "@party-stack/ontology-spec";
@@ -172,7 +172,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 const oauthId = (complete.result as { connectionId: string }).connectionId;
                 const oauth = yield* open(`OAuthConnection/${oauthId}`);
-                expect((yield* oauth.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* readObjects(oauth.backend, objectSubset("Issue"))).rows).toHaveLength(1);
                 const attached = yield* connect.backend.applyAction({
                     id: "attach",
                     name: "attachExternalSession",
@@ -181,7 +181,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 const external = yield* open(
                     `ExternalSessionConnection/${(attached.result as { connectionId: string }).connectionId}`
                 );
-                expect((yield* external.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* readObjects(external.backend, objectSubset("Issue"))).rows).toHaveLength(1);
                 expect(
                     yield* Effect.result(
                         connect.backend.applyAction({
@@ -198,11 +198,13 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 expect(sent).toContain("private-oauth-token");
                 expect(sent).toContain("valid-session");
-                const inventory = yield* connect.backend.query(objectSubset("OAuthConnection"));
+                const inventory = yield* readObjects(connect.backend, objectSubset("OAuthConnection"));
                 expect(JSON.stringify(inventory)).not.toContain("private-oauth-token");
                 expect(JSON.stringify(inventory)).not.toContain("ciphertext");
                 expect(
-                    yield* Effect.result(connect.backend.query(objectSubset("OAuthAuthorizationAttempt")))
+                    yield* Effect.result(
+                        readObjects(connect.backend, objectSubset("OAuthAuthorizationAttempt"))
+                    )
                 ).toMatchObject({ _tag: "Failure" });
             })
         )

@@ -7,14 +7,13 @@ import {
     egress,
     Expression,
     recordExpression,
-    restrictEgress,
     schema as s,
     validate,
     type EgressOptions,
     type EgressReference,
 } from "./index.js";
 
-it("captures the forwarding action and preserves it when an import narrows the grant", () => {
+it("captures the outbound handler and policy at issuance", () => {
     const source = { objectType: "Account", property: "access" };
     const handler = { javascript: "source", export: "sign", source };
     const grant = egress("https://service.example/api", {
@@ -25,15 +24,11 @@ it("captures the forwarding action and preserves it when an import narrows the g
     });
     source.property = "other";
     handler.export = "other";
-    expect(restrictEgress(grant, {})).toEqual(grant);
-    const limited = restrictEgress(grant, {
-        methods: ["GET"],
-        pathPrefix: "/api/profile",
-    });
-    expect(limited).toEqual({
+    expect(grant).toEqual({
         origin: "https://service.example",
-        methods: ["GET"],
-        pathPrefix: "/api/profile",
+        methods: ["GET", "POST"],
+        pathPrefix: "/api",
+        webSocket: true,
         handler: {
             javascript: "source",
             export: "sign",
@@ -41,9 +36,6 @@ it("captures the forwarding action and preserves it when an import narrows the g
         },
         requestHeaders: ["authorization"],
     });
-    expect(() => restrictEgress(limited, { methods: ["POST"] })).toThrow(/grant/);
-    expect(() => restrictEgress(limited, { pathPrefix: "/api" })).toThrow(/grant/);
-    expect(() => restrictEgress(limited, { webSocket: true })).toThrow(/grant/);
 });
 
 it("keeps destination limits off stored handles", () => {
@@ -56,7 +48,7 @@ it("keeps destination limits off stored handles", () => {
     });
     expect(JSON.stringify(property.ir)).not.toContain("limits");
     if (false) {
-        // @ts-expect-error Only a module or instance input can narrow a supplied grant.
+        // @ts-expect-error A type is not a network grant.
         s.struct({ access: s.egressReference({ methods: ["GET"] }) });
     }
 });
@@ -138,8 +130,8 @@ it("rejects malformed handlers and authority supplied as an import constraint", 
         expect(() => grant({ handler } as EgressOptions)).toThrow(/handler/);
     }
     // @ts-expect-error An imported capability cannot choose its own authority.
-    expect(() => s.egressReference({ handler: { actionType: "sign" } })).toThrow(/requirement/);
+    expect(() => s.egressReference({ handler: { actionType: "sign" } })).toThrow(/slot name/);
     // @ts-expect-error An import cannot bypass its issuer's header policy.
-    expect(() => s.egressReference({ requestHeaders: ["authorization"] })).toThrow(/requirement/);
+    expect(() => s.egressReference({ requestHeaders: ["authorization"] })).toThrow(/slot name/);
     expect(() => grant({ requestHeaders: ["cookie"] })).toThrow(/headers/);
 });

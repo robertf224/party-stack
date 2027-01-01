@@ -3,7 +3,7 @@
 // Time local reads after closing and reopening the database, including
 // one changed pair per iteration. Compare with a fresh scan of the same DB.
 import { deepStrictEqual, ok } from "node:assert/strict";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica, materializeQuery, type ReplicaService } from "@party-stack/ontology-replica";
@@ -73,12 +73,13 @@ const backend = makeOntologyBackend({
     supportsIdempotency: true,
     executeFunction: () => Effect.void,
     applyAction: () => Effect.die("read only"),
-    scan: (request) =>
+    execute: objectExecutor((request) =>
         Effect.gen(function* () {
             const scan = yield* compileObjectSubset(ir, request);
             calls++;
             return { complete: true, rows: evaluateQuery(source, scan.query) };
-        }),
+        })
+    ),
 });
 const stats: StatementStats = new Map();
 const platform = makePlatform("sqlite", stats);

@@ -160,14 +160,19 @@ test.each(["incremental", "snapshot"] as const)(
                             ...owned,
                             sourceId: owner.sourceId,
                             ...parent,
-                            liveQuery: liveQueryHandler(parent.liveQuery, (document, { delivery: request }) =>
-                                parent.liveQuery(document, {
-                                    delivery: {
-                                        ...request,
-                                        policy: { ...request.policy, snapshotOnly: delivery === "snapshot" },
-                                    },
-                                })
-                            ),
+                            liveQuery: liveQueryHandler(parent.liveQuery, {
+                                acknowledge: parent.liveQuery?.acknowledge ?? {},
+                                open: (document, { delivery: request }) =>
+                                    parent.liveQuery(document, {
+                                        delivery: {
+                                            ...request,
+                                            policy: {
+                                                ...request.policy,
+                                                snapshotOnly: delivery === "snapshot",
+                                            },
+                                        },
+                                    }),
+                            }),
                         },
                         mutators: { rename },
                         cache: { objects: false },

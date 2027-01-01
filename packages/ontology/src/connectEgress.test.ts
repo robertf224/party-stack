@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { connectModule } from "@party-stack/connect/server";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -75,24 +75,21 @@ const handlers = implementation(app, {
         },
     },
 });
-const driver = adapter({ ontology: app, imports }, ({ ontology, env, open }) =>
+const driver = adapter({ ontology: app, imports }, ({ definition: ontology, env, open }) =>
     Effect.succeed(
         makeOntologyBackend({
             name: "directory",
             ir: ontology,
             sourceId: "directory",
-            scan: () => Effect.succeed({ rows: [], complete: true }),
+            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
             action: () => undefined,
             executeFunction: () =>
                 Effect.scoped(
                     Effect.gen(function* () {
                         const connect = yield* open(env.connect);
-                        const query = compileQuery(rows, { ir: connect.ir });
-                        const [account] = savedAccounts(
-                            query.unwrap(yield* connect.backend.query(query.document))
-                        );
+                        const [account] = savedAccounts(yield* connect.query(rows));
                         if (!account?.access?.saved) return "no access";
-                        const api = yield* connect.egress!.open(account.access.saved);
+                        const api = yield* connect.egress.open(account.access.saved);
                         const result = yield* api.fetch("/api/me");
                         return yield* Effect.promise(() => result.text());
                     })
@@ -140,7 +137,7 @@ const enroll = Effect.fnUntraced(function* (alice: BoundOntology, admin: BoundOn
         });
     yield* approval(crypto.randomUUID(), ["saved"]);
     const query = compileQuery(rows, { ir: alice.ir });
-    const result = savedAccounts(query.unwrap(yield* alice.backend.query(query.document)));
+    const result = savedAccounts(query.unwrap(yield* queryData(alice.backend, query.document)));
     const handle = result.find((row) => row.id === connectionId)?.access?.saved;
     if (!handle) throw new Error("Expected an approved account.");
     return {

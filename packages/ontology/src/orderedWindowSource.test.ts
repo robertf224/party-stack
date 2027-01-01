@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
@@ -60,7 +60,7 @@ const open = async () => {
         executeFunction: () => Effect.void,
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
         // Answers a window with only that window, as an adapter that pushes order and limit down.
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request);
                 const found = evaluateQuery(
@@ -69,7 +69,8 @@ const open = async () => {
                 );
                 loads.push(found.length);
                 return { complete: true, rows: found };
-            }),
+            })
+        ),
         // Reports every change to a watched subset's rows, whatever its window.
         watch: () =>
             Effect.gen(function* () {

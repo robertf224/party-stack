@@ -1,4 +1,10 @@
-import { liveQueryHandler, queryHandler } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    queryData,
+    readObjects,
+    liveQueryHandler,
+} from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, ObjectEdit, Expression, type OntologyIR } from "@party-stack/ontology-spec";
@@ -150,13 +156,25 @@ test("OntologyReplica persists and restores offline projections, exposes local-o
             // The fixture stores the authority in memory, but this client
             // reaches it online. Owned backends otherwise live on-device.
             networks: [INTERNET],
-            liveQuery: liveQueryHandler(backend.liveQuery, (document, options) =>
-                remote("delivery", () => backend.liveQuery!(document, options))
-            ),
-            query: queryHandler(
-                (document, options) => remote("query", () => backend.query(document, options)),
-                (subset, options) => remote("scan", () => backend.query(subset, options))
-            ),
+            liveQuery: liveQueryHandler(backend.liveQuery, {
+                acknowledge: backend.liveQuery?.acknowledge ?? {},
+                open: (document, options) => remote("delivery", () => backend.liveQuery!(document, options)),
+            }),
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage)
+                    return coverageSelection(requestDocument, requestSettings).pipe(
+                        Effect.flatMap((subset) => {
+                            const options = requestSettings;
+                            return remote("scan", () => readObjects(backend, subset, options));
+                        }),
+                        Effect.map((snapshot) => objectResult(snapshot))
+                    );
+                return (() => {
+                    const document = requestDocument;
+                    const options = requestSettings;
+                    return remote("query", () => queryData(backend, document, options));
+                })().pipe(Effect.map((data) => ({ data })));
+            },
             applyAction: (action) => remote("dispatch", () => backend.applyAction(action)),
             changes: {
                 mode: "journal",
@@ -223,9 +241,9 @@ test("OntologyReplica persists and restores offline projections, exposes local-o
                 expect(await Effect.runPromise(replicaController(reopened.replica!).pending)).toEqual([])
             );
             expect(requests).toHaveBeenCalledWith("dispatch");
-            expect((await Effect.runPromise(backend.query(objectSubset("Note")))).rows[0]?.value.title).toBe(
-                "Offline"
-            );
+            expect(
+                (await Effect.runPromise(readObjects(backend, objectSubset("Note")))).rows[0]?.value.title
+            ).toBe("Offline");
         } finally {
             await reopened.cleanup();
         }

@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -89,10 +90,10 @@ test(
                     if (name !== "parent") {
                         expect(alice.speculative).toBeUndefined();
                         yield* alice.applyAction(invocation);
-                        expect((yield* alice.query(rows)).rows.map((r) => r.value)).toEqual([
+                        expect((yield* readObjects(alice, rows)).rows.map((r) => r.value)).toEqual([
                             { id: "private" },
                         ]);
-                        expect((yield* bob.query(rows)).rows).toEqual([]);
+                        expect((yield* readObjects(bob, rows)).rows).toEqual([]);
                         continue;
                     }
                     expect((yield* client("alice", false)).speculative).toBeUndefined();
@@ -129,10 +130,12 @@ test(
                     expect(other.state.objects.flatMap((o) => o.base)).toEqual([]);
                     expect(other.state.objects.flatMap((o) => o.overrides)).toEqual([]);
                     yield* Effect.gen(function* () {
-                        while (!(yield* alice.query(rows)).rows.length) yield* Effect.sleep(10);
+                        while (!(yield* readObjects(alice, rows)).rows.length) yield* Effect.sleep(10);
                     }).pipe(Effect.timeout("3 seconds"));
-                    expect((yield* alice.query(rows)).rows.map((r) => r.value)).toEqual([{ id: "private" }]);
-                    expect((yield* bob.query(rows)).rows).toEqual([]);
+                    expect((yield* readObjects(alice, rows)).rows.map((r) => r.value)).toEqual([
+                        { id: "private" },
+                    ]);
+                    expect((yield* readObjects(bob, rows)).rows).toEqual([]);
                 }
             }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
         ),

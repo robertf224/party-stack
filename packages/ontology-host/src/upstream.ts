@@ -1,4 +1,4 @@
-import { BackendError, queryHandler } from "@party-stack/ontology-backend";
+import { BackendError } from "@party-stack/ontology-backend";
 import {
     ReferenceAddress,
     type OntologyDescription,
@@ -94,10 +94,7 @@ const lazyMetaBackend = Effect.fnUntraced(function* (upstream: UpstreamAddress, 
         name: "upstream-metadata",
         sourceId: `${sourceId}#meta`,
         supportsIdempotency: false,
-        query: queryHandler(
-            (document, settings) => Effect.flatMap(backend, (meta) => meta.query(document, settings)),
-            (subset) => Effect.flatMap(backend, (meta) => meta.query(subset))
-        ),
+        execute: (document, settings) => Effect.flatMap(backend, (meta) => meta.execute(document, settings)),
 
         // Without a watch on the upstream, the endpoint closing ends this stream and the
         // replica watches again.

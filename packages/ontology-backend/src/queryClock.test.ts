@@ -44,6 +44,7 @@ it.effect(
             const starts: number[] = [];
             let active = 0;
             const backend = makeOntologyBackend({
+                execute: () => undefined,
                 ir,
                 name: "native",
                 sourceId: "native",
@@ -122,6 +123,7 @@ it.effect(
 it.effect("a malformed boundary fails instead of arming an immediate loop", ({ expect }) =>
     Effect.gen(function* () {
         const backend = makeOntologyBackend({
+            execute: () => undefined,
             ir,
             name: "invalid",
             sourceId: "invalid",

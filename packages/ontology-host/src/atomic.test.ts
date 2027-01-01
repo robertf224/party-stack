@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
@@ -97,11 +98,11 @@ const open = Effect.gen(function* () {
     const alice = yield* binding.get({ user: "alice" });
     const admin = yield* binding.get({ user: "owner" });
     const dashboard = yield* alice.openExport(workflowOntology);
-    const tasks = alice.backend.query(objectSubset("Task"));
-    const reviews = alice.backend.query(objectSubset("Review"));
+    const tasks = readObjects(alice.backend, objectSubset("Task"));
+    const reviews = readObjects(alice.backend, objectSubset("Review"));
     const status = Effect.fnUntraced(function* (expected: string, id?: string) {
         for (let n = 0; n < 100; n++) {
-            const runs = yield* dashboard.backend.query(objectSubset("WorkflowRun"));
+            const runs = yield* readObjects(dashboard.backend, objectSubset("WorkflowRun"));
             const last = runs.rows.find((r) => !id || r.key === id)?.value;
             if (last?.status === expected || last?.status === "failed" || last?.status === "completed")
                 return last;
@@ -298,7 +299,7 @@ it.effect(
             });
             const first = yield* submit("a");
             const second = yield* submit("b");
-            const rows = mine.backend.query(objectSubset("Reminder"));
+            const rows = readObjects(mine.backend, objectSubset("Reminder"));
             const wait = Effect.fnUntraced(function* (expected: string, count: number) {
                 for (let i = 0; i < 200; i++) {
                     const current = (yield* rows).rows;
@@ -319,7 +320,7 @@ it.effect(
             yield* TestClock.adjust(500);
             expect((yield* wait("completed", 1))[0]!.key).toBe(second);
             yield* TestClock.adjust(60_000);
-            const tasks = yield* alice.backend.query(objectSubset("Task"));
+            const tasks = yield* readObjects(alice.backend, objectSubset("Task"));
             expect(Object.fromEntries(tasks.rows.map((r) => [r.key, r.value.status]))).toEqual({
                 a: "open",
                 b: "sent",

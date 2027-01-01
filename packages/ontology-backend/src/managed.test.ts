@@ -14,6 +14,7 @@ import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { expect } from "vitest";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture, upgradeFixture } from "./testing.js";
 
@@ -93,7 +94,7 @@ const setup = Effect.fnUntraced(function* (cutover: "automatic" | "gated" | "ato
     const write = (body: string) => source.storage.transaction((tx) => tx.put("Note", { id: "a", body }));
     const read = Effect.gen(function* () {
         const target = yield* ownedFixture({ ...options, module: contentAndPins });
-        return (yield* target.query(objectSubset("Note"))).rows.map((r) => r.value);
+        return (yield* readObjects(target, objectSubset("Note"))).rows.map((r) => r.value);
     });
     return { tables, change, provider, step, open, revision, write, read, plans, calls, operations };
 });

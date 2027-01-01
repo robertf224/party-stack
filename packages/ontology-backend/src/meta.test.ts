@@ -6,8 +6,7 @@ import { Effect, Queue, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { loadDefinition, makeMetadataBackend, pull } from "./meta.js";
-import { objectDocument } from "./query.js";
-import { makeOntologyBackend } from "./query.js";
+import { objectExecutor, objectDocument, makeOntologyBackend } from "./query.js";
 import { objectSubset } from "./subset.js";
 
 const ir: OntologyIR = {
@@ -99,9 +98,9 @@ test.each([
         const result = await Effect.runPromise(
             pull(
                 {
-                    query: (request) => {
+                    execute: (request) => {
                         queries++;
-                        return backend.query(request);
+                        return backend.execute(request);
                     },
                 },
                 {
@@ -180,7 +179,7 @@ test("native pull rejects incomplete metadata and missing descriptors as typed e
         () => Effect.succeed({ rows: [], complete: true }),
     ]) {
         const result = await Effect.runPromise(
-            pull(makeOntologyBackend({ ...backend, ir: metaOntology, scan: loadSubset }), {
+            pull(makeOntologyBackend({ ...backend, ir: metaOntology, execute: objectExecutor(loadSubset) }), {
                 objectTypeNames: [],
                 actionTypeNames: [],
                 functionNames: [],

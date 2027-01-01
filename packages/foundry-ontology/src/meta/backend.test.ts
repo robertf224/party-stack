@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
@@ -70,17 +71,15 @@ test("malformed metadata identities are nonretryable response failures", async (
 });
 
 function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
-    return backend()
-        .query(subset)
-        .pipe(
-            Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
-            Effect.map((result) => result.snapshot)
-        );
+    return readObjects(backend(), subset).pipe(
+        Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
+        Effect.map((result) => result.snapshot)
+    );
 }
 
 test("an empty name selection does not certify an empty complete metadata collection", async () => {
     const requested = objectSubset("ObjectType", { where: inArray(field("name"), []) });
-    const snapshot = await Effect.runPromise(backend().query(requested));
+    const snapshot = await Effect.runPromise(readObjects(backend(), requested));
     expect(snapshot.fulfilledSubset).toEqual(requested);
     expect(snapshot.rows).toEqual([]);
     expect(mocks.load).not.toHaveBeenCalled();

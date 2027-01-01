@@ -3,7 +3,12 @@ import {
     createOntologyReplica,
     type OntologyReplicaOptions,
 } from "@party-stack/ontology";
-import { BackendError, defaultReadLimits, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    BackendError,
+    defaultReadLimits,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
@@ -90,7 +95,7 @@ const source = (readLimits?: ReadLimits) => {
                 ),
                 (queue) => Effect.sync(() => watches.delete(queue))
             ).pipe(Effect.map((queue) => Stream.fromQueue(queue))),
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 const failure = failures.shift();
                 if (failure) return yield* failure;
@@ -101,7 +106,8 @@ const source = (readLimits?: ReadLimits) => {
                 );
                 reads.push({ type: subset.objectType, limit: subset.query?.limit, rows: found.length });
                 return { complete: true, rows: found };
-            }),
+            })
+        ),
     });
     /** Tells every watch that its rows may have changed. */
     const changed = () => {

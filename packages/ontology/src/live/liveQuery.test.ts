@@ -1,4 +1,12 @@
-import { BackendError, makeOntologyBackend, queryHandler, watchObjects } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
+    queryData,
+    BackendError,
+    makeOntologyBackend,
+    watchObjects,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { count, eq, ne, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
@@ -110,8 +118,49 @@ const open = async (
         name: "tracker",
         sourceId: "tracker",
         supportsIdempotency: true,
-        group: (request) =>
-            Effect.sync(() => {
+
+        executeFunction: () => Effect.void,
+        applyAction: (request) =>
+            Effect.gen(function* () {
+                yield* source.apply;
+                const edits = request.parameters.edits as Edit[];
+                for (const { objectType, value } of edits) rows[objectType]!.set(value.id, value);
+                return {
+                    operationId: request.id,
+                    outcome: "committed" as const,
+                    affected: edits.map(({ objectType, value }) => ({ objectType, keys: [value.id] })),
+                };
+            }),
+        execute: (document, settings) => {
+            const grouped = aggregateRead(document);
+            if (!grouped)
+                return objectExecutor((request) =>
+                    Effect.gen(function* () {
+                        const subset = yield* compileObjectSubset(ir, request);
+                        const load = { objectType: subset.objectType, limit: subset.query?.limit };
+                        loads.push(load);
+                        scans.push(subset);
+                        yield* source.load(load).pipe(
+                            Effect.onInterrupt(() =>
+                                Effect.sync(() => {
+                                    source.cancelled++;
+                                })
+                            )
+                        );
+                        return {
+                            complete: true,
+                            rows: evaluateQuery(
+                                [...rows[subset.objectType]!.values()].map((value) => ({
+                                    key: value.id,
+                                    value: { ...value } as Record<string, unknown>,
+                                })),
+                                subset.query ?? {}
+                            ),
+                        };
+                    })
+                )(document, settings);
+            const request = grouped.query;
+            return Effect.sync(() => {
                 const projects = [...rows.Task!.values()].map((row) => (row as Task).projectId);
                 return {
                     rows: [...new Set(projects)].map((key) => ({
@@ -126,43 +175,8 @@ const open = async (
                     approximate: false,
                     truncated: false,
                 };
-            }),
-        executeFunction: () => Effect.void,
-        applyAction: (request) =>
-            Effect.gen(function* () {
-                yield* source.apply;
-                const edits = request.parameters.edits as Edit[];
-                for (const { objectType, value } of edits) rows[objectType]!.set(value.id, value);
-                return {
-                    operationId: request.id,
-                    outcome: "committed" as const,
-                    affected: edits.map(({ objectType, value }) => ({ objectType, keys: [value.id] })),
-                };
-            }),
-        scan: (request) =>
-            Effect.gen(function* () {
-                const subset = yield* compileObjectSubset(ir, request);
-                const load = { objectType: subset.objectType, limit: subset.query?.limit };
-                loads.push(load);
-                scans.push(subset);
-                yield* source.load(load).pipe(
-                    Effect.onInterrupt(() =>
-                        Effect.sync(() => {
-                            source.cancelled++;
-                        })
-                    )
-                );
-                return {
-                    complete: true,
-                    rows: evaluateQuery(
-                        [...rows[subset.objectType]!.values()].map((value) => ({
-                            key: value.id,
-                            value: { ...value } as Record<string, unknown>,
-                        })),
-                        subset.query ?? {}
-                    ),
-                };
-            }),
+            }).pipe(Effect.flatMap((result) => aggregateResult(grouped.query, result)));
+        },
         watch: watchObjects((request) =>
             Effect.gen(function* () {
                 const { objectType, query } = yield* compileObjectSubset(ir, request);
@@ -185,14 +199,16 @@ const open = async (
         ir,
         backend: {
             ...backend,
-            query: queryHandler(
-                (...args) =>
-                    Effect.suspend(() => {
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage) return backend.execute(requestDocument, requestSettings);
+                return (() => {
+                    const args = [requestDocument, requestSettings] as const;
+                    return Effect.suspend(() => {
                         source.queries++;
-                        return backend.query(...args);
-                    }),
-                backend.query
-            ),
+                        return queryData(backend, ...args);
+                    });
+                })().pipe(Effect.map((data) => ({ data })));
+            },
         },
         platform: runtime,
         ...limits,

@@ -1,3 +1,4 @@
+import { queryData } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
@@ -139,7 +140,7 @@ test("one published form binding follows the verified preview identity and revoc
                 const gateway = { tenant: "one", reader: "gateway" };
                 const admin = yield* binding.get({ ...gateway, reader: "author" });
                 yield* admin.backend.applyAction({ id: "p", name: "publish", parameters: { id: "demo" } });
-                const { rows } = yield* admin.backend.query({
+                const { rows } = yield* queryData(admin.backend, {
                     select: [
                         sub("rows", {
                             from: { source: { objectType: "Form" }, binding: "f" },
@@ -151,8 +152,8 @@ test("one published form binding follows the verified preview identity and revoc
                 const openPreview = () => Effect.flatMap(binding.get(gateway), (site) => site.open(ref));
                 const preview = yield* openPreview();
                 const author = yield* admin.open(ref);
-                expect(yield* preview.backend.query(query)).toEqual({ data: [{ title: "public" }] });
-                expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
+                expect(yield* queryData(preview.backend, query)).toEqual({ data: [{ title: "public" }] });
+                expect(yield* queryData(author.backend, query)).toEqual({ data: [{ title: "draft" }] });
                 // A published URL chooses the verified deployment identity. User-controlled
                 // headers and transport addresses have no power to change it.
                 const server = yield* makeOntologyServer({ bind: openPreview });
@@ -167,13 +168,13 @@ test("one published form binding follows the verified preview identity and revoc
                 );
                 const endpoint = yield* client.ontology();
                 expect(JSON.stringify(endpoint.ir)).not.toMatch(/notes|private|secret/);
-                expect(yield* endpoint.backend.query(query)).toEqual({ data: [{ title: "public" }] });
+                expect(yield* queryData(endpoint.backend, query)).toEqual({ data: [{ title: "public" }] });
                 expect(opens).toBe(2);
                 yield* admin.backend.applyAction({ id: "u", name: "withdraw", parameters: { form: "demo" } });
-                expect(yield* Effect.isFailure(preview.backend.query(query))).toBe(true);
+                expect(yield* Effect.isFailure(queryData(preview.backend, query))).toBe(true);
                 expect(yield* Effect.isFailure(openPreview())).toBe(true);
-                expect(yield* Effect.isFailure(endpoint.backend.query(query))).toBe(true);
-                expect(yield* author.backend.query(query)).toEqual({ data: [{ title: "draft" }] });
+                expect(yield* Effect.isFailure(queryData(endpoint.backend, query))).toBe(true);
+                expect(yield* queryData(author.backend, query)).toEqual({ data: [{ title: "draft" }] });
                 expect(opens).toBe(2);
             })
         ).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))

@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
@@ -58,7 +58,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                         sourceId: "follow",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const isLabelled = labelled(ir);
@@ -70,7 +70,8 @@ test("a replica that follows its definition reopens behind the same handle", asy
                                           }))
                                         : [];
                                 return { complete: true, rows: evaluateQuery(rows, subset.query ?? {}) };
-                            }),
+                            })
+                        ),
                         applyAction: (request) =>
                             Effect.sync(() => {
                                 const id = String(request.parameters.id);
@@ -176,7 +177,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                   sourceId: "failing",
                                   supportsIdempotency: true,
                                   executeFunction: () => Effect.void,
-                                  scan: () => Effect.succeed({ complete: true, rows: [] }),
+                                  execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                                   applyAction: (request) =>
                                       Effect.succeed({
                                           operationId: request.id,

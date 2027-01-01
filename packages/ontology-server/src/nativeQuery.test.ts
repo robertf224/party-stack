@@ -1,6 +1,7 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import {
+    queryData,
     BackendError,
     makeOntologyBackend,
     type LiveQueryBatch,
@@ -86,13 +87,13 @@ test.each(["http", "worker"])(
                         Stream.fromQueue(queue).pipe(Stream.ensuring(Deferred.succeed(closed, undefined)))
                     );
                     const backend = provider(maintain);
-                    const reads = vi.spyOn(backend, "query");
+                    const reads = vi.spyOn(backend, "execute");
                     const server = { ir, enableRealtime: true, backend, authorize: () => Effect.void };
                     const verify = Effect.fnUntraced(function* (client: OntologyEndpoint) {
                         expect(client.backend.speculative).toBeUndefined();
                         expect(client.backend.changes).toBeUndefined();
                         expect(client.backend.watch).toBeUndefined();
-                        expect(client.backend.acknowledgeDelivery?.committed).toBeUndefined();
+                        expect(client.backend.liveQuery?.acknowledge?.committed).toBeUndefined();
                         const child = yield* makeReplica({
                             backend: client.backend,
                             namespace: "results",
@@ -120,7 +121,7 @@ test.each(["http", "worker"])(
                                     const [received] = yield* next;
                                     expect(received).toEqual(batch);
                                     expect(state.update(received).data).toEqual(
-                                        yield* oracle.query(document, { inputs })
+                                        yield* queryData(oracle, document, { inputs })
                                     );
                                 });
                                 yield* put("a", 5);

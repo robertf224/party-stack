@@ -94,6 +94,7 @@ export const openHosting = Effect.fn("Hosting.open")(function* <C>(
         }),
     };
     const backend = makeOntologyBackend({
+        execute: () => undefined,
         ir: hostingOntology,
         name: "hosting",
         sourceId: "hosting",

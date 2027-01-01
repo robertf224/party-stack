@@ -4,6 +4,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { projectLifecycle, publicUserType, userObjectName } from "@party-stack/ontology-spec/utils";
 import { and, inArray, field } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
+import { queryData } from "./execution.js";
 import { objectSubset } from "./subset.js";
 import { BackendError } from "./index.js";
 import type { OntologyBackendService } from "./index.js";
@@ -83,7 +84,7 @@ export interface PullResult {
 }
 
 const pullDefinitions = Effect.fn("Metadata.pull")(function* (
-    backend: { readonly query: import("./query.js").DocumentQuery },
+    backend: Pick<OntologyBackendService, "execute">,
     options: PullOptions = {}
 ) {
     const select = (objectType: string, scan: Parameters<typeof objectSubset>[1]) => ({
@@ -93,7 +94,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
     const { objectTypeNames, actionTypeNames, functionNames } = options;
-    const result = yield* backend.query({
+    const result = yield* queryData(backend, {
         select: [
             q.sub(
                 "objectTypes",
@@ -171,7 +172,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             catch: () => invalid("Invalid user type in metadata."),
         });
         if (name !== undefined && !objectTypeNames.includes(name)) {
-            const directory = yield* backend.query({
+            const directory = yield* queryData(backend, {
                 select: [q.sub("directory", select("ObjectType", { where: inArray(field("name"), [name]) }))],
             });
             const accounts = rows<ObjectType>(directory.directory);
@@ -279,15 +280,15 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
  * rather than failing the pull. Pass `includeOmitted: true` to also receive what was omitted.
  */
 export function pull(
-    backend: { readonly query: import("./query.js").DocumentQuery },
+    backend: Pick<OntologyBackendService, "execute">,
     options: PullOptions & { readonly includeOmitted: true }
 ): Effect.Effect<PullResult, BackendError>;
 export function pull(
-    backend: { readonly query: import("./query.js").DocumentQuery },
+    backend: Pick<OntologyBackendService, "execute">,
     options?: PullOptions
 ): Effect.Effect<OntologyIR, BackendError>;
 export function pull(
-    backend: { readonly query: import("./query.js").DocumentQuery },
+    backend: Pick<OntologyBackendService, "execute">,
     options: PullOptions = {}
 ): Effect.Effect<OntologyIR | PullResult, BackendError> {
     const result = pullDefinitions(backend, options);
@@ -297,8 +298,7 @@ export function pull(
 /** Assemble a runtime definition through ordinary metadata queries. Completeness
  * is the adapter's query contract; this does not invent an atomic provider revision.
  */
-export const loadDefinition = (backend: { readonly query: import("./query.js").DocumentQuery }) =>
-    pull(backend);
+export const loadDefinition = (backend: Pick<OntologyBackendService, "execute">) => pull(backend);
 
 export { makeMetadataBackend, type MetadataBackendOptions } from "./metadataBackend.js";
 export { makeEditableMetadataBackend, type EditableMetadataOptions } from "./editableMetadata.js";

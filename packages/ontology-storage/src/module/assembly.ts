@@ -1,7 +1,7 @@
 import {
     immutableDefinition,
     providerOntology,
-    restrictEgress,
+    egress,
     type schema as s,
     Type,
 } from "@party-stack/ontology-spec";
@@ -78,7 +78,8 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
             if (field.type.kind === "egressReference") {
                 if (!input || typeof input !== "object" || !("origin" in input))
                     throw new TypeError("Expected egress " + label + " " + slot);
-                return [slot, restrictEgress(input as EgressBinding, field.limits ?? {})] as const;
+                const grant = input as EgressBinding;
+                return [slot, egress(grant.origin, grant)] as const;
             } else if (field.type.kind === "ontologyReference") {
                 if (
                     !input ||

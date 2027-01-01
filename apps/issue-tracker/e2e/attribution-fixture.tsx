@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { createOntologyReplica, Type, type OntologyIR } from "@party-stack/ontology";
-import { queryHandler } from "@party-stack/ontology-backend";
+import { objectResult, coverageSelection, readObjects } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
@@ -70,32 +70,39 @@ const ontology = await createOntologyReplica<Definition>({
         ...backend,
         // This fixture specifically exercises finite-load pushdown diagnostics.
         liveQuery: undefined,
-        acknowledgeDelivery: undefined,
-        query: queryHandler(backend.query, (request) =>
-            Effect.flatMap(compileObjectSubset(ir, request), (query) =>
-                Effect.suspend(() => {
-                    loads++;
-                    return backend.query(request).pipe(
-                        Effect.map((snapshot) => ({
-                            ...snapshot,
-                            pushdown: {
-                                source: "Fixture storage",
-                                predicates: query.query?.where
-                                    ? [{ path: [], execution: "source" as const }]
-                                    : [],
-                                sorting: "none" as const,
-                                pagination: "none" as const,
-                                rechecksFilter: false,
-                                native: {
-                                    language: "json",
-                                    text: JSON.stringify(query.query ?? {}, null, 2),
-                                },
-                            },
-                        }))
-                    );
-                })
-            )
-        ),
+
+        execute: (requestDocument, requestSettings) => {
+            if (requestSettings?.coverage)
+                return coverageSelection(requestDocument, requestSettings).pipe(
+                    Effect.flatMap((request) => {
+                        return Effect.flatMap(compileObjectSubset(ir, request), (query) =>
+                            Effect.suspend(() => {
+                                loads++;
+                                return readObjects(backend, request).pipe(
+                                    Effect.map((snapshot) => ({
+                                        ...snapshot,
+                                        pushdown: {
+                                            source: "Fixture storage",
+                                            predicates: query.query?.where
+                                                ? [{ path: [], execution: "source" as const }]
+                                                : [],
+                                            sorting: "none" as const,
+                                            pagination: "none" as const,
+                                            rechecksFilter: false,
+                                            native: {
+                                                language: "json",
+                                                text: JSON.stringify(query.query ?? {}, null, 2),
+                                            },
+                                        },
+                                    }))
+                                );
+                            })
+                        );
+                    }),
+                    Effect.map((snapshot) => objectResult(snapshot))
+                );
+            return backend.execute(requestDocument, requestSettings);
+        },
     }),
 });
 

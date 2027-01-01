@@ -1,5 +1,6 @@
 import { createClient, type Client } from "@party-stack/foundry-client";
 import {
+    objectExecutor,
     BackendError,
     makeOntologyBackend,
     resolveReadLimits,
@@ -82,7 +83,7 @@ const adminBackend = Effect.fn("Foundry.admin")(function* (
                             (type === "FoundryGroupMembership" && supportsMemberships(leaf.subset)))));
             return { execute: accepted ? "exact" : "unsupported", watch: "unsupported" };
         },
-        scan: (request, _columns, allowance) =>
+        execute: objectExecutor((request, _columns, allowance) =>
             Effect.gen(function* () {
                 const { objectType, query = {} } = yield* compileObjectSubset(ir, request, options.context);
                 if (query.limit === 0) return { rows: [], complete: true, fetchedRows: 0 };
@@ -117,7 +118,8 @@ const adminBackend = Effect.fn("Foundry.admin")(function* (
                             : "Narrow the ID list or user name prefix. The Admin API cannot order results or apply arbitrary filters.",
                     });
                 return snapshot;
-            }),
+            })
+        ),
         attachments: !pictures
             ? undefined
             : {

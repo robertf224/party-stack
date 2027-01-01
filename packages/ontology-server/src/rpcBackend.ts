@@ -1,5 +1,4 @@
-import { queryHandler, liveQueryHandler } from "@party-stack/ontology-backend";
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { liveQueryHandler, BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { acquireWatch } from "@party-stack/ontology-backend/query";
 import { Effect, Stream } from "effect";
 import type { OntologyOperationsClient } from "./operations.js";
@@ -128,53 +127,41 @@ export function makeRpcBackend(
                             "roots" in batch ? Effect.succeed(batch) : Effect.fail(unexpected())
                         )
                     ),
-            (document, { delivery: { client: session, resume } }) => {
-                const ack = session ? acknowledgeDelivery.speculative : acknowledgeDelivery.committed;
-                if (!ack)
-                    return Effect.fail(
-                        new BackendError({
-                            operation: "LiveQuery",
-                            kind: "NotImplemented",
-                            retryable: false,
-                            message: "Retained delivery is not available on this endpoint.",
-                        })
-                    );
-                return Effect.succeed({
-                    frames: client.LiveQuery({ kind: "retained", document, client: session, resume }).pipe(
-                        Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause)),
-                        Stream.mapEffect((frame) =>
-                            "streamId" in frame ? Effect.succeed(frame) : Effect.fail(unexpected())
-                        )
-                    ),
-                    acknowledge: ack,
-                });
+            {
+                acknowledge: acknowledgeDelivery,
+                open: (document, { delivery: { client: session, resume } }) => {
+                    const ack = session ? acknowledgeDelivery.speculative : acknowledgeDelivery.committed;
+                    if (!ack)
+                        return Effect.fail(
+                            new BackendError({
+                                operation: "LiveQuery",
+                                kind: "NotImplemented",
+                                retryable: false,
+                                message: "Retained delivery is not available on this endpoint.",
+                            })
+                        );
+                    return Effect.succeed({
+                        frames: client
+                            .LiveQuery({ kind: "retained", document, client: session, resume })
+                            .pipe(
+                                Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause)),
+                                Stream.mapEffect((frame) =>
+                                    "streamId" in frame ? Effect.succeed(frame) : Effect.fail(unexpected())
+                                )
+                            ),
+                        acknowledge: ack,
+                    });
+                },
             }
         ),
-        acknowledgeDelivery,
+
         // The remote planner can accept a full validated document. It picks
         // its physical plan and limits locally. No capability probe over RPC.
         supports: () => ({ execute: "exact", watch: description.watch ? "exact" : "unsupported" }),
-        query: queryHandler(
-            (document, settings) => operations.query(document, settings?.inputs),
-            (subset) =>
-                client
-                    .Query({ selection: subset })
-                    .pipe(
-                        Effect.flatMap((answer) =>
-                            "snapshot" in answer
-                                ? Effect.succeed(answer.snapshot)
-                                : Effect.fail(
-                                      new BackendError({
-                                          operation: "Query",
-                                          kind: "InvalidResponse",
-                                          message: "Expected entity coverage.",
-                                          retryable: false,
-                                      })
-                                  )
-                        )
-                    )
-                    .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause)))
-        ),
+        execute: (document, settings) =>
+            client
+                .Query({ document, inputs: settings?.inputs, coverage: settings?.coverage })
+                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
                 const { attachment: staged } = yield* operations.attachments.create(upload.blob, {

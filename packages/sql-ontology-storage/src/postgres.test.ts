@@ -1,4 +1,5 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
@@ -423,7 +424,7 @@ test("a native document, a split root and ordinary object reads share the Postgr
             const put = (count: number) =>
                 owner.storage.transaction((tx) => tx.put("Counter", { id: "a", count }));
             yield* put(1);
-            const query = owner.query(mixed);
+            const query = queryData(owner, mixed);
             const read = yield* Effect.forkChild(query);
             yield* Deferred.await(started).pipe(
                 Effect.andThen(put(2)),
@@ -434,7 +435,7 @@ test("a native document, a split root and ordinary object reads share the Postgr
                 current = [{ value: 2 }];
             expect(yield* Fiber.join(read)).toEqual({ native: old, portable: old });
             expect(yield* query).toEqual({ native: current, portable: current });
-            expect(yield* owner.query({ select: [native] })).toEqual({ native: current });
+            expect(yield* queryData(owner, { select: [native] })).toEqual({ native: current });
             expect(calls).toBe(3);
         })
     );
@@ -500,7 +501,7 @@ test.each(["journal", "pgoutput"])(
                         Effect.timeout("3 seconds"),
                         Effect.onError(() => Deferred.succeed(release, undefined))
                     );
-                const snapshot = yield* backend.query(objectSubset("Counter"));
+                const snapshot = yield* readObjects(backend, objectSubset("Counter"));
                 expect(snapshot.rows.map((row) => row.key)).toEqual(["fast"]);
                 yield* Deferred.succeed(release, undefined);
                 const late = yield* Fiber.join(slow);
@@ -514,8 +515,9 @@ test.each(["journal", "pgoutput"])(
                 );
                 expect(first).toEqual(second);
                 expect(
-                    (yield* backend.query(objectSubset("Counter"))).rows.find((row) => row.key === "same")
-                        ?.value.count
+                    (yield* readObjects(backend, objectSubset("Counter"))).rows.find(
+                        (row) => row.key === "same"
+                    )?.value.count
                 ).toBe(1);
                 yield* backend.storage.transaction((tx) =>
                     Effect.forEach(
@@ -540,7 +542,7 @@ test.each(["journal", "pgoutput"])(
                 expect(log.commits[2]!.changes).toHaveLength(16);
                 const physicalJournal = Table.make({ name: JSON.stringify(["backend", "owned", "journal"]) });
                 expect((yield* tables.query(physicalJournal)).length).toBe(capture ? 0 : 20);
-                const rows = (yield* backend.query(objectSubset("Counter"))).rows;
+                const rows = (yield* readObjects(backend, objectSubset("Counter"))).rows;
                 expect(
                     rows.filter((row) => String(row.key).startsWith("parallel-") && row.value.count === 1)
                 ).toHaveLength(16);
@@ -690,7 +692,7 @@ test("journal compaction preserves the head after all entries expire", async () 
                 const next = JSON.parse(receipt.cursor!).revision as number;
                 expect(next).toBeGreaterThan(revision);
                 revision = next;
-                const snapshot = yield* backend.query(objectSubset("Counter"));
+                const snapshot = yield* readObjects(backend, objectSubset("Counter"));
                 expect(JSON.parse(snapshot.cursor!).revision).toBe(revision);
                 expect((yield* backend.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
             }
@@ -741,13 +743,13 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                 const owner = yield* ownedFixture(config);
                 const action = { name: "increment", id: "first", parameters: { id: "a" } };
                 const before = yield* owner.applyAction(action);
-                const snapshot = yield* owner.query(objectSubset("Counter"));
+                const snapshot = yield* readObjects(owner, objectSubset("Counter"));
                 expect(snapshot.cursor).toBe(before.cursor);
                 if (wal) {
                     abort = true;
                     yield* Effect.flip(owner.applyAction({ ...action, id: "aborted" }));
                     abort = false;
-                    expect(yield* owner.query(objectSubset("Counter"))).toEqual(snapshot);
+                    expect(yield* readObjects(owner, objectSubset("Counter"))).toEqual(snapshot);
                     expect((yield* owner.changes!.pull({ cursor: before.cursor })).commits).toEqual([]);
                     expect((yield* Effect.flip(ownedFixture({ ...config, store: {} }))).kind).toBe(
                         "InvalidConfiguration"
@@ -796,7 +798,7 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                 }).pipe(Effect.scoped, Effect.provide(layer()));
                 expect(resumed.commits).toHaveLength(2);
                 expect(resumed.hasMore).toBe(false);
-                const latest = yield* owner.query(objectSubset("Counter"));
+                const latest = yield* readObjects(owner, objectSubset("Counter"));
                 expect(resumed.cursor).toBe(latest.cursor);
                 expect(latest.rows).toEqual([{ key: "β", value: { id: "β", count: 11 } }]);
                 return [...first.commits, ...resumed.commits].map(({ operationId, changes }) => ({
@@ -859,9 +861,9 @@ test("pgoutput never crosses a missing WAL segment, even if a later revision is 
             const sql = yield* SqlClient.SqlClient;
             const { capture, slot } = yield* logical(id);
             const owner = yield* ownedFixture({ namespace: "gap", tables, ir, store: { capture } });
-            const snapshot = yield* owner.query(objectSubset("Counter"));
+            const snapshot = yield* readObjects(owner, objectSubset("Counter"));
             yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
-            const recovered = yield* owner.query(objectSubset("Counter"));
+            const recovered = yield* readObjects(owner, objectSubset("Counter"));
             yield* sql`SELECT end_lsn::text FROM pg_replication_slot_advance(${slot},pg_current_wal_lsn())`;
             yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 2 }));
             expect((yield* Effect.flip(owner.changes!.pull({ cursor: snapshot.cursor }))).kind).toBe(
@@ -893,7 +895,7 @@ test("a non-replication role gets journal capture even when the slot and publica
                 ir,
                 store: { capture: unprivileged },
             });
-            const first = yield* owner.query(objectSubset("Counter"));
+            const first = yield* readObjects(owner, objectSubset("Counter"));
             yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
             expect((yield* owner.changes!.pull({ cursor: first.cursor })).commits).toHaveLength(1);
         })
@@ -911,7 +913,7 @@ test("pgoutput reconstructs actual scalar columns, including the old value of a 
             const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
             const { capture } = yield* logical(id, relation.name);
             const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
-            const first = yield* owner.query(objectSubset("Note"));
+            const first = yield* readObjects(owner, objectSubset("Note"));
             const a = { id: "a", content: "first", pinned: false };
             const b = { ...a, content: "second", pinned: true };
             yield* owner.storage.transaction((tx) => tx.put("Note", a));
@@ -953,7 +955,7 @@ test("a publication limited to the old physical table blocks activation without 
             });
             expect((yield* Effect.flip(activation)).kind).toBe("InvalidConfiguration");
             expect(yield* readModuleState(tables, namespace)).toEqual(schema.state);
-            expect((yield* owner.query(objectSubset("Note"))).rows[0]?.value).toEqual(a);
+            expect((yield* readObjects(owner, objectSubset("Note"))).rows[0]?.value).toEqual(a);
             yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
             expect((yield* owner.changes!.pull({})).commits).toHaveLength(2);
         })
@@ -1052,7 +1054,7 @@ test.each(["journal", "pgoutput"])(
                 const cutover = yield* Effect.forkChild(controller.advance({ desired: "active" }));
                 yield* Effect.sleep("30 millis");
                 // A read-only connection sees the old complete state during cutover.
-                expect((yield* source.query(all)).rows.map((r) => r.value.body)).toEqual([
+                expect((yield* readObjects(source, all)).rows.map((r) => r.value.body)).toEqual([
                     "missed prefix",
                     "edit",
                     "c",
@@ -1064,7 +1066,7 @@ test.each(["journal", "pgoutput"])(
                 // fence. A bounded tail must drain even under continuous edits.
                 expect(progress.phase).toBe("active");
                 const current = yield* ownedFixture({ ...options, tables: fresh, module: contentAndPins });
-                const after = yield* current.query(all);
+                const after = yield* readObjects(current, all);
                 const migrated = { id: "0", content: "missed prefix", pinned: false };
                 expect(yield* fresh.get(inventory, item)).toMatchObject({
                     installed: moduleFingerprint(migrated),
@@ -1134,10 +1136,9 @@ test("a lost WAL segment clears staged rows before resnapshotting, including a d
             yield* old.storage.transaction((tx) => tx.put("Note", { id: "c", body: "last" }));
             expect((yield* restarted.advance({ desired: "active" })).phase).toBe("active");
             const current = yield* ownedFixture({ ...config, module: contentAndPins });
-            expect((yield* current.query(objectSubset("Note"))).rows.map((r) => r.value.content)).toEqual([
-                "current",
-                "last",
-            ]);
+            expect(
+                (yield* readObjects(current, objectSubset("Note"))).rows.map((r) => r.value.content)
+            ).toEqual(["current", "last"]);
         })
     );
 }, 25_000);
@@ -1251,7 +1252,11 @@ test("managed PostgreSQL index creation recovers an interrupted build, accepts w
             const retry = yield* upgradeFixture(request);
             expect((yield* retry.advance()).phase).toBe("ready");
             expect(yield* stages).toEqual([{ stage: invalid!.stage, valid: true }]);
-            expect((yield* owner.query(query)).rows.map((r) => r.key)).toEqual(["during", "100", "99"]);
+            expect((yield* readObjects(owner, query)).rows.map((r) => r.key)).toEqual([
+                "during",
+                "100",
+                "99",
+            ]);
             yield* owner.storage.transaction((tx) => tx.put("Note", { id: "later", rank: -2 }));
             const again = yield* upgradeFixture(request);
             const accepted = yield* again.advance({ desired: "active" });
@@ -1265,7 +1270,11 @@ test("managed PostgreSQL index creation recovers an interrupted build, accepts w
             expect(yield* (yield* upgradeFixture(request)).advance()).toEqual(accepted);
             expect(yield* stages).toEqual([]);
             const fresh = yield* ownedFixture({ ...request, expected: accepted.to });
-            expect((yield* fresh.query(query)).rows.map((r) => r.key)).toEqual(["later", "during", "100"]);
+            expect((yield* readObjects(fresh, query)).rows.map((r) => r.key)).toEqual([
+                "later",
+                "during",
+                "100",
+            ]);
             const explain = yield* sql.withTransaction(
                 Effect.gen(function* () {
                     yield* sql`SET LOCAL enable_seqscan=off`;
@@ -1291,7 +1300,7 @@ test("managed PostgreSQL changes do not adopt or drop an unrelated index with th
                 "InvalidConfiguration"
             );
             expect((yield* readModuleState(options.tables, options.namespace))!.layout.generation).toBe(1);
-            expect((yield* owner.query(query)).rows[0]?.key).toBe("100");
+            expect((yield* readObjects(owner, query)).rows[0]?.key).toBe("100");
             expect((yield* Effect.flip(deployment.advance({ desired: "cancelled" }))).kind).toBe(
                 "InvalidConfiguration"
             );
@@ -1388,7 +1397,8 @@ test("managed PostgreSQL migrations decline a new comparison column before any p
             ).toHaveLength(0);
             const current = yield* ownedFixture({ ...options, module: request.module });
             expect(
-                (yield* current.query(
+                (yield* readObjects(
+                    current,
                     objectSubset("Note", { orderBy: [{ field: field("body") }], limit: 1 })
                 )).rows[0]?.key
             ).toBe("one");
@@ -1505,7 +1515,9 @@ test("managed PostgreSQL reuses the existing string sort key and activates a com
             const current = yield* ownedFixture({ tables, namespace, module: request.module });
             const orderBy = [{ field: field("priority") }, { field: field("body") }];
             expect(
-                (yield* current.query(objectSubset("Note", { orderBy, limit: 3 }))).rows.map((r) => r.key)
+                (yield* readObjects(current, objectSubset("Note", { orderBy, limit: 3 }))).rows.map(
+                    (r) => r.key
+                )
             ).toEqual(["c", "b", "a"]);
         })
     );
@@ -1566,7 +1578,7 @@ test.each([8, 128])(
                     sql(relation.fields.find((field) => field.field === property)!.column);
                 const { capture } = yield* logical(id, relation.name);
                 const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
-                const first = yield* owner.query(objectSubset("Counter"));
+                const first = yield* readObjects(owner, objectSubset("Counter"));
                 const a = {
                     id: "a",
                     state: marker,
@@ -1785,7 +1797,7 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                     reader: {
                         ir: definition,
                         semijoin: tx.semijoin,
-                        aggregateSubset: tx.aggregateSubset,
+                        aggregate: tx.aggregate,
                         loadSubset: () => Effect.die("Expected both operations to run inside PostgreSQL"),
                     },
                 })
@@ -1798,7 +1810,7 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
                     { parent: "outside", count: 0, avg: 4, sum: 4 },
                 ],
             });
-            expect(yield* owner.query(document)).toEqual(result.value);
+            expect(yield* queryData(owner, document)).toEqual(result.value);
         })
     );
 });
@@ -1831,8 +1843,8 @@ test("a shared slot persists only tagged commits, distinguishes lag from retenti
             const open = (namespace: string) => ownedFixture({ namespace, tables, ir, store: { capture } });
             const one = yield* open("one"),
                 two = yield* open("two");
-            const a = yield* one.query(objectSubset("Counter")),
-                b = yield* two.query(objectSubset("Counter"));
+            const a = yield* readObjects(one, objectSubset("Counter")),
+                b = yield* readObjects(two, objectSubset("Counter"));
             const initial = yield* position;
             const put = (count: number) =>
                 one.storage.transaction((tx) => tx.put("Counter", { id: "a", count }));
@@ -1904,7 +1916,7 @@ test("a shared slot survives rollback before staging and a crash after staging b
             const tables = yield* make({ prefix: id });
             const { config, manager, capture, position } = yield* sharedSlot(id, undefined, 10);
             const owner = yield* ownedFixture({ namespace: "crash", tables, ir, store: { capture } });
-            const before = yield* owner.query(objectSubset("Counter"));
+            const before = yield* readObjects(owner, objectSubset("Counter"));
             expect((yield* manager.step).commits).toBe(0);
             const original = yield* position;
             const sql = yield* SqlClient.SqlClient;
@@ -1979,7 +1991,7 @@ test("a shared slot reconstructs typed rows with unchanged large TOAST values an
             const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
             const { manager, capture } = yield* sharedSlot(id, relation.name, 10, 1);
             const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
-            const before = yield* owner.query(objectSubset("Note"));
+            const before = yield* readObjects(owner, objectSubset("Note"));
             const initial = {
                 id: "a",
                 content: Array.from(
@@ -2050,7 +2062,7 @@ test("a shared slot can run in a scoped worker and recover after an interrupted 
             const tables = yield* make({ prefix: id });
             const { capture, config } = yield* sharedSlot(id);
             const owner = yield* ownedFixture({ namespace: "worker", tables, ir, store: { capture } });
-            const before = yield* owner.query(objectSubset("Counter"));
+            const before = yield* readObjects(owner, objectSubset("Counter"));
             const put = (count: number) =>
                 owner.storage.transaction((tx) => tx.put("Counter", { id: "job", count }));
             const request = owner.changes!.pull({ cursor: before.cursor });
@@ -2136,7 +2148,7 @@ test("a concurrent PostgreSQL build uses the nullable value column and serves pa
             for (const n of [0, 192, 200, 201, 539, 990]) {
                 const row = expected[n]!;
                 const window = { orderBy, after: { key: row.key, values: [row.value.rank] }, limit: 17 };
-                const selected = yield* current.query(objectSubset("Note", window));
+                const selected = yield* readObjects(current, objectSubset("Note", window));
                 expect(selected.rows).toEqual(expected.slice(n + 1, n + 18));
             }
             const plan = yield* sql.withTransaction(
@@ -2175,7 +2187,7 @@ test("two namespaces share a slot while only one changes its active module and p
             const first = yield* ownedFixture({ namespace: "one", tables, module: v1, store });
             const second = yield* ownedFixture({ namespace: "two", tables, module: v1, store });
             const all = objectSubset("Note");
-            const before = yield* second.query(all);
+            const before = yield* readObjects(second, all);
             // Reuse both a primary key and an invocation ID across the two partitions.
             const create = (body: string) => ({ id: "same", name: "create", parameters: { id: "a", body } });
             yield* first.applyAction(create("alpha"));
@@ -2209,10 +2221,12 @@ test("two namespaces share a slot while only one changes its active module and p
             const resumed = yield* upgradeFixture({ ...deployment, tables: yield* make({ prefix: id }) });
             expect((yield* resumed.advance({ desired: "active" })).phase).toBe("active");
             const current = yield* ownedFixture({ namespace: "one", tables, module: contentAndPins, store });
-            expect((yield* Effect.flip(first.query(all))).kind).toBe("SchemaMismatch");
-            const start = yield* current.query(all);
+            expect((yield* Effect.flip(readObjects(first, all))).kind).toBe("SchemaMismatch");
+            const start = yield* readObjects(current, all);
             expect(start.rows.map((r) => r.value)).toEqual([{ id: "a", content: "alpha2", pinned: false }]);
-            expect((yield* second.query(all)).rows.map((r) => r.value)).toEqual([{ id: "a", body: "beta3" }]);
+            expect((yield* readObjects(second, all)).rows.map((r) => r.value)).toEqual([
+                { id: "a", body: "beta3" },
+            ]);
             const edited = { id: "a", content: "alpha3", pinned: true };
             yield* current.storage.transaction((tx) => tx.put("Note", edited));
             const restart = yield* makePostgresReplicationManager(config);
@@ -2271,23 +2285,23 @@ test("a checked projection previews only the selected page, rolls back a failed 
             yield* add("a", "008");
             yield* add("b", "9x");
             const step = compileUpgradePlan(target.manifest, source.manifest).steps[0]!;
-            expect(yield* owner.query(previewMigration(step, "Task", { limit: 1 }))).toEqual({
+            expect(yield* queryData(owner, previewMigration(step, "Task", { limit: 1 }))).toEqual({
                 Task: [{ id: "a", rank: 8, pinned: false }],
             });
             const preview = previewMigration(step, "Task");
-            expect((yield* Effect.flip(owner.query(preview))).kind).toBe("InvalidRequest");
+            expect((yield* Effect.flip(queryData(owner, preview))).kind).toBe("InvalidRequest");
             const install = deployFixture(target, { ...config, expected: revisionGuard(before.state) });
             expect((yield* Effect.flip(install)).kind).toBe("InvalidConfiguration");
             expect(yield* readModuleState(tables, namespace)).toEqual(before.state);
-            expect((yield* owner.query(objectSubset("Task"))).rows.map((r) => r.value)).toEqual([
+            expect((yield* readObjects(owner, objectSubset("Task"))).rows.map((r) => r.value)).toEqual([
                 { id: "a", rank: "008" },
                 { id: "b", rank: "9x" },
             ]);
             yield* add("b", "-0000000000009");
-            const expected = yield* owner.query(preview);
+            const expected = yield* queryData(owner, preview);
             const after = yield* install;
             const active = yield* after.open;
-            expect((yield* active.query(objectSubset("Task"))).rows.map((r) => r.value)).toEqual(
+            expect((yield* readObjects(active, objectSubset("Task"))).rows.map((r) => r.value)).toEqual(
                 expected.Task
             );
             expect((yield* Effect.flip(before.open)).kind).toBe("SchemaMismatch");
@@ -2300,7 +2314,7 @@ test("two transactions releasing the last owners of one instance cannot strand i
     await run(
         Effect.gen(function* () {
             const tables = yield* make({ prefix: prefix() });
-            const resource = adapter("directory", "example", { imports: { version: s.string() } });
+            const resource = adapter("directory", { imports: { version: s.string() }, run: "example" });
             const ir = s.ontology({
                 id: "app",
                 objectTypes: {

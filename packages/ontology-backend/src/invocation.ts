@@ -1,12 +1,12 @@
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
-import { referenceTargets } from "@party-stack/ontology-spec/utils";
+import { handlerIdentity, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Context, Effect, FiberSet, Semaphore, Schema, Stream, Scope } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
 import { CurrentExecutionContext, CurrentQueryAuthorization } from "./policy.js";
-import { executeQuery } from "./query.js";
+import { queryData, executeQuery } from "./query.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
 import type {
@@ -195,6 +195,21 @@ const execution = Context.Reference<object | undefined>("@party-stack/ontology-b
     defaultValue: () => undefined,
 });
 
+/** Packaged code receives the same typed reads through every borrowed view. */
+export const runHandlerQuery = Effect.fnUntraced(function* (
+    schema: OntologyIR,
+    read: Read,
+    q: Selection,
+    settings?: Settings
+) {
+    const typed = yield* Effect.try({
+        try: () => (isTypedQuery(q) ? compileQuery(q, { ir: schema }) : undefined),
+        catch: classify,
+    });
+    const data = yield* read(typed?.document ?? (q as QueryDocument), settings);
+    return typed ? typed.unwrap(data) : data;
+});
+
 /** One function invocation owns a port and all borrowed clients. Each query
  * gets one authorized snapshot. Idle generators and network requests hold no database locks. */
 export type InvocationRead = <A>(
@@ -206,7 +221,8 @@ const prepare = (
     read: InvocationRead,
     parameters: Values,
     handler: ModuleHandler,
-    token: object
+    token: object,
+    parent?: ParentObject | null
 ) =>
     Effect.gen(function* () {
         const invocation = yield* CurrentInvocation;
@@ -242,29 +258,19 @@ const prepare = (
             borrow(Effect.andThen(accessCheck, effect));
         const client = (
             schema: OntologyIR,
-            caller: Values,
             read: Read,
             follow: OntologyView["open"],
             access: OntologyView["egress"]
         ): FunctionClient => {
             const query = (q: Selection, settings?: Settings) =>
-                borrow(
-                    Effect.gen(function* () {
-                        const typed = yield* Effect.try({
-                            try: () => (isTypedQuery(q) ? compileQuery(q, { ir: schema }) : undefined),
-                            catch: classify,
-                        });
-                        const data = yield* read(typed?.document ?? (q as QueryDocument), settings);
-                        return typed ? typed.unwrap(data) : data;
-                    })
-                );
+                borrow(runHandlerQuery(schema, read, q, settings));
             const child = (ref: OntologyReference) =>
                 request(
                     Effect.map(follow(ref), (view) =>
                         client(
                             view.ir,
-                            view.context,
-                            (doc, options) => Effect.andThen(accessCheck, view.backend.query(doc, options)),
+                            (doc, options) =>
+                                Effect.andThen(accessCheck, queryData(view.backend, doc, options)),
                             view.open,
                             view.egress
                         )
@@ -294,7 +300,6 @@ const prepare = (
                     )
                 );
             return Object.freeze({
-                context: caller,
                 egress: Object.freeze({
                     open: (ref: EgressReference) =>
                         run(
@@ -329,7 +334,6 @@ const prepare = (
         };
         const ontology = client(
             ir,
-            context,
             (document, options) =>
                 lock.withPermits(1)(
                     read((tx) =>
@@ -346,10 +350,10 @@ const prepare = (
         const value = yield* Effect.try({
             try: () =>
                 handler(parameters, {
-                    context,
+                    ...handlerIdentity(context),
                     env,
                     ontology,
-                    parentObject: invocation?.parentObject ?? null,
+                    parentObject: invocation?.parentObject ?? parent ?? null,
                 }),
             catch: classify,
         });
@@ -360,12 +364,13 @@ export const executeModuleFunction = (
     manifest: ReleaseManifest,
     read: InvocationRead,
     parameters: Values,
-    handler: ModuleHandler
+    handler: ModuleHandler,
+    parent?: ParentObject | null
 ) => {
     const token = {};
     return Effect.scoped(
         Effect.gen(function* () {
-            const value = yield* prepare(manifest, read, parameters, handler, token);
+            const value = yield* prepare(manifest, read, parameters, handler, token, parent);
             if (Effect.isEffect(value))
                 return yield* Effect.mapError(
                     value as Effect.Effect<unknown, unknown, Scope.Scope>,
@@ -410,7 +415,6 @@ export const executeModuleStream = (
 };
 
 interface FunctionClient {
-    readonly context: Values;
     readonly egress: {
         readonly open: (ref: EgressReference) => Promise<EgressClient>;
     };

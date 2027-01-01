@@ -1,4 +1,4 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { readObjects, BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import {
     executeQuery,
@@ -136,7 +136,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                     namespace: legacyNamespace,
                     mutators: {},
                 });
-                const { rows } = yield* legacy.query(objectSubset("Pin"));
+                const { rows } = yield* readObjects(legacy, objectSubset("Pin"));
                 yield* backend.storage.transaction((tx) =>
                     Effect.forEach(
                         rows,
@@ -287,15 +287,13 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                 parameters: { change },
             })
             .pipe(Effect.andThen(options.live ? Effect.void : reconcile()), Effect.asVoid);
-    const list = backend
-        .query(objectSubset("Pin"))
-        .pipe(
-            Effect.flatMap((snapshot) =>
-                Effect.forEach(snapshot.rows, (row) =>
-                    Schema.decodeUnknownEffect(PinRecordSchema)(row.value).pipe(boundary)
-                )
+    const list = readObjects(backend, objectSubset("Pin")).pipe(
+        Effect.flatMap((snapshot) =>
+            Effect.forEach(snapshot.rows, (row) =>
+                Schema.decodeUnknownEffect(PinRecordSchema)(row.value).pipe(boundary)
             )
-        );
+        )
+    );
     // The system ontology as served. Usage measures the replica's own storage, so it answers
     // outside this backend's read transaction rather than nested in it. Unset values are left
     // out, as the function's return type describes them.
@@ -312,13 +310,16 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                               .pipe(Effect.as(liveQuery(backend, systemOntology, document, settings)))
                       )
                     : backend.liveQuery?.(document, settings),
-            (document, settings) =>
-                Effect.gen(function* () {
-                    const delivery = yield* backend.liveQuery!(document, settings);
-                    if (queryObjectTypes(systemOntology, document)?.includes("PendingAction"))
-                        yield* options.engine.retainActions();
-                    return delivery;
-                })
+            {
+                acknowledge: backend.liveQuery?.acknowledge ?? {},
+                open: (document, settings) =>
+                    Effect.gen(function* () {
+                        const delivery = yield* backend.liveQuery!(document, settings);
+                        if (queryObjectTypes(systemOntology, document)?.includes("PendingAction"))
+                            yield* options.engine.retainActions();
+                        return delivery;
+                    }),
+            }
         ),
         // Dispatch directly to the owner, never queue a command behind the action it must unblock.
         // The owned pin journal deduplicates pin writes only. Control commands have no keyed receipt.

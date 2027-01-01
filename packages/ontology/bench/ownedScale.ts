@@ -5,6 +5,7 @@
  * the full owned stack, including transaction setup and model validation.
  */
 import { deepStrictEqual, ok } from "node:assert/strict";
+import { queryData } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import { Type, type QueryDocument } from "@party-stack/ontology-spec";
@@ -59,10 +60,13 @@ const run = Effect.gen(function* () {
             backend.storage.read((tx) => tx.get("Type0", id))
         );
         deepStrictEqual(row?.id, id);
-        const result = yield* measure(i ? "query" : "firstQuery", backend.query(find, { inputs: { id } }));
+        const result = yield* measure(
+            i ? "query" : "firstQuery",
+            queryData(backend, find, { inputs: { id } })
+        );
         ok(q.equalValues(result, { items: [{ id }] }));
     }
-    ok(q.equalValues(yield* backend.query(find, { inputs: { id: "absent" } }), { items: [] }));
+    ok(q.equalValues(yield* queryData(backend, find, { inputs: { id: "absent" } }), { items: [] }));
     return { storage, seed, objectTypes: ir.objectTypes.length, rows: 50, ms };
 });
 try {

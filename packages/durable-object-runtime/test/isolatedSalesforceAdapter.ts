@@ -6,13 +6,14 @@ import { Effect } from "effect";
 // knows which Salesforce operations implement a submission.
 export default {
     exports: {
-        crm: adapter(
-            ({ env, egress, context }) =>
+        crm: adapter({
+            imports: { api: s.egressReference() },
+            run: ({ env, egress, user }) =>
                 Effect.gen(function* () {
                     return yield* makeSalesforceAdapter({
                         instanceUrl: "https://forms.example.my.salesforce.com",
                         apiVersion: "65.0",
-                        context,
+                        context: { user },
                         egress: yield* egress.open(env.api),
                         select: {
                             objectTypeNames: ["Lead"],
@@ -23,7 +24,6 @@ export default {
                         maxConcurrentRequests: 1,
                     });
                 }),
-            { imports: { api: s.egressReference() } }
-        ),
+        }),
     },
 };

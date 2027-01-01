@@ -1,4 +1,6 @@
 import {
+    objectExecutor,
+    readObjects,
     makeOntologyBackend,
     objectRead,
     supportsActionRetry,
@@ -18,7 +20,6 @@ import { Effect, Stream } from "effect";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { failure, identity } from "./deployments.js";
 import type { BoundOntology, FollowReference, InstanceRequest } from "./binding.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ObserveInputs } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR, OntologyReference, QueryDocument } from "@party-stack/ontology-spec";
 import type { CompositionPlan } from "@party-stack/ontology-storage/module";
@@ -108,23 +109,28 @@ export function composeBackend(
             };
         },
         execute: (fragment, settings) => {
+            if (settings.coverage)
+                return objectExecutor((selection, _columns, budget) => {
+                    const type = selection.from.source.objectType;
+                    const part = object(type);
+                    return (
+                        (part &&
+                            readObjects(part.view.backend, leaf(selection), {
+                                readLimits: budget?.limits,
+                            })) ??
+                        Effect.fail(unavailable())
+                    );
+                })(fragment, settings);
             const child = owner(fragment);
             if (
                 !child ||
                 (objectRead(fragment) && child.backend.supports?.(child.document).execute !== "exact")
             )
                 return;
-            return child.backend.query(child.document, settings);
+            return child.backend.execute(child.document, settings);
         },
         networks: [...new Set(backends.flatMap((b) => b.networks ?? ["internet"]))],
-        scan: (selection, _columns, budget) => {
-            const type = selection.from.source.objectType;
-            const part = object(type);
-            return (
-                part?.view.backend.query(leaf(selection), { readLimits: budget?.limits }) ??
-                Effect.fail(unavailable())
-            );
-        },
+
         watch: watchObjects((subset) => {
             const part = object(subset.from.source.objectType);
             const watcher =

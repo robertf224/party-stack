@@ -1,5 +1,6 @@
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
 import { Type, type OntologyIR } from "@party-stack/ontology";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -48,7 +49,7 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                 visible
             );
             expect(scoped.changes).toMatchObject({ mode: "projection", objectTypes: ["User"] });
-            const before = yield* backend.query(objectSubset("User"));
+            const before = yield* readObjects(backend, objectSubset("User"));
             yield* owned.storage.transaction((tx) =>
                 Effect.gen(function* () {
                     yield* tx.put("User", { id: "ada", givenName: "Ada", privateField: "private metadata" });
@@ -60,7 +61,8 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                     yield* tx.put("Session", { id: "session", token: "private token" });
                 })
             );
-            const search = yield* backend.query(
+            const search = yield* readObjects(
+                backend,
                 objectSubset("User", { where: ilike(field("givenName"), "%gr%") })
             );
             expect(search.rows).toEqual([{ key: "grace", value: { id: "grace", givenName: "Grace" } }]);
@@ -69,10 +71,12 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                 { kind: "put", objectType: "User", key: "ada", value: { id: "ada", givenName: "Ada" } },
                 { kind: "put", objectType: "User", key: "grace", value: { id: "grace", givenName: "Grace" } },
             ]);
-            expect((yield* Effect.result(backend.query(objectSubset("Session"))))._tag).toBe("Failure");
+            expect((yield* Effect.result(readObjects(backend, objectSubset("Session"))))._tag).toBe(
+                "Failure"
+            );
             expect(
                 (yield* Effect.result(
-                    backend.query(objectSubset("User", { where: ilike(field("privateField"), "%") }))
+                    readObjects(backend, objectSubset("User", { where: ilike(field("privateField"), "%") }))
                 ))._tag
             ).toBe("Failure");
             yield* owned.storage.transaction((tx) => tx.delete("Session", "session"));
@@ -106,7 +110,7 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                         },
                     },
                 });
-                const before = yield* backend.query(objectSubset("User"));
+                const before = yield* readObjects(backend, objectSubset("User"));
                 const watchChanges = yield* owned.changes!.watch!;
                 const notification = yield* Effect.forkScoped(Stream.runHead(watchChanges), {
                     startImmediately: true,
@@ -146,7 +150,8 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                         },
                     },
                 ]);
-                const profiles = yield* backend.query(
+                const profiles = yield* readObjects(
+                    backend,
                     objectSubset("User", { where: ilike(field("givenName"), "%lin%") })
                 );
                 expect(profiles.rows.map((row) => row.value)).toEqual([

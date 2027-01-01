@@ -31,25 +31,19 @@ const upstream = provide(connectModule, {
     ],
 });
 
-const remote = adapter(
-    "foundry",
-    ({ env, egress, context }) =>
+const remote = adapter("foundry", {
+    imports: { api: s.egressReference(), ontologyId: s.string() },
+    run: ({ env, egress, user }) =>
         Effect.gen(function* () {
             return yield* makeFoundryAdapter({
                 baseUrl: "https://stack.example",
                 ontologyId: env.ontologyId,
                 egress: yield* egress.open(env.api),
-                context,
+                context: { user },
                 select: { objectTypeNames: ["Task"], actionTypeNames: [], functionNames: [] },
             });
         }),
-    {
-        imports: {
-            api: s.egressReference({ pathPrefix: "/api", webSocket: true, methods: ["GET", "POST"] }),
-            ontologyId: s.string(),
-        },
-    }
-);
+});
 const directory = s.ontology({
     id: "directory",
     user: s.optional(s.string()),

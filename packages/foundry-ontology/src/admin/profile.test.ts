@@ -1,4 +1,5 @@
 import { projectFields } from "@party-stack/ontology";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
@@ -55,7 +56,10 @@ describe("Foundry user projections", () => {
             Effect.scoped(
                 Effect.gen(function* () {
                     const { backend } = yield* adapter;
-                    return yield* backend.query(objectSubset("User", { where: eq(field("id"), "user-1") }));
+                    return yield* readObjects(
+                        backend,
+                        objectSubset("User", { where: eq(field("id"), "user-1") })
+                    );
                 })
             )
         );

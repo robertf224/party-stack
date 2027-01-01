@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type } from "@party-stack/ontology-spec";
 import { collectActionAttachments, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -87,7 +87,7 @@ const offlineBackend = () =>
         supportsIdempotency: true,
         applyAction: () => Effect.die("Offline action was dispatched"),
         executeFunction: () => Effect.die("Unexpected function"),
-        scan: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
     });
 
 test("native action inputs stage declared files with scoped roots and preserve remote handles", async () => {
@@ -251,7 +251,7 @@ test("enqueue freezes handles offline, deduplicates files and rejects changed co
                         supportsIdempotency: true,
                         applyAction: () => Effect.die("Offline action was dispatched"),
                         executeFunction: () => Effect.die("Unexpected function"),
-                        scan: () => Effect.die("Unexpected load"),
+                        execute: objectExecutor(() => Effect.die("Unexpected load")),
                     }),
                 });
                 const original = request(new Blob(["one"]));

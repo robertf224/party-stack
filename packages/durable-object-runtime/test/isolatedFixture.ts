@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { adapter, egress, implementation, provide } from "@party-stack/ontology/module";
@@ -11,30 +11,33 @@ const directory = s.ontology({
     objectTypes: { Profile: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
 });
 const directoryAccess = egress("https://directory.example", { pathPrefix: "/api" });
-const driver = adapter(
-    directory,
-    ({ ontology, env, egress, context }) =>
-        Effect.succeed(
-            makeOntologyBackend({
-                ir: ontology,
-                name: "directory",
-                sourceId: "directory",
-                scan: () =>
-                    Effect.scoped(
-                        Effect.gen(function* () {
-                            const remote = yield* egress.open(env.service);
-                            const response = yield* remote.fetch(
-                                "/api/me?user=" + encodeURIComponent(String(context.user))
-                            );
-                            const id = yield* Effect.promise(() => response.text());
-                            return { rows: [{ key: id, value: { id } }], complete: true };
-                        })
+const driver = provide(
+    adapter(directory, {
+        imports: { service: s.egressReference() },
+        run: ({ definition: ontology, env, egress, user }) =>
+            Effect.succeed(
+                makeOntologyBackend({
+                    ir: ontology,
+                    name: "directory",
+                    sourceId: "directory",
+                    execute: objectExecutor(() =>
+                        Effect.scoped(
+                            Effect.gen(function* () {
+                                const remote = yield* egress.open(env.service);
+                                const response = yield* remote.fetch(
+                                    "/api/me?user=" + encodeURIComponent(String(user))
+                                );
+                                const id = yield* Effect.promise(() => response.text());
+                                return { rows: [{ key: id, value: { id } }], complete: true };
+                            })
+                        )
                     ),
-                action: () => undefined,
-                executeFunction: () => Effect.void,
-            })
-        ),
-    { imports: { service: directoryAccess } }
+                    action: () => undefined,
+                    executeFunction: () => Effect.void,
+                })
+            ),
+    }),
+    { service: directoryAccess }
 );
 const profile = queryBuilder<typeof directory.Type>()
     .from({ p: "Profile" })
@@ -62,47 +65,52 @@ const app = s.ontology({
     },
 });
 const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
-const api = implementation(app, {
-    imports: { directory },
-    actionTypes: {
-        remember: ({ id }, { ontology, context }) =>
-            Effect.gen(function* () {
-                const existing = yield* ontology.effect.query(notes);
-                const label = context.user + "-" + add(existing.length, 1);
-                return {
-                    edits: [{ kind: "create" as const, objectType: "Note" as const, value: { id, label } }],
-                    result: label,
-                };
-            }),
-    },
-    functions: {
-        plus: ({ left, right }) => add(left, right),
-        counts: () => Stream.make(1, 2, 3),
-        answer: {
-            imports: { model: directoryAccess },
-            run: async function* (_, { ontology, env, context }) {
-                const remote = await ontology.egress.open(env.model);
-                const response = await remote.fetch("/api/stream");
-                const reader = response.body!.getReader();
-                const decoder = new TextDecoder();
-                try {
-                    while (true) {
-                        const { value, done } = await reader.read();
-                        if (done) break;
-                        yield { text: decoder.decode(value, { stream: true }), user: context.user };
+const api = provide(
+    implementation(app, {
+        imports: { directory },
+        actionTypes: {
+            remember: ({ id }, { ontology, user }) =>
+                Effect.gen(function* () {
+                    const existing = yield* ontology.effect.query(notes);
+                    const label = user + "-" + add(existing.length, 1);
+                    return {
+                        edits: [
+                            { kind: "create" as const, objectType: "Note" as const, value: { id, label } },
+                        ],
+                        result: label,
+                    };
+                }),
+        },
+        functions: {
+            plus: ({ left, right }) => add(left, right),
+            counts: () => Stream.make(1, 2, 3),
+            answer: {
+                imports: { model: s.egressReference() },
+                run: async function* (_, { ontology, env, user }) {
+                    const remote = await ontology.egress.open(env.model);
+                    const response = await remote.fetch("/api/stream");
+                    const reader = response.body!.getReader();
+                    const decoder = new TextDecoder();
+                    try {
+                        while (true) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            yield { text: decoder.decode(value, { stream: true }), user: user };
+                        }
+                    } finally {
+                        await reader.cancel();
                     }
-                } finally {
-                    await reader.cancel();
-                }
+                },
+            },
+            lookup: async (_, { ontology, env, user }) => {
+                const remote = await ontology.open(env.directory);
+                const [record] = await remote.query(profile);
+                return user + " saw " + record?.id;
             },
         },
-        lookup: async (_, { ontology, env, context }) => {
-            const remote = await ontology.open(env.directory);
-            const [record] = await remote.query(profile);
-            return context.user + " saw " + record?.id;
-        },
-    },
-});
+    }),
+    { model: directoryAccess }
+);
 export default provide(api, {
     directory: driver,
 });

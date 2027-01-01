@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     exportedOntology,
@@ -151,7 +152,7 @@ it.effect(
             expect(receipt.result).toEqual({ ticket: expect.any(String) });
             expect(yield* client.backend.applyAction(submit("soon"))).toEqual(receipt);
             yield* client.backend.applyAction(submit("late"));
-            expect((yield* activity.backend.query(objectSubset("Entry"))).rows).toHaveLength(2);
+            expect((yield* readObjects(activity.backend, objectSubset("Entry"))).rows).toHaveLength(2);
             expect(
                 yield* Effect.isFailure(
                     activity.backend.applyAction({
@@ -161,7 +162,7 @@ it.effect(
                     })
                 )
             ).toBe(true);
-            expect(yield* Effect.isFailure(client.backend.query(objectSubset("Entry")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(client.backend, objectSubset("Entry")))).toBe(true);
             yield* TestClock.adjust(1);
             yield* host.deploy("tickets", build(implementation(tickets)), issuer);
             const reopened = yield* open;
@@ -169,11 +170,11 @@ it.effect(
                 reopened.backend.applyAction({ id: "ok-" + id, name: "approve", parameters: { id } });
             yield* approve("soon");
             yield* TestClock.adjust(20);
-            const decisions = reopened.backend.query(objectSubset("Decision"));
+            const decisions = readObjects(reopened.backend, objectSubset("Decision"));
             // applyAction can commit the Decision before the subscriber
             // checkpoints its receipt. Await that second commit explicitly.
             const after = yield* reopened.openExport(audit);
-            const read = after.backend.query(objectSubset("Entry"));
+            const read = readObjects(after.backend, objectSubset("Entry"));
             const settle = (count: number) =>
                 Effect.gen(function* () {
                     for (let n = 0; n < 80; n++) {
@@ -212,16 +213,16 @@ it.effect("a private rejection rolls back receipt, private edits and scheduled w
         const client = yield* open;
         const request = submit("retry");
         expect(yield* Effect.isFailure(client.backend.applyAction(request))).toBe(true);
-        expect((yield* (yield* client.openExport(audit)).backend.query(objectSubset("Entry"))).rows).toEqual(
-            []
-        );
+        expect(
+            (yield* readObjects((yield* client.openExport(audit)).backend, objectSubset("Entry"))).rows
+        ).toEqual([]);
         yield* TestClock.adjust(2000);
-        expect((yield* client.backend.query(objectSubset("Decision"))).rows).toEqual([]);
+        expect((yield* readObjects(client.backend, objectSubset("Decision"))).rows).toEqual([]);
         yield* host.deploy("tickets", app(), issuer);
         const next = yield* open;
         const receipt = yield* next.backend.applyAction(request);
         expect(
-            (yield* (yield* next.openExport(audit)).backend.query(objectSubset("Entry"))).rows
+            (yield* readObjects((yield* next.openExport(audit)).backend, objectSubset("Entry"))).rows
         ).toMatchObject([{ value: { action: "submit", id: (receipt.result as { ticket: string }).ticket } }]);
     }).pipe(Effect.provide(platform))
 );

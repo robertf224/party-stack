@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -34,7 +35,7 @@ test("the composited tracker reads renamed profile fields only from Admin and re
                     },
                 });
                 const request = objectSubset("User");
-                const result = yield* backend.query(request);
+                const result = yield* readObjects(backend, request);
                 expect(result.rows).toEqual([
                     {
                         key: "alex",

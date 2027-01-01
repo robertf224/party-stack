@@ -1,4 +1,5 @@
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
+import { readObjects } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { activateModule, openModuleOutput } from "@party-stack/ontology-host/projection";
@@ -63,7 +64,7 @@ const run = Effect.gen(function* () {
     const activity = yield* openModuleOutput(outputs, output.surface, "a");
     const check = (expected: number) =>
         Effect.gen(function* () {
-            const { rows } = yield* activity.backend.query(objectSubset("WorkflowRun"));
+            const { rows } = yield* readObjects(activity.backend, objectSubset("WorkflowRun"));
             equal(rows.length, size);
             equal(rows.filter((r) => r.value.status === "completed").length, expected);
             equal(rows.filter((r) => r.value.status === "waiting").length, size - expected);

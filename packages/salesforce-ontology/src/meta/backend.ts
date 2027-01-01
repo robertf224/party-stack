@@ -1,5 +1,9 @@
-import { makeOntologyBackend, queryHandler } from "@party-stack/ontology-backend";
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Cache, Context, Effect, Redacted, Schema } from "effect";
@@ -74,86 +78,84 @@ export function makeSalesforceMetadataBackend(
         supportsIdempotency: false,
         applyAction: () => unsupported("applyAction"),
         executeFunction: () => unsupported("executeFunction"),
-        scan: Effect.fn("SalesforceMetadata.loadSubset")(function* (request: ObjectSubset) {
-            const subset = yield* compileObjectSubset(metaOntology, request, undefined);
-            const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
-            if (!type)
-                return yield* new BackendError({
-                    operation: "loadSubset",
-                    kind: "InvalidRequest",
-                    message: "Unknown metadata object type.",
-                    retryable: false,
-                });
-            if (subset.objectType === "Ontology")
+        execute: objectExecutor(
+            Effect.fn("SalesforceMetadata.loadSubset")(function* (request: ObjectSubset) {
+                const subset = yield* compileObjectSubset(metaOntology, request, undefined);
+                const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
+                if (!type)
+                    return yield* new BackendError({
+                        operation: "loadSubset",
+                        kind: "InvalidRequest",
+                        message: "Unknown metadata object type.",
+                        retryable: false,
+                    });
+                if (subset.objectType === "Ontology")
+                    return {
+                        complete: true,
+                        rows: [{ key: "ontology", value: { id: "ontology" } }],
+                        fulfilledSubset: objectSubset("Ontology"),
+                    };
+                const values: ReadonlyArray<unknown> = yield* Effect.gen(function* () {
+                    const client = (yield* describing) ?? options.client;
+                    const query = convertStorageMetaNameQuery(subset.query);
+                    if (subset.objectType === "ValueType") return [];
+                    // Windowing belongs after full predicate evaluation, never before residual filtering.
+                    if (subset.objectType === "ActionType")
+                        return yield* loadSalesforceActionTypes({ ...options, client }, query);
+                    if (subset.objectType === "Function")
+                        return yield* loadSalesforceFunctions({ ...options, client }, query);
+                    const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
+                    const names =
+                        subset.objectType === "ObjectType" && query.type === "getBatch"
+                            ? query.names.filter((name) => !allowlist || allowlist.has(name))
+                            : (options.objectTypeNames ??
+                              (yield* client.describeGlobal).sobjects
+                                  .filter((type) => type.queryable)
+                                  .map((type) => type.name));
+                    const describes = yield* describeSObjects(client, names);
+                    return subset.objectType === "ObjectType"
+                        ? describes.map(convertSalesforceMetaObjectType)
+                        : convertSalesforceMetaLinkTypes(describes);
+                }).pipe(
+                    Effect.catchTag("SalesforceError", (error) =>
+                        Effect.fail(toBackendError("metadata.load")(error))
+                    )
+                );
                 return {
                     complete: true,
-                    rows: [{ key: "ontology", value: { id: "ontology" } }],
-                    fulfilledSubset: objectSubset("Ontology"),
+                    fulfilledSubset: objectSubset(subset.objectType, {
+                        where:
+                            (subset.objectType === "ObjectType" &&
+                                convertStorageMetaNameQuery(subset.query).type !== "getBatch") ||
+                            subset.objectType === "LinkType" ||
+                            subset.objectType === "ValueType"
+                                ? undefined
+                                : subset.query?.where,
+                    }),
+                    fetchedRows: values.length,
+                    rows: yield* Effect.try({
+                        try: () =>
+                            values.map((value) => ({
+                                key: Schema.decodeUnknownSync(Schema.Union([Schema.String, Schema.Finite]))(
+                                    (value as unknown as Record<string, unknown>)[type.primaryKey]
+                                ),
+                                value: value as unknown as Record<string, unknown>,
+                            })),
+                        catch: (cause) =>
+                            new BackendError({
+                                operation: "metadata.decode",
+                                kind: "InvalidResponse",
+                                message: "Salesforce returned invalid metadata.",
+                                retryable: false,
+                                cause: Redacted.make(cause),
+                            }),
+                    }),
                 };
-            const values: ReadonlyArray<unknown> = yield* Effect.gen(function* () {
-                const client = (yield* describing) ?? options.client;
-                const query = convertStorageMetaNameQuery(subset.query);
-                if (subset.objectType === "ValueType") return [];
-                // Windowing belongs after full predicate evaluation, never before residual filtering.
-                if (subset.objectType === "ActionType")
-                    return yield* loadSalesforceActionTypes({ ...options, client }, query);
-                if (subset.objectType === "Function")
-                    return yield* loadSalesforceFunctions({ ...options, client }, query);
-                const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
-                const names =
-                    subset.objectType === "ObjectType" && query.type === "getBatch"
-                        ? query.names.filter((name) => !allowlist || allowlist.has(name))
-                        : (options.objectTypeNames ??
-                          (yield* client.describeGlobal).sobjects
-                              .filter((type) => type.queryable)
-                              .map((type) => type.name));
-                const describes = yield* describeSObjects(client, names);
-                return subset.objectType === "ObjectType"
-                    ? describes.map(convertSalesforceMetaObjectType)
-                    : convertSalesforceMetaLinkTypes(describes);
-            }).pipe(
-                Effect.catchTag("SalesforceError", (error) =>
-                    Effect.fail(toBackendError("metadata.load")(error))
-                )
-            );
-            return {
-                complete: true,
-                fulfilledSubset: objectSubset(subset.objectType, {
-                    where:
-                        (subset.objectType === "ObjectType" &&
-                            convertStorageMetaNameQuery(subset.query).type !== "getBatch") ||
-                        subset.objectType === "LinkType" ||
-                        subset.objectType === "ValueType"
-                            ? undefined
-                            : subset.query?.where,
-                }),
-                fetchedRows: values.length,
-                rows: yield* Effect.try({
-                    try: () =>
-                        values.map((value) => ({
-                            key: Schema.decodeUnknownSync(Schema.Union([Schema.String, Schema.Finite]))(
-                                (value as unknown as Record<string, unknown>)[type.primaryKey]
-                            ),
-                            value: value as unknown as Record<string, unknown>,
-                        })),
-                    catch: (cause) =>
-                        new BackendError({
-                            operation: "metadata.decode",
-                            kind: "InvalidResponse",
-                            message: "Salesforce returned invalid metadata.",
-                            retryable: false,
-                            cause: Redacted.make(cause),
-                        }),
-                }),
-            };
-        }),
+            })
+        ),
     });
     return {
         ...backend,
-        query: queryHandler(
-            (doc, opts) => withDescribes(options.client, backend.query(doc, opts)),
-            (subset, opts) =>
-                backend.query(subset, opts).pipe(Effect.provideService(describing, options.client))
-        ),
+        execute: (doc, opts) => withDescribes(options.client, backend.execute(doc, opts)),
     };
 }

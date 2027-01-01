@@ -279,7 +279,7 @@ export function makeOntologyStorage(
                         ...(tx.projectRows && { projectRows }),
                         ...(tx.semijoin && { semijoin }),
                         ...(tx.aggregate && {
-                            aggregateSubset: (name: string, group: AggregateQuery) => {
+                            aggregate: (name: string, group: AggregateQuery) => {
                                 const object = model.objects[name];
                                 return object
                                     ? aggregate(object, group)

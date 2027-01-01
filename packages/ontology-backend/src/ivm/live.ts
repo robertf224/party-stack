@@ -180,7 +180,7 @@ function liveFromInputs(
                         if (clock) return;
                         incremental = false;
                     }
-                    return { batch: diff(yield* query(document, settings)) };
+                    return { batch: diff((yield* query(document, settings)).data) };
                 });
                 return maintainedResults(Queue.take(queue), read);
             })

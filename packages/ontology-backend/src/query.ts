@@ -1,13 +1,30 @@
 import {
+    queryData,
+    aggregateDocument,
+    aggregateSnapshot,
+    objectResult,
+    objectSnapshot,
+} from "./execution.js";
+import type { QuerySettings, QueryResult } from "./execution.js";
+export {
+    queryData,
+    readObjects,
+    objectResult,
+    objectSnapshot,
+    aggregateRead,
+    aggregateResult,
+    type QuerySettings,
+    type QueryResult,
+    type BackendQuery,
+} from "./execution.js";
+import {
     equalValues,
     planTemporalQuery,
     resolveQuerySources,
     validateQueryDocument,
-    type AggregateSnapshot,
-    type AggregateSubset,
     type ObjectSubset,
 } from "@party-stack/ontology-spec/query/ir";
-import { cursorOf, evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
+import { cursorOf, evaluateQuery } from "@party-stack/ontology-storage";
 import {
     afterCursor,
     compareCursors,
@@ -31,13 +48,13 @@ import {
     resolveReadLimits,
     type ReadLimits,
 } from "./readLimits.js";
-import { referenceKeyHints } from "./referenceKeys.js";
+import { referenceKeyHints, aggregateKeyHints } from "./referenceKeys.js";
 import { requestBudget } from "./requestBudget.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
-import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateQuery, Index, Key } from "@party-stack/ontology-storage";
+import type { Index, Key } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,
     QueryExecutionOptions as ExecutionOptions,
@@ -101,24 +118,6 @@ export const planQuery = Effect.fnUntraced(function* (
     return yield* executor.plan(document);
 });
 
-/** A storage aggregate query as a source-bound subset, over the storage row binding. */
-export const aggregateSubset = (
-    objectType: string,
-    query: AggregateQuery,
-    binding = "row"
-): AggregateSubset => {
-    const rebind = (expression: Expression) => rebindFilter(expression, binding);
-    return {
-        from: { source: { objectType }, binding },
-        ...(query.where ? { where: rebind(query.where) } : {}),
-        keys: query.keys.map((key) => ({ name: key.name, expression: rebind(key.expression) })),
-        measures: query.measures.map((measure) => ({
-            name: measure.name,
-            expression: rebind(measure.expression),
-        })),
-        accuracy: query.accuracy,
-    };
-};
 /** Hold a reader of exact rows to a budget. For a window the planner must
  * evaluate locally, ask for one sentinel after the last affordable candidate.
  * This never marks a shortened prefix as exhaustive. A fully pushed window
@@ -197,7 +196,7 @@ export function boundedReader(reader: QueryReader, limits?: ReadLimits): QueryRe
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
-    group: QueryAdapter["group"],
+    aggregate: QueryReader["aggregate"],
     read: (
         subset: ObjectSubset,
         select?: readonly string[],
@@ -205,9 +204,7 @@ const subsetReader = (
     ) => Effect.Effect<BackendSnapshot, BackendError>
 ): QueryReader => ({
     ir,
-    ...(group && {
-        aggregateSubset: (objectType, query) => group(aggregateSubset(objectType, query)),
-    }),
+    aggregate,
     loadSubset: (objectType, query, select, requested) =>
         read(objectSubset(objectType, query), select, requested).pipe(
             Effect.flatMap((snapshot) =>
@@ -240,7 +237,7 @@ const fetchedCount = (page: BackendSnapshot) => Math.max(page.rows.length, page.
 const fillWindow = (
     ir: OntologyIR,
     context: Record<string, unknown> | undefined,
-    fetch: (request: ObjectSubset, spent: number) => ReturnType<Scan>,
+    fetch: (request: ObjectSubset, spent: number) => ReturnType<ObjectReader>,
     budget: number,
     overLimit: () => BackendError
 ) =>
@@ -355,47 +352,86 @@ export type OpenDelivery = (
     options: RetainQuery
 ) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, import("effect").Scope.Scope>;
 
+type Acknowledge = import("./delivery.js").DeliverySubscription["acknowledge"];
+export interface RetainedDelivery {
+    readonly open: OpenDelivery;
+    /** An ACK can arrive on a different transport after the stream ends.
+     * Keep the mode bound to the same authorization scope as the opener. */
+    readonly acknowledge: {
+        readonly committed?: Acknowledge;
+        readonly speculative?: Acknowledge;
+    };
+}
+
 export interface BackendLiveQuery {
+    readonly acknowledge?: RetainedDelivery["acknowledge"];
     (document: QueryDocument, settings?: Settings): ReturnType<MaintainQuery>;
     (document: QueryDocument, settings: RetainQuery): ReturnType<OpenDelivery>;
 }
 
 /** Keep the return type honest. Rendering a query result must never produce
  * evidence of a retained set, even if the result happens to contain entities. */
-export function liveQueryHandler(maintain?: MaintainQuery, open?: OpenDelivery): BackendLiveQuery {
+export function liveQueryHandler(maintain?: MaintainQuery, retained?: RetainedDelivery): BackendLiveQuery {
     function run(document: QueryDocument, settings?: Settings): ReturnType<MaintainQuery>;
     function run(document: QueryDocument, settings: RetainQuery): ReturnType<OpenDelivery>;
     function run(document: QueryDocument, settings?: Settings | RetainQuery) {
-        if (settings && "delivery" in settings)
-            return open
-                ? open(document, settings)
+        if (settings && "delivery" in settings) {
+            const mode = settings.delivery.client ? "speculative" : "committed";
+            return retained?.acknowledge[mode]
+                ? retained.open(document, settings)
                 : Effect.fail(unsupported("This query cannot be retained."));
+        }
         return maintain?.(document, settings);
     }
-    return run;
+    return Object.assign(run, { acknowledge: retained?.acknowledge });
 }
 
-export type Scan = (
+type ObjectReader = (
     selection: ObjectSubset,
     select?: readonly string[],
     /** Remaining allowance for this physical read. The reader can fetch one
      * extra row to detect overflow but must never publish a truncated result. */
     allowance?: { readonly maxRows: number; readonly limits: ReadLimits }
 ) => Effect.Effect<BackendSnapshot, BackendError>;
-type SelectionQuery = (selection: ObjectSubset, settings?: ReadSettings) => ReturnType<Scan>;
-export interface BackendQuery {
-    (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
-    (selection: ObjectSubset, settings?: ReadSettings): Effect.Effect<BackendSnapshot, BackendError>;
+/** Entity evidence only applies to one canonical, whole-object root. Never
+ * turn a projection, grouping or joined view into coverage. */
+export function coverageSelection(
+    document: QueryDocument,
+    settings?: QuerySettings
+): Effect.Effect<ObjectSubset, BackendError> {
+    const read = objectRead(document);
+    if (
+        !read ||
+        read.select ||
+        (settings?.inputs && Object.keys(settings.inputs).length) ||
+        !equalValues(document, objectDocument(read.subset))
+    )
+        return Effect.fail(
+            new BackendError({
+                operation: "query",
+                kind: "InvalidRequest",
+                retryable: false,
+                message: "Coverage requires one independent whole-object root.",
+            })
+        );
+    return Effect.succeed(read.subset);
 }
 
-/** Keep coverage metadata out of projected results, even for an identity projection. */
-export function queryHandler(execute: DocumentQuery, scan: SelectionQuery): BackendQuery {
-    function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
-    function query(selection: ObjectSubset, settings?: ReadSettings): ReturnType<Scan>;
-    function query(request: QueryDocument | ObjectSubset, options?: Settings) {
-        return "from" in request ? scan(request, options) : execute(request, options);
-    }
-    return query;
+/** Implement document execution for a provider which only reads object
+ * leaves. Projections are evaluated by the ordinary planner. */
+export function objectExecutor(read: ObjectReader): QueryAdapter["execute"] {
+    return (document, settings) => {
+        if (!settings.coverage) return;
+        const leaf = objectRead(document);
+        if (!leaf || !equalValues(document, objectDocument(leaf.subset, leaf.select))) return;
+        const allowance =
+            settings.maxRows !== undefined && settings.readLimits
+                ? { maxRows: settings.maxRows, limits: settings.readLimits }
+                : undefined;
+        return read(leaf.subset, leaf.select, allowance).pipe(
+            Effect.map((snapshot) => objectResult(snapshot, leaf.select))
+        );
+    };
 }
 
 export type QuerySupport = {
@@ -448,13 +484,11 @@ export interface QueryAdapter {
     readonly indexes?: (objectType: string) => readonly Index[];
     /** Decline before I/O to let the planner lower the fragment. Failed
      * operations are never retried as a different physical plan. */
-    readonly execute?: (...args: Parameters<DocumentQuery>) => ReturnType<DocumentQuery> | undefined;
-    readonly liveQuery?: MaintainQuery;
-    /** Optional retained whole-object delivery for replica caches. */
-    readonly openDelivery?: OpenDelivery;
-    /** Leaf access for adapters that cannot return general projections. */
-    readonly scan?: Scan;
-    readonly group?: (query: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
+    readonly execute: (
+        document: QueryDocument,
+        settings: QuerySettings
+    ) => Effect.Effect<QueryResult, BackendError> | undefined;
+    readonly liveQuery?: MaintainQuery | BackendLiveQuery;
 }
 
 type ActionMethods = Pick<
@@ -696,7 +730,7 @@ function invalidatedReads(
             const read = Effect.gen(function* () {
                 const next = yield* Scope.fork(owner);
                 const result = yield* Effect.provideService(
-                    backend.query(document, settings),
+                    queryData(backend, document, settings),
                     activeRead,
                     next
                 );
@@ -719,7 +753,7 @@ function invalidatedReads(
 /** Native fragments are attempted before the common evaluator lowers a
  * selection into independent roots, correlated reads and residual work. */
 export function makeOntologyBackend(
-    options: Omit<OntologyBackendService, "query" | "liveQuery" | "watch" | keyof ActionMethods> &
+    options: Omit<OntologyBackendService, "execute" | "liveQuery" | "watch" | keyof ActionMethods> &
         ActionAdapter &
         QueryAdapter & {
             readonly ir: OntologyIR;
@@ -734,8 +768,6 @@ export function makeOntologyBackend(
         ir,
         context,
         execute,
-        scan,
-        group,
         action: _lookup,
         maxConcurrentRequests,
         supports,
@@ -744,7 +776,6 @@ export function makeOntologyBackend(
         indexes,
         watch,
         liveQuery: maintain,
-        openDelivery,
         ...provider
     } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
     if (maxConcurrentRequests !== undefined && provider.requestBudget !== undefined)
@@ -755,9 +786,9 @@ export function makeOntologyBackend(
     const planScan = (
         subset: ObjectSubset,
         select: readonly string[] | undefined,
-        allowance?: Parameters<Scan>[2],
+        allowance?: Parameters<ObjectReader>[2],
         boundedByKeys = false
-    ): ReturnType<Scan> => {
+    ): ReturnType<ObjectReader> => {
         const budget = allowance?.maxRows ?? Infinity;
         const overLimit = () =>
             readLimitExceeded({
@@ -775,49 +806,40 @@ export function makeOntologyBackend(
                 if (decision?.execute === "inexact") {
                     // A native projection may have dropped the values needed
                     // for the residual. Only the physical reader can supply candidates.
-                    if (!scan || !requested.where) continue;
+                    if (!requested.where) continue;
                     if (requested.page && decision.candidatePaging !== "cursor") continue;
                 }
-                const load: Scan =
-                    scan ??
-                    ((part, _, remaining) => {
-                        if (!execute) return Effect.fail(unsupported("No object reader."));
-                        const pk = ir.objectTypes.find(
-                            (o) => o.name === part.from.source.objectType
-                        )?.primaryKey;
-                        const answer = execute(objectDocument(part, columns), {
-                            readLimits: remaining?.limits,
-                        });
-                        if (!answer) return Effect.fail(unsupported("No supported object reader."));
-                        return answer.pipe(
-                            Effect.flatMap(({ rows }): ReturnType<Scan> => {
-                                if (!pk || !Array.isArray(rows))
-                                    return Effect.fail(unsupported("Missing query identity."));
-                                const values = rows.map((row) => (columns ? row : row.value));
-                                if (
-                                    values.some(
-                                        (v) => !v || (typeof v[pk] !== "string" && typeof v[pk] !== "number")
-                                    )
-                                )
-                                    return Effect.fail(
-                                        new BackendError({
-                                            operation: "query",
-                                            kind: "InvalidResponse",
-                                            message: "Missing object key.",
-                                            retryable: false,
-                                        })
-                                    );
-                                return Effect.succeed({
-                                    complete: true,
-                                    rows: values.map((value) => ({ key: value[pk], value })),
-                                });
-                            })
-                        );
+                const load = (
+                    part: ObjectSubset,
+                    projected: readonly string[] | undefined,
+                    remaining?: Parameters<ObjectReader>[2]
+                ): ReturnType<ObjectReader> | undefined => {
+                    const answer = execute(objectDocument(part, projected), {
+                        coverage: true,
+                        readLimits: remaining?.limits,
+                        maxRows: remaining?.maxRows,
                     });
+                    if (!answer) return;
+                    const pk = ir.objectTypes.find((o) => o.name === part.from.source.objectType)?.primaryKey;
+                    return answer.pipe(
+                        Effect.flatMap((result) => {
+                            if (decision?.execute === "inexact" && !result.coverage)
+                                return Effect.fail(
+                                    new BackendError({
+                                        operation: "query",
+                                        kind: "InvalidResponse",
+                                        message: "Inexact candidates require coverage evidence.",
+                                        retryable: false,
+                                    })
+                                );
+                            return objectSnapshot(result, projected, pk);
+                        })
+                    );
+                };
                 // A widened physical shape still spends the logical request's budget.
                 // Even an adapter with default limits may be asked to read less.
                 // An unbounded read must prove exhaustion within one extra row.
-                const fetch = (part: ObjectSubset, spent = 0): ReturnType<Scan> => {
+                const fetch = (part: ObjectSubset, spent = 0): ReturnType<ObjectReader> | undefined => {
                     if (!allowance) return load(part, columns);
                     if (budget === Infinity) return load(part, columns, allowance);
                     const remaining = budget - spent;
@@ -832,7 +854,7 @@ export function makeOntologyBackend(
                         : part;
                     if (probe && support(objectDocument(physical, columns))?.execute === "unsupported")
                         return Effect.fail(overLimit());
-                    return load(physical, columns, { limits: allowance.limits, maxRows: remaining }).pipe(
+                    return load(physical, columns, { limits: allowance.limits, maxRows: remaining })?.pipe(
                         Effect.flatMap((snapshot) => {
                             const fetched = fetchedCount(snapshot);
                             // A counting adapter may have used its single overflow probe
@@ -855,14 +877,17 @@ export function makeOntologyBackend(
                         })
                     );
                 };
-                if (requested !== subset)
+                if (requested !== subset) {
+                    const candidate = fetch(requested);
+                    if (!candidate) continue;
                     return compileObjectSubset(ir, subset, context).pipe(
-                        Effect.andThen(() => fetch(requested)),
+                        Effect.andThen(candidate),
                         Effect.map((snapshot) => ({
                             ...snapshot,
                             fulfilledSubset: snapshot.fulfilledSubset ?? requested,
                         }))
                     );
+                }
                 // Offset counts *matches*, never candidates. Request the prefix
                 // and let resolveSubsetSnapshot drop its first matching rows.
                 const prefix: ObjectSubset =
@@ -877,10 +902,20 @@ export function makeOntologyBackend(
                               },
                           }
                         : subset;
-                return fetch(prefix).pipe(
+                const first = fetch(prefix);
+                if (!first) continue;
+                return first.pipe(
                     Effect.flatMap((snapshot) =>
                         snapshot.scannedThrough
-                            ? fillWindow(ir, context, fetch, budget, overLimit)(prefix, snapshot)
+                            ? fillWindow(
+                                  ir,
+                                  context,
+                                  (part, spent) =>
+                                      fetch(part, spent) ??
+                                      Effect.fail(unsupported("Provider declined a continuation page.")),
+                                  budget,
+                                  overLimit
+                              )(prefix, snapshot)
                             : Effect.succeed(snapshot)
                     ),
                     Effect.map((snapshot) =>
@@ -898,7 +933,7 @@ export function makeOntologyBackend(
         select: readonly string[] | undefined,
         requested?: ReadLimits,
         residualRows?: number
-    ): ReturnType<Scan> => {
+    ): ReturnType<ObjectReader> => {
         const limits = intersectReadLimits(provider.readLimits, requested);
         if (!limits || (limits.maxOverfetchFactor === Infinity && limits.maxUnboundedRows === Infinity))
             return planScan(subset, select);
@@ -920,12 +955,21 @@ export function makeOntologyBackend(
             })
         );
     };
-    const readerFor = (limits?: ReadLimits) =>
-        planner.reader(
-            subsetReader(ir, group, (subset, columns, residualRows) =>
+    const readerFor = (limits?: ReadLimits) => {
+        const aggregate: NonNullable<QueryReader["aggregate"]> = (objectType, query) => {
+            const doc = aggregateDocument(objectType, query);
+            if ((support(doc)?.execute ?? "exact") !== "exact") return Effect.succeed(undefined);
+            const result = execute(doc, { readLimits: intersectReadLimits(provider.readLimits, limits) });
+            return result
+                ? result.pipe(Effect.flatMap((value) => aggregateSnapshot(query, value)))
+                : Effect.succeed(undefined);
+        };
+        return planner.reader(
+            subsetReader(ir, aggregate, (subset, columns, residualRows) =>
                 read(subset, columns, limits, residualRows)
             )
         );
+    };
     const sharedReader = readerFor();
     const planWatch: Watch = (document) => {
         if (!watch) return;
@@ -946,24 +990,18 @@ export function makeOntologyBackend(
     const run: DocumentQuery = (document, settings) => {
         const reader = settings?.readLimits ? readerFor(settings.readLimits) : sharedReader;
         return executeQuery(document, {
-            reader: group
-                ? {
-                      ...reader,
-                      ...referenceKeyHints((query, options) =>
-                          run(query, { ...options, readLimits: settings?.readLimits })
-                      ),
-                  }
-                : reader,
+            reader: {
+                ...reader,
+                ...aggregateKeyHints(reader.aggregate!),
+            },
             context,
             inputs: settings?.inputs,
             aggregation: "pushdown",
-            pushdown: planner.fragments(
-                execute &&
-                    ((fragment, inputs) =>
-                        execute(fragment, {
-                            inputs,
-                            readLimits: intersectReadLimits(provider.readLimits, settings?.readLimits),
-                        }))
+            pushdown: planner.fragments((fragment, inputs) =>
+                execute(fragment, {
+                    inputs,
+                    readLimits: intersectReadLimits(provider.readLimits, settings?.readLimits),
+                })?.pipe(Effect.map((result) => result.data))
             ),
         }).pipe(Effect.map((result) => result.value));
     };
@@ -991,32 +1029,35 @@ export function makeOntologyBackend(
                 return check && { ...check, version: requests.run(check.version) };
             }),
         liveQuery:
-            (openDelivery || maintain) &&
+            maintain &&
             liveQueryHandler(
-                maintain && validateMaintenance(ir, maintain, provider.readLimits),
-                openDelivery
+                validateMaintenance(ir, maintain, provider.readLimits),
+                "acknowledge" in maintain && maintain.acknowledge
+                    ? { open: maintain, acknowledge: maintain.acknowledge }
+                    : undefined
             ),
         watch: watch && planWatch,
         // One planner decision serves the local evaluator and surrounding
         // layers. Never promote an inexact candidate scan to a projection.
         supports: (document) => {
             const choice = support(document);
-            const root = document.select[0];
-            const grouped =
-                group && document.select.length === 1 && root?.kind === "sub" && root.value.query.groupBy;
             return {
                 ...choice,
-                execute:
-                    choice?.execute ??
-                    (execute || grouped || (scan && objectRead(document)) ? "exact" : "unsupported"),
+                execute: choice?.execute ?? "exact",
                 watch: watch ? (choice?.watch ?? "exact") : "unsupported",
             };
         },
-        query: queryHandler(
-            (document, settings) => requests.run(Effect.suspend(() => run(document, settings))),
-            (subset, settings) =>
-                requests.run(Effect.suspend(() => read(subset, undefined, settings?.readLimits)))
-        ),
+        execute: (document, settings) =>
+            requests.run(
+                Effect.suspend(() =>
+                    settings?.coverage
+                        ? coverageSelection(document, settings).pipe(
+                              Effect.flatMap((subset) => read(subset, undefined, settings.readLimits)),
+                              Effect.map((snapshot) => objectResult(snapshot))
+                          )
+                        : run(document, settings).pipe(Effect.map((data) => ({ data })))
+                )
+            ),
     };
 }
 

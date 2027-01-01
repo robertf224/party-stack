@@ -1,3 +1,4 @@
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
@@ -142,7 +143,7 @@ const start = Effect.fnUntraced(function* (
     const scope = yield* Effect.scope;
     const open = yield* Effect.cached(
         Effect.gen(function* () {
-            const { rows } = yield* alice.backend.query(objectSubset("ApiKeyConnection"));
+            const { rows } = yield* readObjects(alice.backend, objectSubset("ApiKeyConnection"));
             let connection = rows[0]?.key;
             if (!connection) {
                 const apiKey = yield* alice.backend.encrypted!.encrypt!({
@@ -157,7 +158,8 @@ const start = Effect.fnUntraced(function* (
                 });
                 connection = (receipt.result as { connectionId: string }).connectionId;
                 yield* allow(connection, true);
-                const approved = yield* alice.backend.query(
+                const approved = yield* queryData(
+                    alice.backend,
                     objectDocument(objectSubset("ApiKeyConnection"), ["access"])
                 );
                 const [{ access }] = Schema.decodeUnknownSync(
@@ -176,7 +178,7 @@ const start = Effect.fnUntraced(function* (
                 });
             }
             if (typeof connection !== "string") throw new Error("Expected a saved account.");
-            const { rows: saved } = yield* alice.backend.query(sources);
+            const { rows: saved } = yield* queryData(alice.backend, sources);
             const [{ data }] = Schema.decodeUnknownSync(
                 Schema.NonEmptyArray(Schema.Struct({ data: SourcedOntologyReference }))
             )(saved);
@@ -185,7 +187,7 @@ const start = Effect.fnUntraced(function* (
             return {
                 connection,
                 watch,
-                read: backend.query(objectSubset("Task")),
+                read: readObjects(backend, objectSubset("Task")),
                 revoke: allow(connection, false),
             };
         }).pipe(Scope.provide(scope))

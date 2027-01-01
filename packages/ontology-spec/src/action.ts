@@ -60,7 +60,10 @@ export interface StateContext<
     O extends OntologyDefinition = OntologyDefinition,
     Slot extends string = string,
 > {
-    readonly user?: string | number;
+    readonly user: string | number | undefined;
+    /** A service account and a background continuation do not inherit session claims. */
+    readonly session: Readonly<Partial<Omit<NonNullable<O["context"]>, "user">>>;
+    readonly parentObject: import("./client.js").ParentObject | null;
     readonly caller?: string | number;
     readonly now: () => Promise<number>;
     readonly transaction: <A>(body: (state: ActionTransaction<O>) => Promise<A>) => Promise<A>;

@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -142,7 +143,7 @@ for (const state of ["sending", "acknowledged"] as const)
                 expect(yield* migrated.pending).toEqual([]);
                 expect(dispatched).toBe(state === "sending" ? 1 : 0);
                 expect(yield* migrated.confirmed.get("Note", "a")).toEqual(latest);
-                expect((yield* second.query(objectSubset("Note"))).rows[0]?.value).toEqual(latest);
+                expect((yield* readObjects(second, objectSubset("Note"))).rows[0]?.value).toEqual(latest);
             })
     );
 
@@ -191,7 +192,9 @@ it.effect("retired requests cannot be retried by name or disappear on a second r
         yield* migrated.edit("offline", request);
         yield* migrated.syncOnce;
         expect(yield* migrated.pending).toEqual([]);
-        expect((yield* second.query(objectSubset("Note"))).rows[0]?.value.content).toBe("offline edit");
+        expect((yield* readObjects(second, objectSubset("Note"))).rows[0]?.value.content).toBe(
+            "offline edit"
+        );
     })
 );
 

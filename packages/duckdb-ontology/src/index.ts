@@ -1,14 +1,19 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { compileAggregate, compileSubset, UnsupportedSql } from "@party-stack/ontology-sql";
-import { rebindFilter, rowBinding } from "@party-stack/ontology-storage";
+import { rowBinding } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { duckdb } from "./dialect.js";
 import type { ActionBinding, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 import type { SqlSource, SqlStatement } from "@party-stack/ontology-sql";
 import type { AggregateQuery } from "@party-stack/ontology-storage";
 
@@ -133,88 +138,87 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
             };
             return { object, sql };
         });
+    const objects = objectExecutor((subset) =>
+        Effect.gen(function* () {
+            const compiled = yield* compileObjectSubset(ir, subset);
+            const { object, sql } = yield* source("duckdb.loadSubset", compiled.objectType);
+            const statement = yield* Effect.try({
+                try: () =>
+                    compileSubset(duckdb, sql, compiled.query ?? {}, {
+                        columns: object.properties.map((p) => ({ name: p.name, path: [p.name] })),
+                        primaryKey: [object.primaryKey],
+                    }),
+                catch: unsupported("duckdb.loadSubset"),
+            });
+            const rows = yield* executor.execute(statement);
+            return {
+                rows: rows.map((row) => {
+                    const value = Object.fromEntries(
+                        object.properties.flatMap((p) => {
+                            const decoded = decode(ir, p.type, row[p.name]);
+                            return decoded === undefined ? [] : [[p.name, decoded]];
+                        })
+                    );
+                    return { key: value[object.primaryKey] as string | number, value };
+                }),
+                complete: true,
+                fetchedRows: rows.length,
+            };
+        })
+    );
+    const aggregate = (name: string, query: AggregateQuery) =>
+        Effect.gen(function* () {
+            const { object, sql } = yield* source("duckdb.aggregate", name);
+
+            const statement = yield* Effect.try({
+                try: () => compileAggregate(duckdb, sql, query),
+                catch: unsupported("duckdb.aggregate"),
+            });
+            const rows = yield* executor.execute(statement);
+            // Keys decode as the property (or bucketed property) they read; counts and
+            // averages are numbers; MIN and MAX decode as their argument.
+            const keyType = (e: Expression): TypeDef | undefined => {
+                if (e.kind === "timeBucket") {
+                    const inner = field(e.value.expression);
+                    return inner && sql.temporalKind?.(inner) === "date"
+                        ? { kind: "date", value: {} }
+                        : { kind: "timestamp", value: {} };
+                }
+                const path = field(e);
+                return path ? typeAt(ir, object, path) : undefined;
+            };
+            const measureType = (e: Expression): TypeDef | undefined =>
+                e.kind === "min" || e.kind === "max"
+                    ? keyType(e.value.expression)
+                    : { kind: "double", value: {} };
+            return {
+                rows: rows.map((row) =>
+                    Object.fromEntries([
+                        ...query.keys.map((k) => [k.name, decode(ir, keyType(k.expression), row[k.name])]),
+                        ...query.measures.map((m) => [
+                            m.name,
+                            decode(ir, measureType(m.expression), row[m.name]),
+                        ]),
+                    ])
+                ),
+                approximate: false,
+                truncated: false,
+            };
+        });
     return makeOntologyBackend({
         ir,
         name: options.name ?? "duckdb",
         sourceId: options.sourceId ?? "duckdb",
         action: options.action ?? (() => undefined),
-        scan: (subset) =>
-            Effect.gen(function* () {
-                const compiled = yield* compileObjectSubset(ir, subset);
-                const { object, sql } = yield* source("duckdb.loadSubset", compiled.objectType);
-                const statement = yield* Effect.try({
-                    try: () =>
-                        compileSubset(duckdb, sql, compiled.query ?? {}, {
-                            columns: object.properties.map((p) => ({ name: p.name, path: [p.name] })),
-                            primaryKey: [object.primaryKey],
-                        }),
-                    catch: unsupported("duckdb.loadSubset"),
-                });
-                const rows = yield* executor.execute(statement);
-                return {
-                    rows: rows.map((row) => {
-                        const value = Object.fromEntries(
-                            object.properties.flatMap((p) => {
-                                const decoded = decode(ir, p.type, row[p.name]);
-                                return decoded === undefined ? [] : [[p.name, decoded]];
-                            })
-                        );
-                        return { key: value[object.primaryKey] as string | number, value };
-                    }),
-                    complete: true,
-                    fetchedRows: rows.length,
-                };
-            }),
-        group: (subset: AggregateSubset) =>
-            Effect.gen(function* () {
-                const name = subset.from.source.objectType;
-                const { object, sql } = yield* source("duckdb.aggregateSubset", name);
-                const binding = subset.from.binding;
-                const local = (e: Expression) => rebindFilter(e, rowBinding, binding);
-                const query: AggregateQuery = {
-                    ...(subset.where ? { where: local(subset.where) } : {}),
-                    keys: subset.keys.map((k) => ({ name: k.name, expression: local(k.expression) })),
-                    measures: subset.measures.map((m) => ({ name: m.name, expression: local(m.expression) })),
-                    accuracy: subset.accuracy,
-                };
-                const statement = yield* Effect.try({
-                    try: () => compileAggregate(duckdb, sql, query),
-                    catch: unsupported("duckdb.aggregateSubset"),
-                });
-                const rows = yield* executor.execute(statement);
-                // Keys decode as the property (or bucketed property) they read; counts and
-                // averages are numbers; MIN and MAX decode as their argument.
-                const keyType = (e: Expression): TypeDef | undefined => {
-                    if (e.kind === "timeBucket") {
-                        const inner = field(e.value.expression);
-                        return inner && sql.temporalKind?.(inner) === "date"
-                            ? { kind: "date", value: {} }
-                            : { kind: "timestamp", value: {} };
-                    }
-                    const path = field(e);
-                    return path ? typeAt(ir, object, path) : undefined;
-                };
-                const measureType = (e: Expression): TypeDef | undefined =>
-                    e.kind === "min" || e.kind === "max"
-                        ? keyType(e.value.expression)
-                        : { kind: "double", value: {} };
-                return {
-                    rows: rows.map((row) =>
-                        Object.fromEntries([
-                            ...query.keys.map((k) => [
-                                k.name,
-                                decode(ir, keyType(k.expression), row[k.name]),
-                            ]),
-                            ...query.measures.map((m) => [
-                                m.name,
-                                decode(ir, measureType(m.expression), row[m.name]),
-                            ]),
-                        ])
-                    ),
-                    approximate: false,
-                    truncated: false,
-                };
-            }),
+        execute: (document, settings) => {
+            if (settings.coverage) return objects(document, settings);
+            const grouped = aggregateRead(document);
+            if (!grouped) return;
+            return aggregate(grouped.objectType, grouped.query).pipe(
+                Effect.flatMap((result) => aggregateResult(grouped.query, result))
+            );
+        },
+
         executeFunction: () =>
             Effect.fail(
                 failure("duckdb.executeFunction", "NotImplemented", "No DuckDB function implementation.")

@@ -1,5 +1,5 @@
-import { planQueryWatch } from "@party-stack/ontology-backend/query";
-import { planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
+import { queryData } from "@party-stack/ontology-backend";
+import { planQueryWatch, planScheduledRead as planRead } from "@party-stack/ontology-backend/query";
 import { compileQuery, type TypedQuery } from "@party-stack/ontology-spec/query";
 import { Effect, Stream } from "effect";
 import type { ObservedQuery } from "./types.js";
@@ -27,7 +27,12 @@ export function backendDocument<Row>(
     project: (value: Record<string, unknown>) => readonly Row[],
     recheckMs: number
 ): ObservedQuery<Row> {
-    const { read, watch, incremental } = planRead(backend.query, ir, document, project);
+    const { read, watch, incremental } = planRead(
+        (doc, options) => queryData(backend, doc, options),
+        ir,
+        document,
+        project
+    );
     return {
         read,
         recheckMs,

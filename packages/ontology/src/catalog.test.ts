@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, BackendError } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { schema as s, type OntologyReference } from "@party-stack/ontology-spec";
@@ -106,7 +106,7 @@ const documents = query.from({ d: "Document" });
 const runs = queryBuilder<typeof editor.Type>().from({ r: "Run" });
 
 const openWorkspace = Effect.fnUntraced(function* (directory: BoundOntology) {
-    const result = yield* directory.backend.query({
+    const result = yield* queryData(directory.backend, {
         select: [sub("tenants", fields("Tenant", "workspace"))],
     });
     const [tenant] = result.tenants as { workspace: OntologyReference<"workspace"> }[];

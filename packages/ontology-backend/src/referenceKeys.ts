@@ -15,27 +15,49 @@ const isGroups = Schema.is(
 /** Each query, observer or replica owner has its own cache. Hints never prove coverage, and an install
  * transaction can reuse discovery's hints without calling the source. */
 export function referenceKeyHints(query: DocumentQuery) {
+    return cachedHints((objectType, foreignKey, limit) =>
+        query({
+            select: [
+                sub("groups", {
+                    from: { source: { objectType }, binding: "root" },
+                    groupBy: {
+                        binding: "group",
+                        keys: [{ name: "key", expression: field("root", foreignKey) }],
+                    },
+                    accuracy: "exact",
+                    // Allow a missing-value group plus a lookahead group.
+                    page: { limit: limit + 2 },
+                    select: [selectField("key", field("group", "key"))],
+                }),
+            ],
+        })
+    );
+}
+
+export function aggregateKeyHints(aggregate: NonNullable<QueryReader["aggregate"]>) {
+    return cachedHints((objectType, foreignKey) =>
+        aggregate(objectType, {
+            keys: [{ name: "key", expression: field("row", foreignKey) }],
+            measures: [],
+            accuracy: "exact",
+        }).pipe(
+            Effect.map((result) =>
+                result && !result.approximate && !result.truncated ? { groups: result.rows } : {}
+            )
+        )
+    );
+}
+
+function cachedHints(
+    read: (objectType: string, foreignKey: string, limit: number) => ReturnType<DocumentQuery>
+) {
     const cache = new Map<string, readonly Key[] | undefined>();
     const referenceKeys: NonNullable<QueryReader["referenceKeys"]> = Effect.fnUntraced(
         function* (objectType, foreignKey, limit) {
             const id = JSON.stringify([objectType, foreignKey, limit]);
             if (cache.has(id)) return cache.get(id);
             const answer = yield* Effect.result(
-                query({
-                    select: [
-                        sub("groups", {
-                            from: { source: { objectType }, binding: "root" },
-                            groupBy: {
-                                binding: "group",
-                                keys: [{ name: "key", expression: field("root", foreignKey) }],
-                            },
-                            accuracy: "exact",
-                            // Allow a missing-value group plus a lookahead group.
-                            page: { limit: limit + 2 },
-                            select: [selectField("key", field("group", "key"))],
-                        }),
-                    ],
-                }).pipe(
+                read(objectType, foreignKey, limit).pipe(
                     Effect.timeoutOrElse({ duration: "12 seconds", orElse: () => Effect.succeed(undefined) })
                 )
             );

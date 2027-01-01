@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { policyView } from "@party-stack/ontology-backend/policy";
 import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -482,7 +483,7 @@ test("a complete document projection crosses the SQLite bridge without the unsel
                     );
                     const from = { binding: "job", source: { objectType: "Job" } };
                     statements.length = 0;
-                    const result = yield* owner.query({
+                    const result = yield* queryData(owner, {
                         select: [
                             q.sub("items", {
                                 from,
@@ -498,7 +499,7 @@ test("a complete document projection crosses the SQLite bridge without the unsel
                     );
                     expect(physical).toContain(layout.project(["id", "suffix"]));
                     expect(physical).not.toContain(layout.select);
-                    const snapshot = yield* owner.query(objectSubset("Job"));
+                    const snapshot = yield* readObjects(owner, objectSubset("Job"));
                     expect(snapshot.rows).toEqual(applyQuery(rows, {}));
                 }).pipe(Effect.provide(bridge(client)))
             )
@@ -580,8 +581,8 @@ test.each(["pg", "sqlite"] as const)(
                                 scans++;
                                 return tx.loadSubset(type, scan, select);
                             },
-                            aggregateSubset: (name, query) =>
-                                tx.aggregateSubset!(name, query).pipe(
+                            aggregate: (name, query) =>
+                                tx.aggregate!(name, query).pipe(
                                     Effect.tap((result) =>
                                         Effect.sync(() => {
                                             if (result) groups++;
@@ -645,7 +646,7 @@ test.each(["pg", "sqlite"] as const)(
                         groups: 1,
                         scans: 0,
                     });
-                    expect(yield* owner.query(doc)).toEqual(expected);
+                    expect(yield* queryData(owner, doc)).toEqual(expected);
                 }
             }
             const local = grouped("group", 0, true);
@@ -909,7 +910,7 @@ test.each(["pg", "sqlite"] as const)(
             const mixed = request(1, 1, [q.selectField("list", column("tags"))]);
             expect(yield* evaluate(mixed, "planned")).toEqual(yield* evaluate(mixed, "reference"));
             expect(native).toBe(1);
-            expect(yield* owner.query(good)).toEqual(yield* evaluate(good, "reference"));
+            expect(yield* queryData(owner, good)).toEqual(yield* evaluate(good, "reference"));
             for (let offset = 7; offset < values.length; offset++) {
                 const page = request(offset, 1);
                 expect((yield* Effect.flip(evaluate(page, "reference"))).kind).toBe("InvalidRequest");

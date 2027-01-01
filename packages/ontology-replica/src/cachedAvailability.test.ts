@@ -1,8 +1,7 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { objectSubset, compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -48,7 +47,7 @@ const fixture = Effect.fnUntraced(function* (complete = true) {
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
         watch: () => Effect.succeed(Stream.never),
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 if (held) {
                     yield* Deferred.succeed(refreshing, undefined);
@@ -59,7 +58,8 @@ const fixture = Effect.fnUntraced(function* (complete = true) {
                     rows: evaluateQuery([{ key: "one", value: { id: "one", value } }], subset.query),
                     complete,
                 };
-            }),
+            })
+        ),
     });
     const open = () =>
         makeReplica({

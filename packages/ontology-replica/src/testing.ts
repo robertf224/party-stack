@@ -1,4 +1,3 @@
-import { queryHandler } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { Effect, PubSub, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -44,7 +43,7 @@ export const makeReplica = (options: ReplicaOptions) => {
             ...testSessions(source),
             executeFunction: unexpected,
             applyAction: unexpected,
-            query: unexpected,
+            execute: unexpected,
         },
     });
 };
@@ -64,11 +63,8 @@ export const editableMetadata = (initial: import("@party-stack/ontology-spec").O
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            query: queryHandler(
-                (document, settings) =>
-                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
-            ),
+            execute: (document, settings) =>
+                Effect.suspend(() => makeMetadataBackend(current).execute(document, settings)),
 
             watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>

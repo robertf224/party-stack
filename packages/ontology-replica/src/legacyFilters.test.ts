@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -57,12 +57,13 @@ it.effect("opening a replica drops persisted filters in the old predicate format
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
                 watch: () => Effect.succeed(Stream.never),
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         loads.push(subset.query?.where);
                         return { rows: evaluateQuery(rows, subset.query), complete: true };
-                    }),
+                    })
+                ),
             });
             const open = () =>
                 makeReplica({

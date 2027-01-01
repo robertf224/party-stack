@@ -53,7 +53,7 @@ const tasks: Row<Record<string, unknown>>[] = [
 const reader = (
     rows = tasks,
     extra: Partial<{
-        aggregateSubset: (type: string, query: AggregateQuery) => Effect.Effect<AggregateResult, Error>;
+        aggregate: (type: string, query: AggregateQuery) => Effect.Effect<AggregateResult, Error>;
     }> = {}
 ) => ({
     ir,
@@ -230,7 +230,7 @@ describe("grouped query evaluation", () => {
         Effect.gen(function* () {
             const wheres: unknown[] = [];
             const native = reader(tasks, {
-                aggregateSubset: (_type, query) =>
+                aggregate: (_type, query) =>
                     Effect.sync(() => {
                         wheres.push(query.where);
                         return { rows: [], approximate: false, truncated: false };
@@ -258,7 +258,7 @@ describe("grouped query evaluation", () => {
         Effect.gen(function* () {
             const requests: AggregateQuery[] = [];
             const native = reader(tasks, {
-                aggregateSubset: (_type, query) =>
+                aggregate: (_type, query) =>
                     Effect.sync(() => {
                         requests.push(query);
                         return {
@@ -307,7 +307,7 @@ describe("grouped query evaluation", () => {
         Effect.gen(function* () {
             const requests: AggregateQuery[] = [];
             const native = reader(tasks, {
-                aggregateSubset: (_type, query) =>
+                aggregate: (_type, query) =>
                     Effect.sync(() => {
                         requests.push(query);
                         return {

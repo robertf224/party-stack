@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -95,7 +96,7 @@ const seed = Effect.fn("Desktop.seed")(function* (
     guideApp?: string
 ) {
     const keys = Effect.fnUntraced(function* (view: BoundOntology, type: string) {
-        return new Set((yield* view.backend.query(objectSubset(type))).rows.map((row) => row.key));
+        return new Set((yield* readObjects(view.backend, objectSubset(type))).rows.map((row) => row.key));
     });
     const apps = yield* keys(directory, "App");
     const releases = yield* keys(directory, "Release");

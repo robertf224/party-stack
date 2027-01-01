@@ -13,6 +13,7 @@ import {
     makeEditableMetadataBackend,
     makeMetadataBackend,
 } from "./meta.js";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { deployFixture, ownedFixture } from "./testing.js";
 
@@ -72,7 +73,7 @@ it.effect(
                 Effect.gen(function* () {
                     const meta = yield* open;
                     const version = yield* meta.check!({ select: [] })!.version;
-                    expect((yield* meta.query(objectSubset("Ontology"))).rows[0]?.value.version).toBe(
+                    expect((yield* readObjects(meta, objectSubset("Ontology"))).rows[0]?.value.version).toBe(
                         version
                     );
                     const request = edit(version);
@@ -98,7 +99,7 @@ it.effect(
             expect(yield* meta.applyAction(request)).toEqual(receipt);
             const definition = yield* loadDefinition(meta);
             expect(definition).toEqual(contentAndPins.ontology);
-            expect((yield* owner.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+            expect((yield* readObjects(owner, objectSubset("Note"))).rows[0]?.value).toEqual({
                 id: "a",
                 body: "hello",
             });
@@ -116,7 +117,7 @@ it.effect(
             expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("Conflict");
             as("");
             expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("Forbidden");
-            expect((yield* Effect.flip(meta.query(objectSubset("Ontology")))).kind).toBe("Forbidden");
+            expect((yield* Effect.flip(readObjects(meta, objectSubset("Ontology")))).kind).toBe("Forbidden");
             expect((yield* Effect.flip(meta.changes!.pull({}))).kind).toBe("Forbidden");
             expect((yield* Effect.flip(meta.check!({ select: [] })!.version)).kind).toBe("Forbidden");
             const release = buildModule({ ...contentAndPins, ontology: definition });
@@ -124,9 +125,11 @@ it.effect(
                 ...instance,
                 expected: revisionGuard(owner.installation!.state),
             });
-            expect((yield* Effect.flip(owner.query(objectSubset("Note")))).kind).toBe("SchemaMismatch");
+            expect((yield* Effect.flip(readObjects(owner, objectSubset("Note")))).kind).toBe(
+                "SchemaMismatch"
+            );
             const current = yield* deployment.open;
-            expect((yield* current.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+            expect((yield* readObjects(current, objectSubset("Note"))).rows[0]?.value).toEqual({
                 id: "a",
                 content: "hello",
                 pinned: false,

@@ -1,6 +1,11 @@
 import { OntologiesV2 } from "@osdk/foundry.ontologies";
 import { createClient } from "@party-stack/foundry-client";
-import { BackendError, classifyBackendFailure, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    BackendError,
+    classifyBackendFailure,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { schema as s } from "@party-stack/ontology-spec";
 import { Effect, Redacted, Schema } from "effect";
@@ -63,30 +68,32 @@ export const makeFoundryPlatformBackend = Effect.fnUntraced(function* (options: 
         refresh: () => ({ pollIntervalMs: false }),
         applyAction: () => unsupported("foundry.platform.applyAction"),
         executeFunction: () => unsupported("foundry.platform.executeFunction"),
-        scan: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
-            yield* compileObjectSubset(foundryPlatformOntology, request);
-            const response = yield* Effect.tryPromise({
-                try: (signal) => OntologiesV2.list(withRequestSignal(client, signal)),
-                catch: (cause) => classifyBackendFailure("foundry.platform.listOntologies", cause),
-            });
-            const { data: values } = yield* Schema.decodeUnknownEffect(inventory)(response).pipe(
-                Effect.mapError(
-                    (cause) =>
-                        new BackendError({
-                            operation: "foundry.platform.decode",
-                            kind: "InvalidResponse",
-                            retryable: false,
-                            message: "Foundry returned invalid ontology inventory.",
-                            cause: Redacted.make(cause),
-                        })
-                )
-            );
-            return {
-                rows: values.map((value) => ({ key: value.rid, value: { id: value.rid, ...value } })),
-                complete: true,
-                fulfilledSubset: objectSubset("Ontology"),
-                fetchedRows: values.length,
-            };
-        }),
+        execute: objectExecutor(
+            Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
+                yield* compileObjectSubset(foundryPlatformOntology, request);
+                const response = yield* Effect.tryPromise({
+                    try: (signal) => OntologiesV2.list(withRequestSignal(client, signal)),
+                    catch: (cause) => classifyBackendFailure("foundry.platform.listOntologies", cause),
+                });
+                const { data: values } = yield* Schema.decodeUnknownEffect(inventory)(response).pipe(
+                    Effect.mapError(
+                        (cause) =>
+                            new BackendError({
+                                operation: "foundry.platform.decode",
+                                kind: "InvalidResponse",
+                                retryable: false,
+                                message: "Foundry returned invalid ontology inventory.",
+                                cause: Redacted.make(cause),
+                            })
+                    )
+                );
+                return {
+                    rows: values.map((value) => ({ key: value.rid, value: { id: value.rid, ...value } })),
+                    complete: true,
+                    fulfilledSubset: objectSubset("Ontology"),
+                    fetchedRows: values.length,
+                };
+            })
+        ),
     });
 });

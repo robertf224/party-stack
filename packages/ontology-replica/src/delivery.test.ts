@@ -1,7 +1,11 @@
 import { it } from "@effect/vitest";
-import { liveQueryHandler } from "@party-stack/ontology-backend";
-import { queryHandler } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    readObjects,
+    liveQueryHandler,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -567,10 +571,17 @@ test("owned selection delivery propagates inserts, updates and deletes without r
                     execute,
                     backend: {
                         ...owned,
-                        query: queryHandler(owned.query, (query) => {
-                            loads++;
-                            return owned.query(query);
-                        }),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((query) => {
+                                        loads++;
+                                        return readObjects(owned, query);
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return owned.execute(requestDocument, requestSettings);
+                        },
                         changes: {
                             ...owned.changes!,
                             pull: (request) => {
@@ -669,7 +680,7 @@ test("status names the path and what an unfinished demand waits for", async () =
                     backend: {
                         ...owned,
                         liveQuery: undefined,
-                        acknowledgeDelivery: undefined,
+
                         changes: undefined,
                     },
                     startSync: false,
@@ -856,9 +867,12 @@ test("persisted-only readers preserve cached rows without selecting new upstream
                     tables: yield* Memory.make(),
                     backend: {
                         ...owned,
-                        liveQuery: liveQueryHandler(undefined, (selection, settings) => {
-                            selected.push(selection.select.length);
-                            return owned.liveQuery!(selection, settings);
+                        liveQuery: liveQueryHandler(undefined, {
+                            acknowledge: owned.liveQuery?.acknowledge ?? {},
+                            open: (selection, settings) => {
+                                selected.push(selection.select.length);
+                                return owned.liveQuery!(selection, settings);
+                            },
                         }),
                     },
                 });
@@ -1114,32 +1128,34 @@ test("invalid replication data stops delivery, exposes a diagnostic and preserve
                 yield* Scope.close(previousScope, Exit.void);
                 const upstream = {
                     ...owned,
-                    liveQuery: liveQueryHandler(undefined, (selection, settings) =>
-                        owned.liveQuery!(selection, settings).pipe(
-                            Effect.map((subscription) => ({
-                                ...subscription,
-                                frames: subscription.frames.pipe(
-                                    Stream.map((frame) => ({
-                                        ...frame,
-                                        changes: frame.changes.map((change) =>
-                                            change.kind === "put" && change.record.kind === "base"
-                                                ? {
-                                                      ...change,
-                                                      record: {
-                                                          ...change.record,
-                                                          value: {
-                                                              ...change.record.value,
-                                                              id: "wrong-key",
+                    liveQuery: liveQueryHandler(undefined, {
+                        acknowledge: owned.liveQuery?.acknowledge ?? {},
+                        open: (selection, settings) =>
+                            owned.liveQuery!(selection, settings).pipe(
+                                Effect.map((subscription) => ({
+                                    ...subscription,
+                                    frames: subscription.frames.pipe(
+                                        Stream.map((frame) => ({
+                                            ...frame,
+                                            changes: frame.changes.map((change) =>
+                                                change.kind === "put" && change.record.kind === "base"
+                                                    ? {
+                                                          ...change,
+                                                          record: {
+                                                              ...change.record,
+                                                              value: {
+                                                                  ...change.record.value,
+                                                                  id: "wrong-key",
+                                                              },
                                                           },
-                                                      },
-                                                  }
-                                                : change
-                                        ),
-                                    }))
-                                ),
-                            }))
-                        )
-                    ),
+                                                      }
+                                                    : change
+                                            ),
+                                        }))
+                                    ),
+                                }))
+                            ),
+                    }),
                 };
                 // Drive just the delivery worker. Its malformed frame must
                 // leave the outbox intact before dispatch has started.
@@ -1588,17 +1604,23 @@ test("an invalidation during snapshot IO prevents publishing that snapshot as co
                         changes: undefined,
                         liveQuery: undefined,
                         watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                        query: queryHandler(
-                            authority.query,
-                            Effect.fnUntraced(function* (request) {
-                                const snapshot = yield* authority.query(request);
-                                if (++loads === 1) {
-                                    yield* Deferred.succeed(started, undefined);
-                                    yield* Deferred.await(release);
-                                }
-                                return snapshot;
-                            })
-                        ),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((requestedSubset) =>
+                                        Effect.fnUntraced(function* (request: typeof requestedSubset) {
+                                            const snapshot = yield* readObjects(authority, request);
+                                            if (++loads === 1) {
+                                                yield* Deferred.succeed(started, undefined);
+                                                yield* Deferred.await(release);
+                                            }
+                                            return snapshot;
+                                        })(requestedSubset)
+                                    ),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return authority.execute(requestDocument, requestSettings);
+                        },
                     },
                 });
                 const child = yield* makePublicReplica({
@@ -1650,32 +1672,34 @@ test.each(["complete", "invalid", "cancel"] as const)(
                         tables: yield* Memory.make(),
                         backend: {
                             ...authority,
-                            liveQuery: liveQueryHandler(undefined, (...args) =>
-                                authority.liveQuery!(...args).pipe(
-                                    Effect.map((subscription) => ({
-                                        ...subscription,
-                                        frames: subscription.frames.pipe(
-                                            Stream.tap(() =>
-                                                Deferred.succeed(started, undefined).pipe(
-                                                    Effect.andThen(Deferred.await(release)),
-                                                    Effect.andThen(
-                                                        outcome === "invalid"
-                                                            ? Effect.fail(
-                                                                  new BackendError({
-                                                                      operation: "test.delivery",
-                                                                      kind: "InvalidResponse",
-                                                                      retryable: false,
-                                                                      message: "Malformed source data.",
-                                                                  })
-                                                              )
-                                                            : Effect.void
+                            liveQuery: liveQueryHandler(undefined, {
+                                acknowledge: authority.liveQuery?.acknowledge ?? {},
+                                open: (...args) =>
+                                    authority.liveQuery!(...args).pipe(
+                                        Effect.map((subscription) => ({
+                                            ...subscription,
+                                            frames: subscription.frames.pipe(
+                                                Stream.tap(() =>
+                                                    Deferred.succeed(started, undefined).pipe(
+                                                        Effect.andThen(Deferred.await(release)),
+                                                        Effect.andThen(
+                                                            outcome === "invalid"
+                                                                ? Effect.fail(
+                                                                      new BackendError({
+                                                                          operation: "test.delivery",
+                                                                          kind: "InvalidResponse",
+                                                                          retryable: false,
+                                                                          message: "Malformed source data.",
+                                                                      })
+                                                                  )
+                                                                : Effect.void
+                                                        )
                                                     )
                                                 )
-                                            )
-                                        ),
-                                    }))
-                                )
-                            ),
+                                            ),
+                                        }))
+                                    ),
+                            }),
                         },
                     });
                     const waiting = yield* child.demand
@@ -1809,18 +1833,20 @@ for (const mode of ["committed", "speculative"] as const)
                                 actions++;
                                 return backend.applyAction(request);
                             }),
-                        liveQuery: liveQueryHandler(undefined, (query, settings) =>
-                            Effect.gen(function* () {
-                                opens++;
-                                active++;
-                                yield* Effect.addFinalizer(() =>
-                                    Effect.sync(() => {
-                                        active--;
-                                    })
-                                );
-                                return yield* backend.liveQuery!(query, settings);
-                            })
-                        ),
+                        liveQuery: liveQueryHandler(undefined, {
+                            acknowledge: backend.liveQuery?.acknowledge ?? {},
+                            open: (query, settings) =>
+                                Effect.gen(function* () {
+                                    opens++;
+                                    active++;
+                                    yield* Effect.addFinalizer(() =>
+                                        Effect.sync(() => {
+                                            active--;
+                                        })
+                                    );
+                                    return yield* backend.liveQuery!(query, settings);
+                                }),
+                        }),
                     },
                 });
                 yield* child.demand({ objectType: "Counter" });

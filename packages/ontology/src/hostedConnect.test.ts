@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { it } from "@effect/vitest";
 import { connectModule } from "@party-stack/connect/server";
 import * as NodeRuntime from "@party-stack/node-runtime";
+import { readObjects } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -124,9 +125,9 @@ it.effect(
                     const binding = yield* host.bind("crm", connections.ontology);
                     if (at) {
                         const other = yield* binding.get({ user: "member" });
-                        expect((yield* other.backend.query(objectSubset("OAuthConnection"))).rows).toEqual(
-                            []
-                        );
+                        expect(
+                            (yield* readObjects(other.backend, objectSubset("OAuthConnection"))).rows
+                        ).toEqual([]);
                         if (at >= 9000) yield* Deferred.await(renewed);
                     }
                     const admin = yield* binding.get({ user: "operator" });
@@ -214,7 +215,7 @@ it.effect(
                             { action: "renewConnection", requestedBy: "installer", status: "completed" },
                         ]);
                     }
-                    const rows = (yield* admin.backend.query(objectSubset("OAuthConnection"))).rows;
+                    const rows = (yield* readObjects(admin.backend, objectSubset("OAuthConnection"))).rows;
                     expect(rows).toMatchObject([
                         {
                             value: {

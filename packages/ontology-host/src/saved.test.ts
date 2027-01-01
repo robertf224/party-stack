@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { onEnter } from "@party-stack/ontology-spec";
@@ -182,7 +183,7 @@ const install = Effect.fnUntraced(function* (installer: string) {
             name: approved ? "approve" : "withdraw",
             parameters: { rule: "stale" },
         });
-    const expired = editor.query(objectSubset("Candidate")).pipe(
+    const expired = readObjects(editor, objectSubset("Candidate")).pipe(
         Effect.map((result) =>
             result.rows
                 .filter((r) => r.value.expired)
@@ -298,7 +299,7 @@ it.effect(
             yield* add("before", 100);
             yield* add("after", 200);
             const dashboard = yield* (yield* app.get({ user: "robot" })).openExport(workflowOntology);
-            const activity = dashboard.backend.query(objectSubset("WorkflowRun"));
+            const activity = readObjects(dashboard.backend, objectSubset("WorkflowRun"));
             yield* TestClock.adjust(100);
             for (let n = 0; n < 50 && (yield* activity).rows[0]?.value.status !== "sleeping"; n++)
                 yield* TestClock.adjust(0);

@@ -1,5 +1,7 @@
 import { it } from "@effect/vitest";
 import {
+    objectExecutor,
+    readObjects,
     BackendError,
     makeOntologyBackend,
     requestBudget,
@@ -69,7 +71,7 @@ const setup = Effect.fnUntraced(function* (options?: {
         requestBudget: options?.budget,
         maxConcurrentRequests: options?.maxConcurrentRequests,
         sourceId: "counters",
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.gen(function* () {
                     scans++;
@@ -83,7 +85,8 @@ const setup = Effect.fnUntraced(function* (options?: {
                         complete: true,
                     };
                 })
-            ),
+            )
+        ),
         action: () => ({
             supportsIdempotency: options?.idempotent ?? true,
             access:
@@ -792,7 +795,7 @@ it.effect(
             });
             const replica = yield* f.open({ timeoutMs: 5, maxConcurrentActions: 4 });
             const load = yield* Effect.forkChild(
-                f.backend.query({ from: { source: { objectType: "Counter" }, binding: "c" } })
+                readObjects(f.backend, { from: { source: { objectType: "Counter" }, binding: "c" } })
             );
             yield* Deferred.await(entered);
             yield* replica.enqueue(increment("a"));

@@ -1,4 +1,11 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
+    queryData,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import {
     adapter,
     cachedProxy,
@@ -60,24 +67,28 @@ test.each(["none", "child", "composition"])(
             sourceId: "events",
             name: "events",
             action: () => undefined,
-            scan: () => {
-                scans++;
-                return Effect.succeed({
-                    complete: true,
-                    rows: [
-                        { key: "a", value: { id: "a", user: "alice" } },
-                        { key: "b", value: { id: "b", user: "bob" } },
-                    ],
-                });
-            },
-            group: (query) => {
+            execute: (document, settings) => {
+                const grouped = aggregateRead(document);
+                if (!grouped)
+                    return objectExecutor(() => {
+                        scans++;
+                        return Effect.succeed({
+                            complete: true,
+                            rows: [
+                                { key: "a", value: { id: "a", user: "alice" } },
+                                { key: "b", value: { id: "b", user: "bob" } },
+                            ],
+                        });
+                    })(document, settings);
+                const query = grouped.query;
                 groups++;
                 return Effect.succeed({
                     rows: [{ [query.measures[0]!.name]: 2 }],
                     approximate: false,
                     truncated: false,
-                });
+                }).pipe(Effect.flatMap((result) => aggregateResult(grouped.query, result)));
             },
+
             executeFunction: () => Effect.die("no functions"),
         });
         const result = await Effect.runPromise(
@@ -96,11 +107,11 @@ test.each(["none", "child", "composition"])(
                         ...grouped,
                         where: eq(field("e", "user"), literal("bob")),
                     });
-                    const rejected = yield* Effect.isFailure(ids.backend.query({ select: [filtered] }));
-                    const partial = yield* ids.backend.query({ select: [summary] });
+                    const rejected = yield* Effect.isFailure(queryData(ids.backend, { select: [filtered] }));
+                    const partial = yield* queryData(ids.backend, { select: [summary] });
                     const partialGroups = groups;
                     const before = scans;
-                    const result = yield* home.backend.query({ select: [tasks, summary] });
+                    const result = yield* queryData(home.backend, { select: [tasks, summary] });
                     return { result, rejected, partial, partialGroups, scans: scans - before };
                 }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
             )
@@ -124,42 +135,45 @@ test("a provider may decline one group without losing bounded residual evaluatio
         ir: events,
         action: () => undefined,
         executeFunction: () => Effect.die("no functions"),
-        scan: () => {
-            scans++;
-            return Effect.succeed({
-                complete: true,
-                rows: [
-                    { key: "a", value: { id: "a", user: "alice" } },
-                    { key: "b", value: { id: "b", user: "bob" } },
-                ],
-            });
-        },
-        group: () =>
-            Effect.fail(
+        execute: (document, settings) => {
+            const grouped = aggregateRead(document);
+            if (!grouped)
+                return objectExecutor(() => {
+                    scans++;
+                    return Effect.succeed({
+                        complete: true,
+                        rows: [
+                            { key: "a", value: { id: "a", user: "alice" } },
+                            { key: "b", value: { id: "b", user: "bob" } },
+                        ],
+                    });
+                })(document, settings);
+            return Effect.fail(
                 new BackendError({
                     operation: "group",
                     kind: failure,
                     message: "Unable to group",
                     retryable: false,
                 })
-            ),
+            );
+        },
     });
     const { backend: projection } = await Effect.runPromise(
         projectOntologyBackend({ ir: events, surface: events, context: {}, backend })
     );
     const query = { select: [summary] };
-    expect(await Effect.runPromise(projection.query(query))).toEqual({ totals: [{ total: 2 }] });
+    expect(await Effect.runPromise(queryData(projection, query))).toEqual({ totals: [{ total: 2 }] });
     expect(scans).toBe(1);
     expect(
         await Effect.runPromise(
             Effect.isFailure(
-                projection.query(query, { readLimits: { maxUnboundedRows: 1, maxOverfetchFactor: 1 } })
+                queryData(projection, query, { readLimits: { maxUnboundedRows: 1, maxOverfetchFactor: 1 } })
             )
         )
     ).toBe(true);
     const before = scans;
     failure = "Forbidden";
-    expect(await Effect.runPromise(Effect.isFailure(projection.query(query)))).toBe(true);
+    expect(await Effect.runPromise(Effect.isFailure(queryData(projection, query)))).toBe(true);
     expect(scans).toBe(before);
 });
 
@@ -174,7 +188,7 @@ test("delegated fragments preserve the narrower limits of the caller and provide
         readLimits: { maxOverfetchFactor: 2, maxUnboundedRows: 100 },
         execute: (_, settings) => {
             limits.push(settings?.readLimits);
-            return Effect.succeed({ totals: [{ total: 123 }] });
+            return Effect.succeed({ data: { totals: [{ total: 123 }] } });
         },
     });
     const { backend: projection } = await Effect.runPromise(
@@ -183,7 +197,8 @@ test("delegated fragments preserve the narrower limits of the caller and provide
     expect(projection.requestBudget).toBeDefined();
     expect(projection.requestBudget).toBe(backend.requestBudget);
     const result = await Effect.runPromise(
-        projection.query(
+        queryData(
+            projection,
             { select: [summary] },
             { readLimits: { maxOverfetchFactor: 4, maxUnboundedRows: 16 } }
         )
@@ -211,9 +226,8 @@ test("forward a native group through a nested composition, proxy, and cache with
             calls.push("execute");
             expect(document.select).toHaveLength(1);
             expect(options?.readLimits?.maxUnboundedRows).toBe(2);
-            return Effect.succeed({ totals: [{ total: 25000 }] });
+            return Effect.succeed({ data: { totals: [{ total: 25000 }] } });
         },
-        scan: () => Effect.die("unexpected enumeration"),
     });
     const source = provide(proxy(events), { upstream: adapter(events, "source") });
     const cached = provide(cachedProxy(events), { upstream: source });
@@ -233,7 +247,8 @@ test("forward a native group through a nested composition, proxy, and cache with
                 yield* host.deploy("nested", build(root));
                 const access = yield* host.bind("nested", root.ontology);
                 const opened = yield* access.get({});
-                return yield* opened.backend.query(
+                return yield* queryData(
+                    opened.backend,
                     { select: [tasks, summary] },
                     { readLimits: { maxUnboundedRows: 2, maxOverfetchFactor: 1 } }
                 );

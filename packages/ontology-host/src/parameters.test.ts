@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
@@ -32,11 +32,9 @@ const remote = s.ontology({
 const resources = provide(
     module({
         build: () => ({
-            data: adapter(remote, "people", {
-                imports: {
-                    api: s.egressReference({ pathPrefix: "/people", methods: ["GET"] }),
-                    version: s.string(),
-                },
+            data: adapter(remote, {
+                imports: { api: s.egressReference(), version: s.string() },
+                run: "people",
             }),
         }),
     })
@@ -73,9 +71,9 @@ const catalog = s.ontology({
     }),
 });
 const origin = "https://directory.example";
-const graph = (mode: string, dynamic = false, pathPrefix = "/") => {
+const graph = (mode: string, dynamic = false, pathPrefix = "/people") => {
     const source = dynamic
-        ? adapter("directory", "people", { imports: resources.data.parameters })
+        ? adapter("directory", { imports: resources.data.parameters, run: "people" })
         : resources.data;
 
     const target =
@@ -92,7 +90,7 @@ const graph = (mode: string, dynamic = false, pathPrefix = "/") => {
             build(
                 provide(implementation(catalog), {
                     directory: target,
-                    directoryApi: egress(origin, { methods: ["GET", "POST"], pathPrefix }),
+                    directoryApi: egress(origin, { methods: ["GET"], pathPrefix }),
                 })
             )
         )
@@ -134,7 +132,7 @@ for (const dynamic of [false, true])
                         providers: [
                             adapterProvider("people", {
                                 version: "1",
-                                open: ({ env, partition, ontology, principal, egress }) =>
+                                open: ({ env, partition, definition: ontology, principal, egress }) =>
                                     Effect.gen(function* () {
                                         opens.push(String(principal.user));
                                         expect(Object.keys(env).sort()).toEqual(["api", "version"]);
@@ -153,7 +151,7 @@ for (const dynamic of [false, true])
                                             sourceId: partition.namespace,
                                             action: () => undefined,
                                             executeFunction: () => Effect.die("Unexpected function"),
-                                            scan: () =>
+                                            execute: objectExecutor(() =>
                                                 Effect.gen(function* () {
                                                     accesses.push(String(principal.user));
                                                     const response = yield* client.fetch(
@@ -169,7 +167,8 @@ for (const dynamic of [false, true])
                                                         ],
                                                         complete: true,
                                                     };
-                                                }),
+                                                })
+                                            ),
                                         });
                                         return dynamic
                                             ? { definition: { kind: "static" as const, ir: remote }, backend }
@@ -198,7 +197,7 @@ for (const dynamic of [false, true])
                     yield* alice.backend.applyAction(attach);
                     yield* alice.backend.applyAction(attach);
                     expect(opens).toEqual([]);
-                    const sources = yield* alice.backend.query(selection);
+                    const sources = yield* queryData(alice.backend, selection);
                     expect(sources.rows).toHaveLength(1);
                     expect(JSON.stringify(sources)).not.toMatch(/private-account|directoryApi|v42/);
                     const ref = (sources.rows as { data: OntologyReference }[])[0]!.data;
@@ -208,13 +207,13 @@ for (const dynamic of [false, true])
                     expect(one.ir.objectTypes.map((t) => t.name)).toEqual(["Person"]);
                     expect(one.context.user).toBe("alice");
                     const people = objectSubset("Person");
-                    expect((yield* one.backend.query(people)).rows[0]?.value.name).toBe("alice");
+                    expect((yield* readObjects(one.backend, people)).rows[0]?.value.name).toBe("alice");
                     const two = yield* alice.open(ref);
                     yield* Scope.close(first, Exit.void);
-                    expect(yield* Effect.isFailure(one.backend.query(people))).toBe(true);
-                    expect((yield* two.backend.query(people)).rows[0]?.value.name).toBe("alice");
+                    expect(yield* Effect.isFailure(readObjects(one.backend, people))).toBe(true);
+                    expect((yield* readObjects(two.backend, people)).rows[0]?.value.name).toBe("alice");
                     const other = yield* (yield* parent.get({ user: "bob" })).open(ref);
-                    expect((yield* other.backend.query(people)).rows[0]?.value.name).toBe("bob");
+                    expect((yield* readObjects(other.backend, people)).rows[0]?.value.name).toBe("bob");
                     expect(opens).toEqual(["alice", "bob"]);
                     expect(accesses).toContain("alice");
                     expect(accesses).toContain("bob");
@@ -226,14 +225,14 @@ for (const dynamic of [false, true])
                     });
                     const count = requests.length;
                     for (const view of [two, other])
-                        expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
+                        expect(yield* Effect.isFailure(readObjects(view.backend, people))).toBe(true);
                     expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
                     // A later enrollment at the same key must never donate credentials
                     // to old adapters, including those wrapped in a replica or proxy.
                     yield* alice.backend.applyAction({ ...connect, id: "reenroll" });
                     expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
                     for (const view of [two, other])
-                        expect(yield* Effect.isFailure(view.backend.query(people))).toBe(true);
+                        expect(yield* Effect.isFailure(readObjects(view.backend, people))).toBe(true);
                     expect(requests.length).toBe(count);
                 }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
         );
@@ -245,7 +244,7 @@ it.live("a replacement destination blocks a captured input before a cache can an
             providers: [
                 adapterProvider("people", {
                     version: "1",
-                    open: ({ ontology }) =>
+                    open: ({ definition: ontology }) =>
                         Effect.sync(() => {
                             opens++;
                             return makeOntologyBackend({
@@ -255,7 +254,7 @@ it.live("a replacement destination blocks a captured input before a cache can an
                                 networks: [],
                                 action: () => undefined,
                                 executeFunction: () => Effect.die("unexpected"),
-                                scan: () => Effect.succeed({ rows: [], complete: true }),
+                                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                             });
                         }),
                 }),
@@ -269,11 +268,11 @@ it.live("a replacement destination blocks a captured input before a cache can an
         const original = yield* open();
         yield* original.backend.applyAction(connect);
         yield* original.backend.applyAction(attach);
-        const { rows } = yield* original.backend.query(selection);
+        const { rows } = yield* queryData(original.backend, selection);
         const [{ data }] = rows as [{ data: OntologyReference }];
         yield* original.open(data);
         expect(opens).toBe(1);
-        yield* host.deploy("directory", graph("direct", false, "/people"), installer);
+        yield* host.deploy("directory", graph("direct", false, "/people/lookup"), installer);
         const updated = yield* open();
         expect(yield* Effect.isFailure(updated.open(data))).toBe(true);
         expect(opens).toBe(1);
@@ -303,7 +302,7 @@ it.live("a fresh host reopens the original inputs from storage, without retainin
                 providers: [
                     adapterProvider("people", {
                         version: "1",
-                        open: Effect.fnUntraced(function* ({ env, ontology, egress }) {
+                        open: Effect.fnUntraced(function* ({ env, definition: ontology, egress }) {
                             const api = yield* egress.open(env.api as EgressReference);
                             expect((yield* api.fetch("/people")).status).toBe(200);
                             expect(env.version).toBe("v42");
@@ -313,7 +312,7 @@ it.live("a fresh host reopens the original inputs from storage, without retainin
                                 sourceId: "test",
                                 action: () => undefined,
                                 executeFunction: () => Effect.die("unexpected"),
-                                scan: () => Effect.succeed({ rows: [], complete: true }),
+                                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                             });
                         }),
                     }),
@@ -330,12 +329,12 @@ it.live("a fresh host reopens the original inputs from storage, without retainin
                 const alice = yield* get(host);
                 yield* alice.backend.applyAction(connect);
                 yield* alice.backend.applyAction(attach);
-                return (yield* alice.backend.query(selection)).rows;
+                return (yield* queryData(alice.backend, selection)).rows;
             })
         );
         const alice = yield* get(yield* start);
         yield* alice.backend.applyAction(attach);
-        const { rows } = yield* alice.backend.query(selection);
+        const { rows } = yield* queryData(alice.backend, selection);
         expect(rows).toEqual(saved);
         const ref = (rows as { data: OntologyReference }[])[0]!.data;
         expect((yield* alice.open(ref)).ir.id).toBe("directory");

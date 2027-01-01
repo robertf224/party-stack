@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { provide } from "@party-stack/ontology-spec";
 import { egress, implementation, schema as s, Type } from "@party-stack/ontology-spec";
 import { build, buildModule } from "@party-stack/ontology-storage/module";
 import { Effect, Stream } from "effect";
@@ -29,19 +30,24 @@ const ir = s.ontology({
     },
 });
 function example(version?: string, answer = "Clear", target = destination) {
-    const app = implementation(ir, {
-        version,
-        functions: {
-            forecast: {
-                imports: { api: egress(source.origin, { pathPrefix: "/v1" }) },
-                run: {
-                    javascript:
-                        'export async function* forecast({city},{env,ontology}){ const client=await ontology.egress.open(env.api); yield city; yield await (await client.fetch("/v1/sky")).text(); }',
+    const app = provide(
+        implementation(ir, {
+            version,
+            functions: {
+                forecast: {
+                    imports: { api: s.egressReference() },
+                    run: {
+                        javascript:
+                            'export async function* forecast({city},{env,ontology}){ const client=await ontology.egress.open(env.api); yield city; yield await (await client.fetch("/v1/sky")).text(); }',
+                    },
+                },
+                cities: {
+                    javascript: "export async function cities(){return [" + JSON.stringify(answer) + "]}",
                 },
             },
-            cities: { javascript: "export async function cities(){return [" + JSON.stringify(answer) + "]}" },
-        },
-    });
+        }),
+        { api: egress(source.origin, { pathPrefix: "/v1" }) }
+    );
     return plan(build(app), "ri.ontology", target);
 }
 const hash = (value: string | Uint8Array) => "sha256:" + createHash("sha256").update(value).digest("hex");

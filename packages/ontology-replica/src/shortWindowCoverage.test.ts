@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend, type SubsetWatchEvent } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, type SubsetWatchEvent } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -61,7 +61,7 @@ const fixture = (
                       watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
                   }
                 : {}),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     fetches.push(subset.query ?? {});
@@ -72,7 +72,8 @@ const fixture = (
                     );
                     if (options?.delay) yield* options.delay;
                     return { complete: true, rows };
-                }),
+                })
+            ),
         });
         const tables = yield* Memory.make();
         const replica = yield* makeReplica({

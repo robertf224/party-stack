@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -53,11 +53,12 @@ it.live("windows of one filter and order due together make one fetch, the widest
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
                     executeFunction: () => Effect.void,
-                    scan: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.map(compileObjectSubset(ir, request), (subset) => {
                             requests.push(subset.query?.limit);
                             return { complete: true, rows: evaluateQuery(truth, subset.query ?? {}) };
-                        }),
+                        })
+                    ),
                 }),
             });
             const narrow = window(101);

@@ -1,4 +1,9 @@
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    queryData,
+    readObjects,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import {
     boundedReader,
     executeQuery,
@@ -80,7 +85,7 @@ export function querySources(
         context: replica.context,
     });
     const read = (document: QueryDocument, inputs?: Record<string, unknown>) => {
-        if (!named.length) return backend.query(document, { inputs });
+        if (!named.length) return queryData(backend, document, { inputs });
         return executeQuery(document, {
             ...execution(
                 list.map(({ replica, backend }) =>
@@ -90,7 +95,7 @@ export function querySources(
                             ...referenceKeyHints(replica.query),
                             loadSubset: (objectType, query) =>
                                 Effect.map(
-                                    backend.query(objectSubset(objectType, query)),
+                                    readObjects(backend, objectSubset(objectType, query)),
                                     (snapshot) => snapshot.rows
                                 ),
                         },

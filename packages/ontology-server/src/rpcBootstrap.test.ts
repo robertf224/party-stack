@@ -1,4 +1,9 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
@@ -59,7 +64,7 @@ const setup = Effect.fnUntraced(function* (readError?: BackendError) {
         name: "test",
         sourceId: binding.sourceId,
         supportsIdempotency: true,
-        scan: loads,
+        execute: objectExecutor(loads),
         applyAction: actions,
         executeFunction: () => Effect.succeed("ok"),
         watch: watches,
@@ -200,7 +205,7 @@ test("retained construction and ordinary operations never require a Describe rou
                 expect(yield* client.definition.get).toEqual({ status: "retained", refreshing: false });
                 const refresh = yield* Effect.forkScoped(client.definition.refresh);
                 yield* Deferred.await(started);
-                expect((yield* client.backend.query(objectSubset("Item"))).rows).toHaveLength(1);
+                expect((yield* readObjects(client.backend, objectSubset("Item"))).rows).toHaveLength(1);
                 expect(
                     yield* client.backend.applyAction({ id: "one", name: "edit", parameters: {} })
                 ).toMatchObject({ operationId: "one" });
@@ -254,7 +259,7 @@ test("explicit refresh coalesces concurrent attempts and retries transient failu
                     refreshing: false,
                     error,
                 });
-                yield* client.backend.query(objectSubset("Item"));
+                yield* readObjects(client.backend, objectSubset("Item"));
                 expect(describe).toHaveBeenCalledOnce();
                 const first = yield* Effect.forkScoped(client.definition.refresh);
                 yield* Deferred.await(started);
@@ -339,7 +344,7 @@ test("incompatible definition errors are observable without gating subsequent or
                 });
                 expect(client.description.definitionHash).toBe(fixture.description.definitionHash);
                 expect(validate).toHaveBeenCalledWith(fresh);
-                yield* client.backend.query(objectSubset("Item"));
+                yield* readObjects(client.backend, objectSubset("Item"));
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -371,7 +376,7 @@ test("closing a client scope interrupts its refresh without closing the borrowed
                 yield* Scope.close(scope, Exit.void);
                 yield* Deferred.await(stopped);
                 expect(Exit.isFailure(yield* Fiber.await(pending))).toBe(true);
-                yield* fixture.raw.Query({ selection: objectSubset("Item") });
+                yield* fixture.raw.Query({ document: objectDocument(objectSubset("Item")), coverage: true });
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -428,7 +433,9 @@ test.each(["source", "context"] as const)(
                     });
                     expect(fixture.actions).not.toHaveBeenCalled();
                     expect((yield* Deferred.await(notified)).kind).toBe("SourceMismatch");
-                    expect(yield* Effect.result(client.backend.query(objectSubset("Item")))).toMatchObject({
+                    expect(
+                        yield* Effect.result(readObjects(client.backend, objectSubset("Item")))
+                    ).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "SourceMismatch" },
                     });
@@ -533,7 +540,7 @@ test("context expectation encoding is canonical and supports non-ASCII values", 
                 fixture.binding.context = { account: "élise", region: "日本" };
                 const client = yield* makeOntologyProtocolClient(fixture.raw);
                 fixture.binding.context = { region: "日本", account: "élise" };
-                yield* client.backend.query(objectSubset("Item"));
+                yield* readObjects(client.backend, objectSubset("Item"));
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -563,7 +570,9 @@ test.each(["SchemaMismatch", "InvalidRequest", "Unavailable"] as const)(
                         ir,
                         onIncompatible: notify,
                     });
-                    expect(yield* Effect.result(client.backend.query(objectSubset("Item")))).toMatchObject({
+                    expect(
+                        yield* Effect.result(readObjects(client.backend, objectSubset("Item")))
+                    ).toMatchObject({
                         _tag: "Failure",
                         failure: { kind },
                     });
@@ -599,7 +608,7 @@ test("a client requires the current protocol from a fresh description, and still
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "NotImplemented" } });
                 // A device keeps the description it accepted before upgrading, with its definition.
                 const retained = yield* makeOntologyProtocolClient(fixture.raw, { description: older, ir });
-                expect((yield* retained.backend.query(objectSubset("Item"))).rows).toHaveLength(1);
+                expect((yield* readObjects(retained.backend, objectSubset("Item"))).rows).toHaveLength(1);
             })
         )
     );

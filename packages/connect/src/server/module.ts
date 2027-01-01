@@ -1,5 +1,6 @@
 import {
     implementation,
+    provide,
     router,
     egressMethods,
     type ModuleArguments,
@@ -486,6 +487,7 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
         if (row.flow === "authorization-code" && !row.redirectUrl)
             throw new TypeError("An interactive client needs a registered redirect URL.");
     }
+    const requirements = Object.fromEntries(endpoints.map(({ slot }) => [slot, s.egressReference()]));
     const actions = Object.fromEntries(
         [...connectionActions, "configureOAuthSecret"].map((name) => [
             name,
@@ -502,7 +504,7 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
                         "disconnectApiKey",
                         "forgetApiKey",
                         "beginAuthorization",
-                    ].includes(name) && { imports }),
+                    ].includes(name) && { imports: requirements }),
             },
         ])
     );
@@ -524,10 +526,9 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
         },
     });
     const state = {
-        ...connections,
+        ...provide(connections, { ...imports, ...bindings }),
         ontology: ontology as Configured<DestinationsOf<Options>>,
         indexes: [...inventory.indexes!, ...renewals.indexes!, ...connections.indexes!],
-        bindings: { ...imports, ...bindings },
     };
     return {
         connections: state,

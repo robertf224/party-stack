@@ -1,6 +1,5 @@
 import { it } from "@effect/vitest";
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeQueryCheck, BackendError } from "@party-stack/ontology-backend";
+import { objectResult, coverageSelection, makeQueryCheck, BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Schema, Scope, Stream } from "effect";
@@ -189,15 +188,27 @@ it.effect("a scoped journal maintains its own type while another type still need
                     objectTypes: ["Item"],
                     pull: () => Effect.succeed({ cursor: "commit-A", commits: [], hasMore: false }),
                 },
-                query: queryHandler(owned.query, (request) => {
-                    const covered = request.from.source.objectType === "Item";
-                    if (!covered) loads++;
-                    return Effect.succeed({
-                        complete: true,
-                        cursor: covered ? "commit-A" : undefined,
-                        rows: [{ key: "key", value: { id: "key", value: version, version, group: "a" } }],
-                    });
-                }),
+                execute: (requestDocument, requestSettings) => {
+                    if (requestSettings?.coverage)
+                        return coverageSelection(requestDocument, requestSettings).pipe(
+                            Effect.flatMap((request) => {
+                                const covered = request.from.source.objectType === "Item";
+                                if (!covered) loads++;
+                                return Effect.succeed({
+                                    complete: true,
+                                    cursor: covered ? "commit-A" : undefined,
+                                    rows: [
+                                        {
+                                            key: "key",
+                                            value: { id: "key", value: version, version, group: "a" },
+                                        },
+                                    ],
+                                });
+                            }),
+                            Effect.map((snapshot) => objectResult(snapshot))
+                        );
+                    return owned.execute(requestDocument, requestSettings);
+                },
             },
         });
         const other = { objectType: "Other" };
@@ -254,15 +265,22 @@ it.effect("two replica queries share one check, including the baseline before ei
                 supportsIdempotency: false,
                 executeFunction: () => Effect.die("unexpected"),
                 applyAction: () => Effect.die("unexpected"),
-                query: queryHandler(
-                    () => Effect.die("unexpected"),
-                    (request) =>
-                        Effect.sync(() => {
-                            expect(calls).toBeGreaterThan(0);
-                            loads.push(request.from.source.objectType);
-                            return { complete: true, rows: [] };
-                        })
-                ),
+                execute: (requestDocument, requestSettings) => {
+                    if (requestSettings?.coverage)
+                        return coverageSelection(requestDocument, requestSettings).pipe(
+                            Effect.flatMap((request) => {
+                                return Effect.sync(() => {
+                                    expect(calls).toBeGreaterThan(0);
+                                    loads.push(request.from.source.objectType);
+                                    return { complete: true, rows: [] };
+                                });
+                            }),
+                            Effect.map((snapshot) => objectResult(snapshot))
+                        );
+                    return (() => {
+                        return Effect.die("unexpected");
+                    })().pipe(Effect.map((data) => ({ data })));
+                },
                 check: () => check,
                 refresh: () => ({ maxCoverageAgeMs: 300 }),
             },

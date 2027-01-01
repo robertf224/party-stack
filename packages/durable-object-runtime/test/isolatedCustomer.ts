@@ -1,11 +1,11 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { schema as s } from "@party-stack/ontology-spec";
 import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
 
-export default adapter(
-    "directory",
-    ({ env, egress, ontology }) =>
+export default adapter("directory", {
+    imports: { api: s.egressReference(), version: s.string() },
+    run: ({ env, egress, definition: ontology }) =>
         Effect.gen(function* () {
             if (Object.keys(env).sort().join(",") !== "api,version")
                 return yield* Effect.die("Unexpected guest import.");
@@ -33,13 +33,13 @@ export default adapter(
                     name: "api",
                     action: () => undefined,
                     executeFunction: () => Effect.void,
-                    scan: () =>
+                    execute: objectExecutor(() =>
                         Effect.gen(function* () {
                             const id = "guest-1:" + (yield* text("/items"));
                             return { complete: true, rows: [{ key: id, value: { id } }] };
-                        }),
+                        })
+                    ),
                 }),
             };
         }),
-    { imports: { api: s.egressReference({ methods: ["GET"], pathPrefix: "/data" }), version: s.string() } }
-);
+});

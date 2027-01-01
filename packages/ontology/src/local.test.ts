@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeReplicaHost } from "@party-stack/ontology-host";
@@ -120,7 +120,7 @@ test("closing a local client leaves a borrowed server usable", async () => {
                 Effect.scoped(
                     Effect.gen(function* () {
                         const selected = yield* second.ontology();
-                        return (yield* selected.backend.query(objectSubset("Item"))).rows;
+                        return (yield* readObjects(selected.backend, objectSubset("Item"))).rows;
                     })
                 )
             );

@@ -1,9 +1,13 @@
 import { it } from "@effect/vitest";
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    readObjects,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { compileQuery, eq, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
@@ -96,7 +100,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => {
                     loads.push(subset);
@@ -111,7 +115,8 @@ const fixture = Effect.fnUntraced(function* () {
                         ),
                     };
                 })
-            ),
+            )
+        ),
     });
     return { tables, network: connectivity, data, loads, backend };
 });
@@ -560,16 +565,25 @@ test("removing a pending named download cancels its acquisition and cannot insta
                     cache: { objects: false },
                     backend: {
                         ...f.backend,
-                        query: queryHandler(f.backend.query, (request) =>
-                            Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
-                                JSON.stringify(subset.query).includes('"b"')
-                                    ? Deferred.succeed(entered, undefined).pipe(
-                                          Effect.andThen(Effect.never),
-                                          Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
-                                      )
-                                    : f.backend.query(request)
-                            )
-                        ),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((request) => {
+                                        return Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
+                                            JSON.stringify(subset.query).includes('"b"')
+                                                ? Deferred.succeed(entered, undefined).pipe(
+                                                      Effect.andThen(Effect.never),
+                                                      Effect.onInterrupt(() =>
+                                                          Deferred.succeed(interrupted, undefined)
+                                                      )
+                                                  )
+                                                : readObjects(f.backend, request)
+                                        );
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return f.backend.execute(requestDocument, requestSettings);
+                        },
                     },
                 });
                 const b = { name: "folders", query: document("b") };
@@ -668,7 +682,7 @@ it.live.prop(
                             ir,
                             loadSubset: (type, scan) =>
                                 Effect.map(
-                                    f.backend.query(objectSubset(type, scan)),
+                                    readObjects(f.backend, objectSubset(type, scan)),
                                     (snapshot) => snapshot.rows
                                 ),
                         },
@@ -1285,14 +1299,15 @@ it.effect("a relationship pin retains its witnesses, rechecks new keys and reope
         let groups = 0;
         const backend: OntologyBackendService = {
             ...f.backend,
-            query: queryHandler(
-                () =>
-                    Effect.sync(() => {
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage) return f.backend.execute(requestDocument, requestSettings);
+                return (() => {
+                    return Effect.sync(() => {
                         groups++;
                         return { groups: [{ key: "p49" }, { key: "absent" }] };
-                    }),
-                f.backend.query
-            ),
+                    });
+                })().pipe(Effect.map((data) => ({ data })));
+            },
         };
         const query: QueryDocument = {
             select: [

@@ -1,5 +1,11 @@
-import { queryChanges, watchObjects } from "@party-stack/ontology-backend";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    queryChanges,
+    watchObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -186,7 +192,7 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                 expect(frame.changes[0]?.kind).toBe("put");
                 const position = { streamId: frame.streamId, sequence: frame.sequence };
                 expect(
-                    yield* Effect.result(bob.backend.acknowledgeDelivery!.committed!(position))
+                    yield* Effect.result(bob.backend.liveQuery!.acknowledge!.committed!(position))
                 ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "HistoryExpired" },
@@ -203,7 +209,7 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                 root.value.query.where = q.eq(q.field("p", "owner"), q.literal("nobody"));
                 const rebound = yield* bind("alice", tightened);
                 expect(
-                    yield* Effect.result(rebound.backend.acknowledgeDelivery!.committed!(position))
+                    yield* Effect.result(rebound.backend.liveQuery!.acknowledge!.committed!(position))
                 ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "HistoryExpired" },
@@ -400,7 +406,9 @@ test.each([7, 42, 0xffffffff])(
                             }
                         expect(resident).toEqual(expected);
                         expect(
-                            new Set((yield* backend.query(objectSubset("Form"))).rows.map((row) => row.key))
+                            new Set(
+                                (yield* readObjects(backend, objectSubset("Form"))).rows.map((row) => row.key)
+                            )
                         ).toEqual(expected);
                     });
                     yield* verify;
@@ -560,7 +568,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                     },
                 });
                 const forms = objectSubset("Form");
-                expect((yield* view.backend.query(forms)).rows.map((row) => row.key)).toEqual(["f"]);
+                expect((yield* readObjects(view.backend, forms)).rows.map((row) => row.key)).toEqual(["f"]);
                 const reader = yield* Stream.unwrap(view.backend.watch!(objectDocument(forms))!).pipe(
                     Stream.scoped,
                     Stream.runForEach(() => Deferred.succeed(changed, undefined)),
@@ -572,7 +580,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                 // Only the policy ancestor changed; no Form event is sent.
                 yield* PubSub.publish(projectChanges, undefined);
                 yield* Deferred.await(changed).pipe(Effect.timeout("1 second"));
-                expect((yield* view.backend.query(forms)).rows).toEqual([]);
+                expect((yield* readObjects(view.backend, forms)).rows).toEqual([]);
                 yield* Fiber.interrupt(reader);
                 expect(active).toBe(0);
             })
@@ -925,12 +933,13 @@ test("a projected watch validates its initial read only after every policy depen
                     supportsIdempotency: false,
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
-                    scan: (subset) =>
+                    execute: objectExecutor((subset) =>
                         Effect.gen(function* () {
                             expect([...ready].sort()).toEqual(["Form", "Project"]);
                             reads++;
-                            return yield* owned.query(subset);
-                        }),
+                            return yield* readObjects(owned, subset);
+                        })
+                    ),
                     watch: watchObjects((subset) =>
                         Effect.gen(function* () {
                             const type = subset.from.source.objectType;
@@ -995,7 +1004,7 @@ test.each(["dependency", "preflight"] as const)(
                         supportsIdempotency: false,
                         applyAction: owned.applyAction,
                         executeFunction: owned.executeFunction,
-                        scan: (subset) =>
+                        execute: objectExecutor((subset) =>
                             Effect.gen(function* () {
                                 preflightReads++;
                                 expect(active).toBe(2);
@@ -1006,8 +1015,9 @@ test.each(["dependency", "preflight"] as const)(
                                         retryable: false,
                                         message: "Private provider failure",
                                     });
-                                return yield* owned.query(subset);
-                            }),
+                                return yield* readObjects(owned, subset);
+                            })
+                        ),
                         watch: watchObjects((subset) =>
                             Effect.gen(function* () {
                                 const subscription = yield* PubSub.subscribe(updates);

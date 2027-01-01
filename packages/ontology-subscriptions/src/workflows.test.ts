@@ -1,6 +1,10 @@
 import { it } from "@effect/vitest";
-import { BackendError, type ActionRequest, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { queryHandler } from "@party-stack/ontology-backend";
+import {
+    queryData,
+    BackendError,
+    type ActionRequest,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { deploy, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { schema as s } from "@party-stack/ontology-spec";
@@ -548,9 +552,12 @@ it.effect("a wait read racing a commit cannot clear the new invalidation", ({ ex
         let firstRead = true;
         const runner = yield* start({
             ...owner,
-            query: queryHandler(
-                (query, options) =>
-                    owner.query(query, options).pipe(
+            execute: (requestDocument, requestSettings) => {
+                if (requestSettings?.coverage) return owner.execute(requestDocument, requestSettings);
+                return (() => {
+                    const query = requestDocument;
+                    const options = requestSettings;
+                    return queryData(owner, query, options).pipe(
                         Effect.tap(() =>
                             Effect.gen(function* () {
                                 if (!firstRead) return;
@@ -559,9 +566,9 @@ it.effect("a wait read racing a commit cannot clear the new invalidation", ({ ex
                                 yield* Deferred.await(release);
                             })
                         )
-                    ),
-                owner.query
-            ),
+                    );
+                })().pipe(Effect.map((data) => ({ data })));
+            },
         });
         yield* runtime.scheduler.start;
         yield* runner.start(review("recorded"), input);
@@ -817,9 +824,12 @@ it.effect(
             let reads = 0;
             const active = yield* start({
                 ...owner,
-                query: queryHandler(
-                    (document, settings) =>
-                        owner.query(document, settings).pipe(
+                execute: (requestDocument, requestSettings) => {
+                    if (requestSettings?.coverage) return owner.execute(requestDocument, requestSettings);
+                    return (() => {
+                        const document = requestDocument;
+                        const settings = requestSettings;
+                        return queryData(owner, document, settings).pipe(
                             Effect.tap(() =>
                                 Effect.sync(() => {
                                     if (
@@ -832,9 +842,9 @@ it.effect(
                                         reads++;
                                 })
                             )
-                        ),
-                    owner.query
-                ),
+                        );
+                    })().pipe(Effect.map((data) => ({ data })));
+                },
             });
             yield* runtime.scheduler.start;
             yield* wake;

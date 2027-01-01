@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { makeDuckDbTables } from "@party-stack/duckdb-ontology/node";
 import { nodePlatform } from "@party-stack/node-runtime";
+import { queryData } from "@party-stack/ontology-backend";
 import { makeHost } from "@party-stack/ontology-host";
 import { inputPath, schema as s } from "@party-stack/ontology-spec";
 import { field, count, sub, selectField, eq, literal, sum } from "@party-stack/ontology-spec/query/ir";
@@ -148,7 +149,7 @@ test("one client queries projects and records and groups spans in a different st
                     // Replay a committed id both immediately and after a process restart.
                     yield* session.applyAction(write);
                     queries.mockClear();
-                    const result = yield* session.query(summary, {
+                    const result = yield* queryData(session, summary, {
                         readLimits: { maxUnboundedRows: 16, maxOverfetchFactor: 2 },
                     });
                     expect(result).toEqual({

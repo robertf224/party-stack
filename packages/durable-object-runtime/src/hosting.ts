@@ -74,7 +74,7 @@ const mismatch = () =>
  * this key. Reuse the regular backend protocol including streaming transfers. */
 export const durableObjectProvider = (namespace: ObjectNamespace, version: string): BackendAdapter => ({
     version,
-    open: Effect.fn("DurableObject.provider")(function* ({ partition, context, ontology }) {
+    open: Effect.fn("DurableObject.provider")(function* ({ partition, user, session, definition: ontology }) {
         const handler = yield* CurrentInvocation;
         if (!handler) return yield* mismatch();
         const stub = namespace.getByName(partition.namespace);
@@ -86,7 +86,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
             receiptAccess: handler.receiptAccess,
             release: version,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
-            context: codec.encode(context),
+            context: codec.encode(user === undefined ? session : { ...session, user }),
             ...(yield* serveImports(egressTargets(ontology).size > 0)),
         };
         return (yield* openRpc((request) => stub.ontology(request, invocation))).backend;

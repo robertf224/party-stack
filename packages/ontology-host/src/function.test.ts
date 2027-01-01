@@ -95,18 +95,20 @@ it.live(
             const module = makeImplementation(workspace, {
                 imports,
                 functions: {
-                    summary: async (_, { context, env, ontology }) => {
+                    summary: async (_, { user, session, env, ontology }) => {
                         if (false) {
                             // @ts-expect-error The row, not the version constraint, grants an instance.
                             void env.notes;
                             // @ts-expect-error No mutations on a function's borrowed snapshot.
                             void ontology.actions;
                             // @ts-expect-error The original principal's private fields are absent.
-                            void context.extra;
+                            void session.extra;
+                            // @ts-expect-error Identity is separate from session claims.
+                            void session.user;
                         }
                         escaped = ontology;
                         const [doc] = await ontology.query(docQuery);
-                        if (!doc) return context.user + "-empty";
+                        if (!doc) return user + "-empty";
                         stored = doc.notes;
                         const target = await ontology.open(doc.notes);
                         const pinned = await ontology.open(env.pinned);
@@ -117,7 +119,7 @@ it.live(
                         }
                         const [note] = await target.query(notesQuery);
                         return [
-                            context.user,
+                            user,
                             doc.id,
                             note?.id ?? "empty",
                             (await pinned.query(notesQuery)).length,

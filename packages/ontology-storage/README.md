@@ -125,8 +125,7 @@ read-your-writes. Projections use portable ontology values, including Result
 `{ kind: "ok" | "err", value }`; typed whole-object `get` and
 `query(objectStore, scan)` decode through the model's Effect codecs. The latter
 and `tables.query(table, scan)` remain typed single-source shorthands returning
-keyed rows. Neither service exposes `loadSubset`; backend adapters retain that
-capability for replication.
+keyed rows. Replication uses an object query and requests coverage from the backend.
 
 The shared executor lowers supported filters, ordering and windows into each
 source's indexed query path and evaluates residual expressions before pagination.

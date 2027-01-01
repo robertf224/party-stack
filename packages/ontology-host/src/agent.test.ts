@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { materializeQuery, liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -59,32 +60,40 @@ const agent = module({
     imports: { model: s.egressReference() },
     exports: { messages: s.ontologyReference(chat), activity: s.ontologyReference(workflowOntology) },
     build({ model }) {
-        const messages = implementation(chat, {
-            functions: { respond: { imports: { model }, run: { javascript: "respond" } } },
-            actionTypes: {
-                ask: workflow(({ parameters, call, applyAction }) => {
-                    const text = call("respond", { prompt: parameters.prompt });
-                    applyAction("save", { id: parameters.id, text });
-                }),
-            },
-        });
+        const messages = provide(
+            implementation(chat, {
+                functions: {
+                    respond: { imports: { model: s.egressReference() }, run: { javascript: "respond" } },
+                },
+                actionTypes: {
+                    ask: workflow(({ parameters, call, applyAction }) => {
+                        const text = call("respond", { prompt: parameters.prompt });
+                        applyAction("save", { id: parameters.id, text });
+                    }),
+                },
+            }),
+            { model }
+        );
         return { messages, activity: workflowActivity(messages) };
     },
 });
 const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding) =>
-    implementation(chat, {
-        functions: {
-            respond: {
-                imports: { model },
-                run: ({ prompt }, { ontology, env }) =>
-                    Effect.gen(function* () {
-                        const target = yield* ontology.effect.egress.open(env.model);
-                        const result = yield* target.fetch("/reply", { method: "POST", body: prompt });
-                        return yield* Effect.promise(() => result.text());
-                    }),
+    provide(
+        implementation(chat, {
+            functions: {
+                respond: {
+                    imports: { model: s.egressReference() },
+                    run: ({ prompt }, { ontology, env }) =>
+                        Effect.gen(function* () {
+                            const target = yield* ontology.effect.egress.open(env.model);
+                            const result = yield* target.fetch("/reply", { method: "POST", body: prompt });
+                            return yield* Effect.promise(() => result.text());
+                        }),
+                },
             },
-        },
-    });
+        }),
+        { model }
+    );
 
 const launch = Effect.gen(function* () {
     const calls: unknown[] = [];
@@ -139,11 +148,11 @@ it.live(
             );
             expect(history).toMatchObject([{ value: { action: "ask", status: "completed" } }]);
             expect(JSON.stringify(history)).not.toMatch(/private question|continuation|program|input|wake"/);
-            expect((yield* alice.backend.query(objectSubset("Reply"))).rows).toMatchObject([
+            expect((yield* readObjects(alice.backend, objectSubset("Reply"))).rows).toMatchObject([
                 { value: { text: "Hello", owner: "alice" } },
             ]);
-            expect((yield* bob.backend.query(runs)).rows).toEqual([]);
-            expect((yield* bob.backend.query(objectSubset("Reply"))).rows).toEqual([]);
+            expect((yield* readObjects(bob.backend, runs)).rows).toEqual([]);
+            expect((yield* readObjects(bob.backend, objectSubset("Reply"))).rows).toEqual([]);
             expect(calls).toEqual([["https://model.example/reply", "private question"]]);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
@@ -192,7 +201,7 @@ it.live(
                         if (completed !== total) expect(yield* Queue.take(snapshots)).toEqual(expected);
                         completed = total;
                         expect(received.at(-1)).toEqual(expected);
-                        expect(yield* view.backend.query(doc)).toEqual(expected);
+                        expect(yield* queryData(view.backend, doc)).toEqual(expected);
                         expect(yield* device.query(all, { readFrom: "local" })).toEqual({ runs: [] });
                     });
                 yield* settle(0);

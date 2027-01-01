@@ -4,11 +4,12 @@ import {
     type EgressHandler,
     type ReleaseManifest,
 } from "@party-stack/ontology-spec";
-import { handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
+import { handlerIdentity, handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { moduleFingerprint, stateOwner, type OperationInput } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
+import { applyEdits, transactionEdits } from "./actionEdits.js";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
@@ -30,7 +31,6 @@ import type {
 } from "./owned.js";
 
 type Fields = Record<string, unknown>;
-const fields = Schema.Record(Schema.String, Schema.Unknown);
 const key = Schema.Union([Schema.String, Schema.Finite]);
 const type = Schema.NonEmptyString;
 const read = Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, query: QuerySchema })]);
@@ -56,9 +56,7 @@ const message = Schema.Union([
     Schema.Struct({
         kind: Schema.Literal("commit"),
         reads: readSet,
-        writes: Schema.Array(
-            Schema.Union([Schema.Struct({ type, key }), Schema.Struct({ type, value: fields })])
-        ),
+        writes: transactionEdits,
     }),
     Schema.Struct({ kind: Schema.Literal("encrypt"), value: Schema.Unknown }),
     Schema.Struct({ kind: Schema.Literal("decrypt"), handle: EncryptedValueSchema }),
@@ -112,9 +110,6 @@ const decode = <S extends Schema.Top>(schema: S, source: unknown) =>
         catch: () => failure(),
     });
 const encode = (value: unknown) => Effect.try({ try: () => wire.encode(value), catch: () => failure() });
-const knownFields = (current: Fields, visible: Fields) =>
-    Object.keys(current).every((k) => Object.hasOwn(visible, k) || current[k] === undefined);
-
 /** Packaged actions and outbound handlers share scoped transactions, private
  * encrypted values and fixed imports. Only actions consume action parameters
  * or produce action results. The transport lends a request directly. */
@@ -425,42 +420,34 @@ function operation(
                     const commit = Effect.fnUntraced(function* (tx: OwnedStorageTransaction) {
                         const view = yield* auth(tx);
                         if (yield* changed(view, command.reads)) return yield* conflict();
-                        for (const edit of command.writes) {
-                            const def = objects.get(edit.type);
-                            if (!def) return yield* denied();
-                            const id = "key" in edit ? edit.key : edit.value[def.primaryKey];
-                            if (typeof id !== "number" && typeof id !== "string") return yield* denied();
-                            const previous = yield* tx.get(edit.type, id, { forUpdate: true });
-                            if (previous) {
-                                const row = yield* view.get(edit.type, id);
-                                if (!row || !knownFields(previous, row)) return yield* denied();
-                            }
-                            if ("key" in edit) {
-                                if (previous) yield* tx.delete(edit.type, id);
-                                continue;
-                            }
-                            // New capabilities must come from their issuers. A regular
-                            // update can keep or clear existing grants on the same row.
-                            for (const field of handles.get(edit.type) ?? []) {
-                                const value = edit.value[field.name];
-                                if (
-                                    value === undefined ||
-                                    moduleFingerprint(value) === moduleFingerprint(previous?.[field.name])
-                                )
-                                    continue;
-                                if (
-                                    !field.encrypted ||
-                                    !value ||
-                                    typeof value !== "object" ||
-                                    !("ciphertext" in value) ||
-                                    typeof value.ciphertext !== "string" ||
-                                    !minted.has(value.ciphertext)
-                                )
-                                    return yield* denied();
-                            }
-                            if (previous) yield* tx.put(edit.type, edit.value);
-                            else yield* tx.append(edit.type, [edit.value]);
-                        }
+                        yield* applyEdits({
+                            tx,
+                            view,
+                            types: objects,
+                            edits: command.writes,
+                            invalid: denied,
+                            verify: Effect.fnUntraced(function* (type, values, previous) {
+                                // New capabilities must come from their issuers. A regular
+                                // update can keep or clear existing grants on the same row.
+                                for (const field of handles.get(type.name) ?? []) {
+                                    const value = values[field.name];
+                                    if (
+                                        value === undefined ||
+                                        moduleFingerprint(value) === moduleFingerprint(previous?.[field.name])
+                                    )
+                                        continue;
+                                    if (
+                                        !field.encrypted ||
+                                        !value ||
+                                        typeof value !== "object" ||
+                                        !("ciphertext" in value) ||
+                                        typeof value.ciphertext !== "string" ||
+                                        !minted.has(value.ciphertext)
+                                    )
+                                        return yield* denied();
+                                }
+                            }),
+                        });
                     });
                     if (atomic) yield* commit(storage);
                     else yield* storage.transaction(commit);
@@ -469,6 +456,8 @@ function operation(
             }
         });
         const payload = yield* encode({
+            session: handlerIdentity(context).session,
+            parentObject: (yield* CurrentInvocation)?.parentObject ?? null,
             user,
             caller,
             imports: issued,

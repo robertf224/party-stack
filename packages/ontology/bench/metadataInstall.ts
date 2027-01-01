@@ -1,6 +1,5 @@
 import { parseArgs } from "node:util";
-import { queryHandler } from "@party-stack/ontology-backend";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 /// <reference types="node" />
@@ -77,22 +76,17 @@ const countedMetadata = (ir: OntologyIR): OntologyBackendService => {
     const backend = makeMetadataBackend(ir);
     return {
         ...backend,
-        query: queryHandler(
-            (document, settings) =>
-                Effect.suspend(() => {
-                    counters.metaQueries++;
-                    return backend.query(document, settings);
-                }),
-            (subset) =>
-                backend.query(subset).pipe(
-                    Effect.tap((result) =>
-                        Effect.sync(() => {
+        execute: (document, settings) =>
+            backend.execute(document, settings).pipe(
+                Effect.tap((result) =>
+                    Effect.sync(() => {
+                        if (result.coverage) {
                             counters.metaLoads++;
-                            counters.metaRows += result.rows.length;
-                        })
-                    )
+                            counters.metaRows += result.coverage.keys.length;
+                        } else counters.metaQueries++;
+                    })
                 )
-        ),
+            ),
     };
 };
 const emptyData = (ir: OntologyIR) =>
@@ -102,11 +96,12 @@ const emptyData = (ir: OntologyIR) =>
         sourceId: "data",
         supportsIdempotency: true,
         executeFunction: () => Effect.void,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery([], subset.query ?? {}),
-            })),
+            }))
+        ),
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
     });
 

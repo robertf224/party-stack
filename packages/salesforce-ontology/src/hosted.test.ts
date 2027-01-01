@@ -1,4 +1,5 @@
 import { connectModule } from "@party-stack/connect/server";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
@@ -212,7 +213,7 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                     });
                 yield* consent(["submit"]);
                 const service = yield* binding.get({ user: "forms" });
-                const account = service.backend.query({
+                const account = queryData(service.backend, {
                     select: [
                         sub("rows", {
                             from: { source: { objectType: "OAuthConnection" }, binding: "account" },
@@ -239,7 +240,7 @@ test("a shared external client app signs actual Salesforce adapter queries and s
                     egress,
                     context: {},
                 });
-                expect((yield* backend.query(objectSubset("Lead"))).rows).toEqual([]);
+                expect((yield* readObjects(backend, objectSubset("Lead"))).rows).toEqual([]);
                 expect((yield* backend.applyAction(form)).affected).toEqual([
                     { objectType: "Lead", keys: ["00Q000000000001"] },
                 ]);

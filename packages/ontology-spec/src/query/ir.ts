@@ -150,26 +150,6 @@ export const timeBucket = (
     options: Omit<TimeBucketExpression, "expression">
 ): Expression => IRExpression.timeBucket({ expression, ...options });
 
-/** One object type's rows, filtered, grouped by keys and reduced by aggregate measures. This is
- * the unit an aggregating backend answers. Expressions read the row binding; other operands are
- * literals. */
-export interface AggregateSubset {
-    readonly from: { readonly source: ObjectQuerySource; readonly binding: string };
-    readonly where?: Expression;
-    readonly keys: readonly QueryFieldSelection[];
-    /** Each expression is an aggregate (count, sum, avg, min, max or percentile). */
-    readonly measures: readonly QueryFieldSelection[];
-    readonly accuracy: "exact" | "approximate";
-}
-/** Rows hold each key and measure by name. */
-export interface AggregateSnapshot {
-    readonly rows: readonly Record<string, unknown>[];
-    /** Some measure or group is an estimate. Never true under exact accuracy. */
-    readonly approximate: boolean;
-    /** Some groups were left out. Never true under exact accuracy. */
-    readonly truncated: boolean;
-}
-
 export const selectField = (
     name: string,
     expression: Expression,

@@ -1,5 +1,9 @@
-import { watchObjects } from "@party-stack/ontology-backend";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    watchObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, eq, gte, lte } from "@party-stack/ontology-storage";
@@ -137,7 +141,7 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
                           );
                       })
             ),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);
@@ -148,7 +152,8 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
                         yield* Deferred.await(release);
                     }
                     return { rows, complete: true };
-                }),
+                })
+            ),
         }),
     });
     const hint = (watch: Watch, event: SubsetWatchEvent) =>

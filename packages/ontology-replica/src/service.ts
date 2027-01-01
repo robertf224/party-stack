@@ -5,10 +5,9 @@ import {
     resolveReadLimits,
     type ReadLimits,
     type BackendEncryptedValues,
-    queryHandler,
 } from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
-import { referenceKeyHints } from "@party-stack/ontology-backend/query";
+import { queryData, referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -43,8 +42,9 @@ import type { ReplicaService as KernelService } from "./engine.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
-import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/ontology-backend";
 import type {
+    ConnectionLifecycle,
+    ConnectionMonitor,
     ActionReceipt,
     ValidationReport,
     ActionRequest,
@@ -381,17 +381,11 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             : {
                   ...source,
                   readLimits: limits,
-                  query: queryHandler(
-                      (document, settings) =>
-                          source.query(document, {
-                              ...settings,
-                              readLimits: intersectReadLimits(limits, settings?.readLimits),
-                          }),
-                      (selection, settings) =>
-                          source.query(selection, {
-                              readLimits: intersectReadLimits(limits, settings?.readLimits),
-                          })
-                  ),
+                  execute: (document, settings) =>
+                      source.execute(document, {
+                          ...settings,
+                          readLimits: intersectReadLimits(limits, settings?.readLimits),
+                      }),
               };
     const requests = requestsFor(source);
     const backend = guardBackend(transport, requests);
@@ -637,7 +631,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             Effect.flatMap(systemRuntime, (runtime) =>
                 makeSystemControl({
                     controls: () => service.outbox,
-                    hints: referenceKeyHints(backend.query),
+                    hints: referenceKeyHints((document, settings) => queryData(backend, document, settings)),
                     ...options,
                     engine,
                     live: options.live !== false,

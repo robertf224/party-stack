@@ -1,3 +1,4 @@
+import { queryData } from "@party-stack/ontology-backend";
 import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
 import { maintainFromStorage, sharedReadScope, type Projection } from "@party-stack/ontology-backend/owned";
 import {
@@ -185,7 +186,13 @@ export function invoker(
         } else if (until !== undefined && until <= (yield* Clock.currentTimeMillis))
             return yield* expired(reply, run);
         const project = (value: Values) => value[request.name] as PlanRow[];
-        const source = planRead(backend.query, ir, request.query, project, inputs);
+        const source = planRead(
+            (doc, options) => queryData(backend, doc, options),
+            ir,
+            request.query,
+            project,
+            inputs
+        );
         const read = Effect.gen(function* (): Effect.fn.Return<
             QuerySnapshot<PlanRow>,
             BackendError | RuntimeError

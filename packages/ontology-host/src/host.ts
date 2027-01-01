@@ -9,7 +9,14 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { immutableDefinition } from "@party-stack/ontology-spec";
 import { SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
-import { callerType, replicaOwner, resolveType, userId, type UserId } from "@party-stack/ontology-spec/utils";
+import {
+    handlerIdentity,
+    callerType,
+    replicaOwner,
+    resolveType,
+    userId,
+    type UserId,
+} from "@party-stack/ontology-spec/utils";
 import {
     compositionPlan,
     contractId,
@@ -49,7 +56,7 @@ import {
     type EgressCheck,
 } from "./egress.js";
 import { makeInstances } from "./instances.js";
-import { isolatedJavaScript } from "./isolated.js";
+import { adapterEnvironment, isolatedJavaScript } from "./isolated.js";
 import { moduleBindings } from "./moduleBindings.js";
 import { bindParameters, type ReadInputs, type Arguments } from "./parameters.js";
 import { makeParentObject, type ReferenceGrant } from "./parentObject.js";
@@ -235,7 +242,7 @@ const rootContext = Effect.fnUntraced(function* (ir: OntologyIR, input: Values) 
 
 // Cache verified code only. Never retain the first actor, environment or open
 // backend here. A failed import can be retried, including on another host.
-function makeAdapterLoader(load: FunctionResolvers["loadJavaScript"]) {
+function makeAdapterLoader(load: FunctionResolvers["loadJavaScript"], isolated: boolean) {
     const modules = new WeakMap<ReleaseGraph, Map<string, Readonly<Record<string, unknown>>>>();
     return Effect.fnUntraced(function* (
         graph: ReleaseGraph,
@@ -259,7 +266,10 @@ function makeAdapterLoader(load: FunctionResolvers["loadJavaScript"]) {
         const fn = Object.hasOwn(exports, impl.export) ? exports[impl.export] : undefined;
         if (typeof fn !== "function")
             return yield* failure("InvalidConfiguration", "Missing adapter export " + impl.export + ".");
-        return fn as BackendAdapter["open"];
+        const factory: BackendAdapter["open"] = isolated
+            ? (fn as BackendAdapter["open"])
+            : (request) => fn(adapterEnvironment(request));
+        return factory;
     });
 }
 
@@ -314,7 +324,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         externalActions,
     };
     const modules = moduleBindings(catalog, !!platform.executor);
-    const loadAdapter = makeAdapterLoader(execution.loadJavaScript);
+    const loadAdapter = makeAdapterLoader(execution.loadJavaScript, !!platform.executor);
     const planned = new WeakMap<DeploymentPlan, ReleaseGraph>();
     const prepare = Effect.fnUntraced(function* (
         input: ReleaseGraph | string,
@@ -764,11 +774,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 ),
                 ir
             );
+            const { context: claims, ontology: definition, ...instance } = request;
             const effect = yield* attempt(
                 () =>
                     factory(
                         Object.freeze({
-                            ...request,
+                            ...instance,
+                            definition,
+                            ...handlerIdentity(claims),
                             ...bindings,
                             ...(impl.dynamic && { dynamic: true as const }),
                             ...(params && {

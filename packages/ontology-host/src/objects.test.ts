@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { onSchedule } from "@party-stack/ontology-spec";
 import { implementation, schema as s } from "@party-stack/ontology-spec";
@@ -90,7 +91,7 @@ it.effect("deployment owns individual objects and slots, independent of their na
         const entry = yield* site.bind("app", ontology);
         const open = entry.get({ user: "visitor" });
         const read = (type: string) =>
-            Effect.flatMap(open, ({ backend }) => backend.query(objectSubset(type))).pipe(
+            Effect.flatMap(open, ({ backend }) => readObjects(backend, objectSubset(type))).pipe(
                 Effect.map((x) => x.rows.map((row) => row.value))
             );
         const jobs = read("Job");
@@ -131,10 +132,10 @@ it.effect("matching keys do not confer authority to overwrite a user's object", 
         expect(yield* Effect.flip(open)).toMatchObject({ kind: "Conflict" });
         yield* site.deploy("app", empty, installer);
         const view = yield* open;
-        expect((yield* view.backend.query(objectSubset("Preference"))).rows.map((row) => row.value)).toEqual([
-            mine,
-        ]);
-        expect((yield* view.backend.query(objectSubset("Job"))).rows).toEqual([]);
+        expect(
+            (yield* readObjects(view.backend, objectSubset("Preference"))).rows.map((row) => row.value)
+        ).toEqual([mine]);
+        expect((yield* readObjects(view.backend, objectSubset("Job"))).rows).toEqual([]);
     }).pipe(Effect.provide(platform))
 );
 
@@ -145,7 +146,7 @@ it.effect("a destructive reconcile detects external edits and rolls back the who
         const entry = yield* site.bind("app", ontology);
         const open = entry.get({ user: "visitor" });
         const original = yield* open;
-        const jobs = yield* original.backend.query(objectSubset("Job"));
+        const jobs = yield* readObjects(original.backend, objectSubset("Job"));
         yield* original.backend.applyAction({
             id: "user",
             name: "set",
@@ -155,10 +156,10 @@ it.effect("a destructive reconcile detects external edits and rolls back the who
         expect(yield* Effect.flip(open)).toMatchObject({ kind: "Conflict" });
         yield* site.deploy("app", configuration("initial"), installer);
         const view = yield* open;
-        expect((yield* view.backend.query(objectSubset("Preference"))).rows.map((row) => row.value)).toEqual([
-            { id: "config", label: "edited" },
-        ]);
-        expect((yield* view.backend.query(objectSubset("Job"))).rows).toEqual(jobs.rows);
+        expect(
+            (yield* readObjects(view.backend, objectSubset("Preference"))).rows.map((row) => row.value)
+        ).toEqual([{ id: "config", label: "edited" }]);
+        expect((yield* readObjects(view.backend, objectSubset("Job"))).rows).toEqual(jobs.rows);
     }).pipe(Effect.provide(platform))
 );
 
@@ -221,7 +222,7 @@ it.effect(
             const second = yield* (yield* site.bind("timers", after)).get({ user: "publisher" });
             yield* second.backend.applyAction(start("current", 2));
             const label = Effect.map(
-                second.backend.query(objectSubset("Preference")),
+                readObjects(second.backend, objectSubset("Preference")),
                 (r) => r.rows[0]!.value.label
             );
             yield* TestClock.adjust(61_000);
@@ -276,7 +277,7 @@ it.effect(
             });
             yield* site.deploy("people", employees(false), installer);
             const { backend } = yield* open;
-            const { rows } = yield* backend.query(objectSubset("Employee"));
+            const { rows } = yield* readObjects(backend, objectSubset("Employee"));
             expect(rows.map((row) => row.key).sort()).toEqual(["a", "b", "c"]);
             expect(rows.find((row) => row.key === "b")?.value).toMatchObject({
                 managers: [{ account: "c" }],
@@ -307,7 +308,9 @@ it.effect(
             const site = yield* host;
             yield* site.deploy("staff", build(staff), installer);
             const open = (yield* site.bind("staff", directory)).get({ user: "publisher" });
-            const query = Effect.flatMap(open, ({ backend }) => backend.query(objectSubset("Employee")));
+            const query = Effect.flatMap(open, ({ backend }) =>
+                readObjects(backend, objectSubset("Employee"))
+            );
             expect((yield* query).rows).toHaveLength(2);
             const dangling = implementation(directory, {
                 objects: { Employee: [{ id: "z", managers: [{ account: "a" }] }] },
@@ -329,7 +332,7 @@ it.effect(
             yield* site.deploy("jobs", configuration("first", 1), installer);
             const initial = yield* (yield* site.bind("jobs", ontology)).get({ user: "publisher" });
             yield* initial.backend.applyAction(output);
-            const prior = (yield* initial.backend.query(objectSubset("Job"))).rows[0]!.value.timer;
+            const prior = (yield* readObjects(initial.backend, objectSubset("Job"))).rows[0]!.value.timer;
             yield* TestClock.adjust(20_000);
             const after = s.ontology({
                 id: "maintenance",
@@ -382,10 +385,12 @@ it.effect(
                 installer
             );
             const current = yield* (yield* site.bind("jobs", after)).get({ user: "publisher" });
-            expect((yield* current.backend.query(objectSubset("Timer"))).rows[0]!.value.wake).toEqual(prior);
-            const outputLabel = current.backend
-                .query(objectSubset("Preference"))
-                .pipe(Effect.map(({ rows }) => rows.find((r) => r.key === "output")?.value.label));
+            expect((yield* readObjects(current.backend, objectSubset("Timer"))).rows[0]!.value.wake).toEqual(
+                prior
+            );
+            const outputLabel = readObjects(current.backend, objectSubset("Preference")).pipe(
+                Effect.map(({ rows }) => rows.find((r) => r.key === "output")?.value.label)
+            );
             yield* TestClock.adjust(39_999);
             expect(yield* outputLabel).toBe("idle");
             yield* TestClock.adjust(1);

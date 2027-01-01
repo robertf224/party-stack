@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryData } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
@@ -25,7 +26,7 @@ const decode = Schema.decodeUnknownSync(
     )
 );
 const read = Effect.fnUntraced(function* (view: BoundOntology) {
-    return decode(requests.unwrap(yield* view.backend.query(requests.document)));
+    return decode(requests.unwrap(yield* queryData(view.backend, requests.document)));
 });
 
 const request = { name: "request", id: "request", parameters: {} };

@@ -52,7 +52,7 @@ Set `outbox.maxConcurrentActions` on a replica to overlap independent actions. T
 
 Owned views and workflow waits can share incremental state across equivalent read grants. Each delivery retains its own user, approval and progress.
 
-Use schema types in module imports and exports. An installer can read `module(...).ir`, check field values with `checkModuleInputs`, and inspect a packaged implementation with `releaseInterface`. `s.egressReference()` accepts a grant and `s.egressReference({ methods, pathPrefix })` further restricts it. `egress("https://example.com/api")` grants GET under that path on an approved platform. Durable Object endpoints now accept grants used only by action types.
+Use schema types in module imports and exports. An installer can read `module(...).ir`, check field values with `checkModuleInputs`, and inspect a packaged implementation with `releaseInterface`. `s.egressReference()` describes a network import. Set its origin, path, methods and WebSocket permission together at the point that supplies the grant. `egress("https://example.com/api")` grants GET under that path on an approved platform. Durable Object endpoints now accept grants used only by action types.
 
 Open one `makeFoundryAdapter` per connection and authorization scope. Hosted parameterized adapters share activations within that scope. Its dynamic definition and backend factory share a request budget and demand-driven WebSocket. A hosted Connect service can sign WebSocket subprotocols. Use `workerWebSocket()` on Workers. Isolated functions and adapters can use the same scoped message channel as trusted code. Each consumed stream item renews the callback budget. Pending calls, response bodies and open handles remain bounded.
 
@@ -76,7 +76,7 @@ The workflows package compiles control flow into private module actions. The sub
 
 Declare a runtime signature with `module({ imports, exports })`. Supply its named outputs to `provide` and deploy the matching `build({ exports })` package with `for: { deployment }`. Use `moduleReference(signature)` on an object or action parameter and `instantiate(provider, inputs)` in an action to get the named ontology references. Each call shares its inputs and instance ID across the selected outputs. Keep `createOntology` for fixed providers. The application fixes the contracts and grants. A customer package runs in an isolated executor, with access checked against both installations on every use.
 
-A named export can infer the dynamic adapter ID with `{ exports: { crm: adapter(handler, options) } }`. Customer packages can include private dependencies and receive separately approved packages through module references. Each installation pins its consumer and checks the full chain on use. Network access must come from declared inputs. Use `egressAccessModule` from `@party-stack/ontology/module` to let reviewers approve and revoke access to a tenant destination.
+A named export can infer the dynamic adapter ID with `{ exports: { crm: adapter({ imports, run }) } }`. Customer packages can include private dependencies and receive separately approved packages through module references. Each installation pins its consumer and checks the full chain on use. Network access must come from declared inputs. Use `egressAccessModule` from `@party-stack/ontology/module` to let reviewers approve and revoke access to a tenant destination.
 
 Retire private instance inputs transactionally when the last stored reference disappears. Copies, moves and rollback preserve live instances. On first open, existing records are matched against the current objects. The storage helper `beforeCommitBatch` groups work across writers in the same transaction.
 
@@ -85,3 +85,7 @@ A deployment graph can export an HTTP router. Locks, graph verification and inst
 Use `caseWhen` in atomic edits or program bodies. Use `call` for both scalar and streaming signatures. Replace `forEach(selection, { actionType })` with a callback over the selected row. Commands inside it can use that row and earlier results. A private `receive.completed` action can store the final typed output.
 
 An external action provider can declare `receipts: { sourceId, resultRetentionMs }` when the destination enforces idempotency. A lost reply can then be recovered with the original key within the verified window.
+
+Use `execute(document, settings)` for every backend read, including groups and projections. It returns `{ data, coverage? }`. A read retaining complete objects must supply the corresponding row keys and completeness evidence. An adapter may decline a plan before executing it. Delivery acknowledgements belong to the live query that produced them. SDK queries still return the selected data.
+
+Handlers receive the effective `user` and remaining `session` separately. Use `env` for named imports and `provide` to bind them, including adapter dependencies. A handler with explicit transactions can track its original `caller`. If an external request succeeds and a later edit conflicts, verify the external outcome before resubmitting.

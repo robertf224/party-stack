@@ -1,4 +1,4 @@
-import { queryHandler, type BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import { type BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import {
     deploy,
     type DeployOptions,
@@ -211,10 +211,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
             sourceId: owner.sourceId,
             supportsIdempotency: owner.supportsIdempotency,
             actionCapabilities: owner.actionCapabilities,
-            query: queryHandler(
-                (query, options) => authorized((b) => b.query(query, options)),
-                (selection, options) => authorized((b) => b.query(selection, options))
-            ),
+            execute: (query, options) => authorized((b) => b.execute(query, options)),
             applyAction: (request) => authorized((b) => b.applyAction(request)),
             streamFunction: (name, args) =>
                 Stream.unwrap(

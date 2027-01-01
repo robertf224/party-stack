@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -102,8 +103,8 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
                 ),
                 { concurrency: "unbounded" }
             );
-            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(5);
-            expect((yield* backend.query(objectSubset("Audit"))).rows).toHaveLength(5);
+            expect((yield* readObjects(backend, objectSubset("Counter"))).rows[0]?.value.count).toBe(5);
+            expect((yield* readObjects(backend, objectSubset("Audit"))).rows).toHaveLength(5);
             expect(
                 Result.isFailure(
                     yield* Effect.result(
@@ -111,7 +112,7 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
                     )
                 )
             ).toBe(true);
-            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(5);
+            expect((yield* readObjects(backend, objectSubset("Counter"))).rows[0]?.value.count).toBe(5);
         }).pipe(Effect.scoped)
     );
 });
@@ -197,7 +198,7 @@ test("action null clears optional properties while omitted inputs preserve exist
                 name: "create",
                 parameters: { id: "one", label: null },
             });
-            expect((yield* backend.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+            expect((yield* readObjects(backend, objectSubset("Note"))).rows[0]?.value).toEqual({
                 id: "one",
                 label: undefined,
                 payload: null,
@@ -208,13 +209,13 @@ test("action null clears optional properties while omitted inputs preserve exist
                 parameters: { note: "one", label: "Present" },
             });
             yield* backend.applyAction({ id: "omit", name: "update", parameters: { note: "one" } });
-            expect((yield* backend.query(objectSubset("Note"))).rows[0]?.value.label).toBe("Present");
+            expect((yield* readObjects(backend, objectSubset("Note"))).rows[0]?.value.label).toBe("Present");
             yield* backend.applyAction({
                 id: "clear",
                 name: "update",
                 parameters: { note: "one", label: null },
             });
-            expect((yield* backend.query(objectSubset("Note"))).rows[0]?.value.label).toBeUndefined();
+            expect((yield* readObjects(backend, objectSubset("Note"))).rows[0]?.value.label).toBeUndefined();
         }).pipe(Effect.scoped)
     );
 });

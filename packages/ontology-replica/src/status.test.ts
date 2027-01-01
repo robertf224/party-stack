@@ -1,4 +1,4 @@
-import { makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, ilike, evaluateQuery } from "@party-stack/ontology-storage";
@@ -98,7 +98,7 @@ test("network and connection state remain independent and either can pause remot
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
                         executeFunction: () => Effect.void,
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.gen(function* () {
                                 loads++;
                                 const failed = failAuthentication;
@@ -116,7 +116,8 @@ test("network and connection state remain independent and either can pause remot
                                         message: "Sign in again.",
                                     });
                                 return { complete: true, rows: [{ key: "one", value: { id: "one" } }] };
-                            }),
+                            })
+                        ),
                         applyAction: (request) =>
                             Effect.sync(() => {
                                 writes++;
@@ -279,7 +280,7 @@ test("inspection streams do not acquire demand, and record live loads, failures,
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.gen(function* () {
                                 requests++;
                                 yield* Deferred.succeed(entered, undefined);
@@ -304,7 +305,8 @@ test("inspection streams do not acquire demand, and record live loads, failures,
                                     },
                                     rows: [{ key: "one", value: { id: "one" } }],
                                 };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 const updates: ReplicaStatus[] = [];
@@ -402,13 +404,14 @@ test("watch-maintained whole-collection coverage explains search reuse without a
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
                         watch: () => Effect.succeed(Stream.never),
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.sync(() => {
                                     requests++;
                                     return { rows: evaluateQuery(rows, subset.query ?? {}), complete: true };
                                 })
-                            ),
+                            )
+                        ),
                     }),
                 });
                 const all = yield* Scope.make();
@@ -467,13 +470,14 @@ test.each([true, false])(
                             applyAction: () => Effect.die("Unexpected invocation"),
                             executeFunction: () => Effect.void,
                             watch: () => Effect.succeed(Stream.never),
-                            scan: (request) =>
+                            execute: objectExecutor((request) =>
                                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                     Effect.sync(() => {
                                         requests.push(subset.query?.where);
                                         return { rows: evaluateQuery(rows, subset.query ?? {}), complete };
                                     })
-                                ),
+                                )
+                            ),
                         }),
                     });
                     const broad = { objectType: "Item", query: { where: ilike(field("id"), "hi%") } };
@@ -536,11 +540,12 @@ test("configured subset polling invalidates coverage on its interval and stops w
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: 1000 }),
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.sync(() => {
                                 requests++;
                                 return { rows: [{ key: "one", value: { id: "one" } }], complete: true };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 const scope = yield* Scope.make();
@@ -589,11 +594,12 @@ test("disabled polling revalidates expired coverage on demand without claiming a
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: false }),
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.sync(() => {
                                 requests++;
                                 return { rows: [{ key: "one", value: { id: "one" } }], complete: true };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 yield* replica.demand({ objectType: "Item" });
@@ -629,14 +635,15 @@ test("load history stays bounded and cancellation does not leave running diagnos
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.gen(function* () {
                                 if (hang) {
                                     yield* Deferred.succeed(entered, undefined);
                                     return yield* Effect.never;
                                 }
                                 return { complete: false, rows: [] };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 const lease = yield* Scope.make();
@@ -726,11 +733,12 @@ test("an explicit checkpoint fails for a signed-out connection without contactin
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
                         executeFunction: () => Effect.void,
-                        scan: () =>
+                        execute: objectExecutor(() =>
                             Effect.sync(() => {
                                 loads++;
                                 return { complete: true, rows: [] };
-                            }),
+                            })
+                        ),
                         applyAction: (request) =>
                             Effect.succeed({
                                 operationId: request.id,

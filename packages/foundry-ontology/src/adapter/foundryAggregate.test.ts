@@ -7,7 +7,7 @@ import { createFoundryCodec } from "./foundryCodec.js";
 import { structFields } from "./structFields.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AggregateQuery } from "@party-stack/ontology-storage";
 
 const mocks = vi.hoisted(() => ({ aggregate: vi.fn() }));
 vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectSets: { aggregate: mocks.aggregate } }));
@@ -70,8 +70,7 @@ const options = {
     decodeValue: codec.decodeValue,
 };
 const row = (...path: string[]) => q.field("row", ...path);
-const subset = (parts: Partial<AggregateSubset>): AggregateSubset => ({
-    from: { source: { objectType: "Visit" }, binding: "row" },
+const subset = (parts: Partial<AggregateQuery>): AggregateQuery => ({
     keys: [],
     measures: [],
     accuracy: "exact",

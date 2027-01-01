@@ -1,5 +1,11 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    queryData,
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
@@ -65,7 +71,7 @@ const directory: BackendAdapter = {
                 name: "atlas",
                 supportsIdempotency: false,
                 sourceId: partition.namespace,
-                scan: (selection) =>
+                execute: objectExecutor((selection) =>
                     compileObjectSubset(atlas, selection).pipe(
                         Effect.map(({ query }) => ({
                             complete: true,
@@ -77,7 +83,8 @@ const directory: BackendAdapter = {
                                 query ?? {}
                             ),
                         }))
-                    ),
+                    )
+                ),
                 applyAction: () => Effect.die("unexpected action"),
                 executeFunction: () => Effect.die("unexpected function"),
             })
@@ -103,13 +110,14 @@ it.live(
                             ir: tile,
                             networks: [],
                             supportsIdempotency: false,
-                            scan: (request) =>
+                            execute: objectExecutor((request) =>
                                 compileObjectSubset(tile, request).pipe(
                                     Effect.map(({ query }) => ({
                                         rows: evaluateQuery([row], query ?? {}),
                                         complete: true,
                                     }))
-                                ),
+                                )
+                            ),
                             applyAction: () => Effect.die("unexpected action"),
                             executeFunction: () => Effect.die("unexpected function"),
                         });
@@ -143,7 +151,7 @@ it.live(
                                         ],
                                         (coordinate) =>
                                             Effect.gen(function* () {
-                                                const result = yield* index.backend.query({
+                                                const result = yield* queryData(index.backend, {
                                                     select: [
                                                         sub("rows", {
                                                             from: {
@@ -170,7 +178,8 @@ it.live(
                                                         retryable: false,
                                                     });
                                                 const view = yield* index.open(ref);
-                                                return (yield* view.backend.query(markers)).rows[0]!.value;
+                                                return (yield* readObjects(view.backend, markers)).rows[0]!
+                                                    .value;
                                             }),
                                         { concurrency: "unbounded" }
                                     );

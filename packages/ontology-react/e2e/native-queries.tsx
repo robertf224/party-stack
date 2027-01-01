@@ -1,5 +1,10 @@
 import { createOntologyReplica, Type, type OntologyIR } from "@party-stack/ontology";
-import { makeOntologyBackend, watchObjects, BackendError } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    watchObjects,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { Effect, Stream, Queue } from "effect";
 import {
@@ -63,7 +68,7 @@ const backend = makeOntologyBackend({
     supportsIdempotency: true,
     applyAction: () => Effect.die("Unexpected action"),
     executeFunction: () => Effect.die("Unexpected function"),
-    scan: (request) =>
+    execute: objectExecutor((request) =>
         Effect.gen(function* () {
             const where = request.where;
             const group = String(
@@ -104,7 +109,8 @@ const backend = makeOntologyBackend({
                     value: { id: id(i), group, label: id(i) },
                 })),
             };
-        }),
+        })
+    ),
     watch: watchObjects((request) =>
         Effect.gen(function* () {
             const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();

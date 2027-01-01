@@ -1,6 +1,6 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
+import { queryData, readObjects, BackendError, projectBackendError } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -77,8 +77,8 @@ test("binding an endpoint skips hashing the owner and separates replacements in 
                 backend = second;
                 const b = yield* open();
                 expect(b).not.toBe(a);
-                expect(yield* a.options.backend!.query(query)).toEqual({ issues: [{ id: "first" }] });
-                expect(yield* b.options.backend!.query(query)).toEqual({ issues: [{ id: "second" }] });
+                expect(yield* queryData(a.options.backend!, query)).toEqual({ issues: [{ id: "first" }] });
+                expect(yield* queryData(b.options.backend!, query)).toEqual({ issues: [{ id: "second" }] });
                 backend = first;
                 expect(yield* open()).toBe(a);
             })
@@ -150,8 +150,8 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                         ontology: "issues",
                     }).pipe(Effect.flatMap((server) => server.ontology()));
                     expect(first.sourceId).not.toBe(second.sourceId);
-                    expect(yield* first.backend.query(query)).toEqual({ issues: [{ id: "connect" }] });
-                    expect(yield* second.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
+                    expect(yield* queryData(first.backend, query)).toEqual({ issues: [{ id: "connect" }] });
+                    expect(yield* queryData(second.backend, query)).toEqual({ issues: [{ id: "issues" }] });
                     const unknown = yield* Effect.result(
                         makeOntologyHttpClient({
                             url: "https://ontology.test/rpc",
@@ -177,7 +177,7 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(watching);
                     expect(active).toBe(1);
-                    expect(yield* second.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
+                    expect(yield* queryData(second.backend, query)).toEqual({ issues: [{ id: "issues" }] });
                     expect(active).toBe(1);
                     yield* Fiber.interrupt(watcher);
                     yield* Effect.promise(() => vi.waitFor(() => expect(active).toBe(0)));
@@ -228,12 +228,14 @@ test("routing resolves a replacement native owner while an old subscription is s
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(started);
                     current = { ...next, watch: original.watch };
-                    expect(yield* Effect.result(client.backend.query(query))).toMatchObject({
+                    expect(yield* Effect.result(queryData(client.backend, query))).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "SourceMismatch" },
                     });
                     const replacement = yield* transport.ontology();
-                    expect(yield* replacement.backend.query(query)).toEqual({ issues: [{ id: "next" }] });
+                    expect(yield* queryData(replacement.backend, query)).toEqual({
+                        issues: [{ id: "next" }],
+                    });
                     yield* Fiber.interrupt(watcher);
                 }).pipe(
                     Effect.provide(FetchHttpClient.layer),
@@ -286,13 +288,13 @@ test("one worker routes ordinary clients and download controls to the selected r
                 yield* Effect.scoped(
                     Effect.gen(function* () {
                         const other = yield* root.ontology("other");
-                        expect(yield* other.backend.query(query)).toEqual({ issues: [{ id: "other" }] });
+                        expect(yield* queryData(other.backend, query)).toEqual({ issues: [{ id: "other" }] });
                     })
                 );
-                expect(yield* client.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
+                expect(yield* queryData(client.backend, query)).toEqual({ issues: [{ id: "issues" }] });
                 expect(client.systemBackend).toBeDefined();
                 const downloads = yield* client.systemBackend!;
-                expect((yield* downloads.query(objectSubset("Pin"))).rows).toEqual([]);
+                expect((yield* readObjects(downloads, objectSubset("Pin"))).rows).toEqual([]);
                 yield* downloads.applyAction({
                     id: "download",
                     name: "updatePins",
@@ -301,7 +303,7 @@ test("one worker routes ordinary clients and download controls to the selected r
                 expect(yield* replica.demand.pins.list).toMatchObject([
                     { name: "issues", attachments: "none" },
                 ]);
-                expect((yield* downloads.query(objectSubset("Pin"))).rows).toHaveLength(1);
+                expect((yield* readObjects(downloads, objectSubset("Pin"))).rows).toHaveLength(1);
                 yield* downloads.applyAction({
                     id: "clear",
                     name: "updatePins",
@@ -359,9 +361,9 @@ test("a shared HTTP client selects static and parameter routes without mixing co
                     expect(
                         yield* Effect.all(
                             [
-                                first.backend.query(query),
-                                second.backend.query(query),
-                                special.backend.query(query),
+                                queryData(first.backend, query),
+                                queryData(second.backend, query),
+                                queryData(special.backend, query),
                             ],
                             { concurrency: "unbounded" }
                         )
@@ -514,7 +516,9 @@ test("a route that fails to open is opened again by the next request, not served
                 expect(opens).toBe(1);
                 // The next request opens the route again, and that success is kept.
                 const bound = yield* server.bind("issues/one");
-                expect(yield* bound.options.backend!.query(query)).toEqual({ issues: [{ id: "retry" }] });
+                expect(yield* queryData(bound.options.backend!, query)).toEqual({
+                    issues: [{ id: "retry" }],
+                });
                 yield* server.bind("issues/one");
                 expect(opens).toBe(2);
             })
@@ -706,7 +710,9 @@ test("inferred route parameters preserve Effect service requirements", async () 
             Effect.gen(function* () {
                 const server = yield* open;
                 const bound = yield* server.bind("issues/one");
-                expect(yield* bound.options.backend!.query(query)).toEqual({ issues: [{ id: "one-label" }] });
+                expect(yield* queryData(bound.options.backend!, query)).toEqual({
+                    issues: [{ id: "one-label" }],
+                });
             }).pipe(Effect.provideService(Label, "label"))
         )
     );
@@ -861,7 +867,7 @@ test("subscriptions on a shared worker client do not starve ordinary calls", asy
                     { discard: true }
                 );
                 yield* Deferred.await(ready).pipe(Effect.timeout("3 seconds"));
-                expect(yield* (yield* root.ontology()).backend.query(query)).toEqual({
+                expect(yield* queryData((yield* root.ontology()).backend, query)).toEqual({
                     issues: [{ id: "shared" }],
                 });
             })

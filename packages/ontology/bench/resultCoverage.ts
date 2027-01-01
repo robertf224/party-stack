@@ -3,7 +3,7 @@
 // Same grouped query as operatorRestart, now at the edge of two separate
 // SQLite stores. Compare every delivery with an independent authority scan.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
-import { liveQueryHandler } from "@party-stack/ontology-backend";
+import { queryData, liveQueryHandler } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { queryMaterializer, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -74,7 +74,7 @@ const run = Effect.gen(function* () {
         const answers = yield* Effect.all(next);
         const ms = Number((performance.now() - start).toFixed(2));
         const statements = Array.from(stats.values()).reduce((n, v) => n + v.count, 0);
-        const expected = ordered((yield* owned.query(document)).sites);
+        const expected = ordered((yield* queryData(owned, document)).sites);
         for (const answer of answers) ok(equalValues(expected, ordered(answer)));
         equal(patches[i], i ? 2 : 25);
         results.push({ ms, statements });

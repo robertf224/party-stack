@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
@@ -97,9 +98,9 @@ test.each([
                         expect(after?.settings).toEqual(expected);
                     });
                     yield* backend.applyAction({ id: "edit", name: "edit", parameters: {} });
-                    expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toEqual(
-                        expected
-                    );
+                    expect(
+                        (yield* readObjects(backend, objectSubset("Task"))).rows[0]?.value.settings
+                    ).toEqual(expected);
                 })
             )
         );
@@ -117,7 +118,9 @@ test("invalid structural paths fail without publishing partial writes", async ()
                     (yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} })))
                         ._tag
                 ).toBe("Failure");
-                expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toBeUndefined();
+                expect(
+                    (yield* readObjects(backend, objectSubset("Task"))).rows[0]?.value.settings
+                ).toBeUndefined();
             })
         )
     );
@@ -135,7 +138,9 @@ test("concurrent Promise creates serialize their existence check and roll back a
                 expect(
                     yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} }))
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "Conflict" } });
-                expect((yield* backend.query(objectSubset("Task"))).rows.map((r) => r.key)).toEqual(["one"]);
+                expect((yield* readObjects(backend, objectSubset("Task"))).rows.map((r) => r.key)).toEqual([
+                    "one",
+                ]);
             })
         )
     );

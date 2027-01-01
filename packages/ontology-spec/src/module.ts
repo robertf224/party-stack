@@ -1,10 +1,4 @@
-import {
-    checkedGrants,
-    checkedEgressLimits,
-    type FunctionEgress,
-    type EgressBinding,
-    type EgressRequirement,
-} from "./egress.js";
+import { type FunctionEgress, type EgressRequirement } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import {
@@ -15,7 +9,7 @@ import {
 } from "./subscriptions.js";
 import type { ActionTransaction, StateActionContext } from "./action.js";
 import type { TypedOntology } from "./author.js";
-import type { FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
+import type { HandlerEnvironment, FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
 import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression, TypeDef } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
@@ -265,9 +259,11 @@ export type FunctionHandlers<
 /** Reads see the same authorized snapshot as the action. Only the owner
  * validates and applies the returned edits. No storage or network handle crosses
  * the execution boundary. */
-export interface ActionContext<O extends OntologyDefinition> {
-    readonly context: Readonly<NonNullable<O["context"]>>;
-    readonly ontology: Pick<OntologyClient<O>, "query" | "context"> & {
+export interface ActionContext<O extends OntologyDefinition> extends HandlerEnvironment<
+    O,
+    Readonly<Record<never, never>>
+> {
+    readonly ontology: Pick<OntologyClient<O>, "query"> & {
         readonly effect: Pick<EffectOntologyClient<O>, "query">;
     };
 }
@@ -350,7 +346,7 @@ export type InlineActionSource = Omit<StateAccess, "afterCommit"> & {
     readonly run: (...args: never[]) => unknown;
     readonly afterCommit?: (...args: never[]) => unknown;
 };
-type Grants = Readonly<Record<string, EgressBinding | EgressRequirement>>;
+type Grants = Readonly<Record<string, EgressRequirement>>;
 type FunctionImports = Readonly<Record<string, unknown>>;
 type GrantNames<G extends FunctionImports> = { [K in keyof G]: readonly (keyof G[K] & string)[] };
 type Sources<IR extends OntologyIR, I extends ModuleImports, G extends FunctionImports> =
@@ -403,8 +399,7 @@ type GrantKeys<G, T> = G extends object
 type DeclaredGrants<M, T, K extends string> = [GrantKeys<HandlerImports<M>, T>] extends [never]
     ? {}
     : { readonly [P in K]: Readonly<Record<GrantKeys<HandlerImports<M>, T>, T>> };
-type DefinedModule<M> = DeclaredGrants<M, EgressBinding, "bindings"> &
-    DeclaredGrants<M, EgressRequirement, "parameters"> &
+type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> &
     (keyof ImportsOf<M> extends never ? {} : { readonly egress: GrantNames<ImportsOf<M>> }) & {
         [K in keyof M]: K extends "objects"
             ? M[K] extends ModuleObjects
@@ -494,7 +489,6 @@ export function implementation<IR extends OntologyIR>(
     const module = { ...parts, ontology: target } as SourceModule<IR>;
     if ("egress" in module) throw new TypeError("Declare imports on the function that uses them.");
     const { indexes, objects: declarations, actionTypes, ...rest } = module;
-    const bindings: Record<string, EgressBinding> = Object.create(null);
     const parameters: Record<string, EgressRequirement> = Object.create(null);
     const permissions: Record<string, readonly string[]> = Object.create(null);
     for (const [name, spec] of Object.entries(module.functions ?? {})) {
@@ -507,29 +501,16 @@ export function implementation<IR extends OntologyIR>(
         const names = Object.keys(imports).sort();
         if (!names.length) throw new TypeError("Expected an import.");
         for (const [slot, grant] of Object.entries(imports)) {
-            // A function or action sees the same capability either way. A
-            // concrete grant binds at build time, a reference binds at open.
-            const ref = grant && typeof grant === "object" && "ir" in grant;
-            if (ref && (grant.ir.kind !== "egressReference" || !slot.trim() || slot.trim() !== slot))
-                throw new TypeError("Expected an egress reference import.");
-            const value = ref
-                ? { ir: grant.ir, limits: checkedEgressLimits(grant.limits) }
-                : checkedGrants({ [slot]: grant })[slot]!;
-            const prior = bindings[slot] ?? parameters[slot];
             if (
-                prior &&
-                (JSON.stringify(prior) !== JSON.stringify(value) ||
-                    ("handler" in prior &&
-                        prior.handler &&
-                        "run" in prior.handler &&
-                        (!("handler" in value) ||
-                            !value.handler ||
-                            !("run" in value.handler) ||
-                            value.handler.run !== prior.handler.run)))
+                !slot.trim() ||
+                slot.trim() !== slot ||
+                !grant ||
+                typeof grant !== "object" ||
+                "limits" in grant ||
+                grant.ir?.kind !== "egressReference"
             )
-                throw new TypeError("Ambiguous function import " + slot);
-            if ("ir" in value) parameters[slot] = value;
-            else bindings[slot] = value;
+                throw new TypeError("Expected an egress reference import. Supply it with provide().");
+            parameters[slot] = { ir: grant.ir };
         }
         return names;
     }
@@ -577,7 +558,6 @@ export function implementation<IR extends OntologyIR>(
             ),
             egress: permissions,
         }),
-        ...(Object.keys(bindings).length && { bindings }),
         ...(Object.keys(parameters).length && { parameters }),
         ...(normalized && { indexes: normalized }),
         ...(objects && { objects }),

@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { providerEnvironment } from "@party-stack/ontology-host/projection";
 import { guestAction } from "@party-stack/ontology-storage/module";
@@ -36,7 +37,8 @@ export class HostedPad extends DurableObject<unknown> {
                                                 const view = yield* open(
                                                     (notes as OntologyReference | undefined) ?? env.upstream
                                                 );
-                                                const { rows } = yield* view.backend.query(
+                                                const { rows } = yield* readObjects(
+                                                    view.backend,
                                                     objectSubset("Line")
                                                 );
                                                 return rows.map(({ value }) => value.text);
@@ -60,7 +62,7 @@ export class HostedPad extends DurableObject<unknown> {
             Effect.scoped(
                 Effect.gen(function* () {
                     const view = yield* openExport(workflowOntology, user);
-                    const snapshot = yield* view.backend.query(objectSubset("WorkflowRun"));
+                    const snapshot = yield* readObjects(view.backend, objectSubset("WorkflowRun"));
                     return snapshot.rows.map(({ value }) => String(value.status));
                 })
             )

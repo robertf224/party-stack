@@ -1,4 +1,3 @@
-import { checkedEgressLimits, type EgressLimits, type EgressRequirement } from "./egress.js";
 import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { moduleReferenceType, referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
@@ -6,6 +5,7 @@ import { atomicProgram, createFor, type ObjectParameter, type UserReference } fr
 import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
 import type { ModuleReference, ModuleSignature } from "./composition.js";
+import type { EgressRequirement } from "./egress.js";
 import type { ObjectEdit } from "./ir/generated/types.js";
 import type {
     ActionParameterDef,
@@ -109,16 +109,15 @@ export function ontologyReference(target?: OntologyIR) {
     return { ...value<v.OntologyReference>(ir), ir, ...(target && { target }) };
 }
 
-/** On an object, name the issuing slot. On a module or adapter, the import
- * name supplies the slot. Optional use-site limits belong only on imports. */
+/** On an object, name the issuing slot. On an import the field name
+ * supplies the slot. Network policy belongs to the issued grant. */
 export function egressReference<const N extends string = "egress">(
     name?: N
-): Value<v.EgressReference<N>> & EgressRequirement;
-export function egressReference(limits: EgressLimits): EgressRequirement;
-export function egressReference(name?: string | EgressLimits) {
-    const ir = IRType.egressReference({ egress: typeof name === "string" ? name : "egress" });
-    if (name !== undefined && typeof name !== "string") return { ir, limits: checkedEgressLimits(name) };
-    return { ...value<v.EgressReference>(ir), ir, limits: Object.freeze({}) };
+): Value<v.EgressReference<N>> & EgressRequirement {
+    if (name !== undefined && (typeof name !== "string" || !name.trim() || name !== name.trim()))
+        throw new TypeError("Expected an egress slot name.");
+    const ir = IRType.egressReference({ egress: name ?? "egress" });
+    return { ...value<v.EgressReference<N>>(ir), ir };
 }
 /** Keep the target in the type so a declared account can be looked up in a program. */
 type Target<N extends string> = {

@@ -1,4 +1,4 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { inputPath } from "@party-stack/ontology-spec";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
@@ -514,7 +514,7 @@ const simulate = (
                 }),
                 executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         // The first primary-key list request after a commit is its read-back.
@@ -553,7 +553,8 @@ const simulate = (
                             yield* Deferred.await(held);
                         }
                         return { complete: true, rows: early ?? read() };
-                    }).pipe(track),
+                    }).pipe(track)
+                ),
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         const id = String(request.parameters.id);
@@ -616,14 +617,15 @@ const simulate = (
                                   supportsIdempotency: false,
                                   executeFunction: () => Effect.void,
                                   applyAction: () => Effect.die("unexpected"),
-                                  scan: () =>
+                                  execute: objectExecutor(() =>
                                       Effect.succeed({
                                           complete: true,
                                           rows: [...server.values()].map((value) => ({
                                               key: value.id,
                                               value,
                                           })),
-                                      }),
+                                      })
+                                  ),
                               }),
                               startSync: false,
                               objectCacheGc: false,

@@ -1,4 +1,4 @@
-import { BackendError, EncryptedValueSchema } from "@party-stack/ontology-backend";
+import { queryData, BackendError, EncryptedValueSchema } from "@party-stack/ontology-backend";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Effect, Schema } from "effect";
@@ -48,7 +48,7 @@ export const connectionAccessToken = Effect.fn("Connect.accessToken")(function* 
             message: "Connection property decryption is unavailable.",
         });
     const read = Effect.fnUntraced(function* () {
-        const result = yield* backend.query({
+        const result = yield* queryData(backend, {
             select: [
                 q.sub("connections", {
                     from: { source: { objectType: "OAuthConnection" }, binding: "connection" },

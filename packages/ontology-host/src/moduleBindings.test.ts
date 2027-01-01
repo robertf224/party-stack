@@ -1,7 +1,8 @@
+import { it } from "@effect/vitest";
 // Prepare the real guest bundle at test collection. The checks below time the
 // installation and admission paths, independently of the nested Vite build.
 import "./guestSource.js";
-import { it } from "@effect/vitest";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -36,7 +37,7 @@ const directory = s.ontology({
 });
 const inputs = {
     version: s.string(),
-    api: s.egressReference({ methods: ["GET"], pathPrefix: "/directory" }),
+    api: s.egressReference(),
 };
 const slot = module({ imports: inputs, exports: { ontology: directory } });
 const app = s.ontology({
@@ -89,7 +90,7 @@ const catalog = (version = "1.0.0") =>
         )
     );
 const code = { javascript: "export default () => {}" };
-const vendor = build(adapter(directory, code, { imports: inputs }));
+const vendor = build(adapter(directory, { imports: inputs, run: code }));
 const installer = session("admin");
 const target = { ...installer, for: { deployment: "directory-app" } };
 const platform = Platform.layer(MemoryRuntime.layer, {
@@ -114,16 +115,19 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                         ...p.executor!,
                         invoke: (_code, _method, value, dispatch) =>
                             Effect.gen(function* () {
-                                const { env, context, parentObject, operation } = wire.decode(value) as {
+                                const { env, user, session, parentObject, operation } = wire.decode(
+                                    value
+                                ) as {
                                     env: { version: string };
-                                    context: { user: string };
+                                    user: string;
+                                    session: Record<string, unknown>;
                                     parentObject: unknown;
                                     operation: { kind: string };
                                 };
                                 expect(env).toEqual({ api: { egress: "api" }, version: env.version });
-                                expect(context).toEqual({ user: context.user });
+                                expect(session).toEqual({});
                                 expect(parentObject).toBeNull();
-                                const id = context.user + "/" + env.version;
+                                const id = user + "/" + env.version;
                                 if (operation.kind === "open") {
                                     const handle = yield* dispatch!(
                                         wire.encode({ kind: "egress", port: 0, slot: "api" })
@@ -146,7 +150,10 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                                     return wire.encode({ watches: [false] });
                                 }
                                 expect(operation.kind).toBe("query");
-                                return wire.encode({ complete: true, rows: [{ key: id, value: { id } }] });
+                                return wire.encode({
+                                    data: { rows: [{ value: { id } }] },
+                                    coverage: { complete: true, keys: [id] },
+                                });
                             }),
                     },
                 }))
@@ -177,8 +184,9 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                             upstream: compose({
                                 ontology: directory,
                                 imports: {
-                                    service: adapter(local, code, {
+                                    service: adapter(local, {
                                         imports: extra ? { ...inputs, secret: s.string() } : inputs,
+                                        run: code,
                                     }),
                                 },
                             }),
@@ -210,7 +218,8 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                         deployment: { name, release, generation },
                     },
                 });
-            const { rows } = yield* alice.backend.query(
+            const { rows } = yield* queryData(
+                alice.backend,
                 objectDocument(objectSubset("Source"), ["id", "data"])
             );
             const references = new Map(
@@ -220,14 +229,14 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
             const first = references.get("one")!;
             const scope = yield* Scope.make();
             const opened = yield* Scope.provide(alice.open(first), scope);
-            expect((yield* opened.backend.query(people)).rows[0]?.key).toBe("alice/one");
+            expect((yield* readObjects(opened.backend, people)).rows[0]?.key).toBe("alice/one");
             const again = yield* alice.open(first);
             yield* Scope.close(scope, Exit.void);
-            expect((yield* again.backend.query(people)).rows[0]?.key).toBe("alice/one");
+            expect((yield* readObjects(again.backend, people)).rows[0]?.key).toBe("alice/one");
             const second = yield* alice.open(references.get("two")!);
-            expect((yield* second.backend.query(people)).rows[0]?.key).toBe("alice/two");
+            expect((yield* readObjects(second.backend, people)).rows[0]?.key).toBe("alice/two");
             const bob = yield* (yield* application.get({ user: "bob" })).open(first);
-            expect((yield* bob.backend.query(people)).rows[0]?.key).toBe("bob/one");
+            expect((yield* readObjects(bob.backend, people)).rows[0]?.key).toBe("bob/one");
             expect(opens).toEqual(["alice/one", "alice/two", "bob/one"]);
             yield* alice.backend.applyAction({
                 id: "revoke",
@@ -235,7 +244,7 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                 parameters: { account: "account" },
             });
             for (const saved of [again, second, bob])
-                expect(yield* Effect.isFailure(saved.backend.query(people))).toBe(true);
+                expect(yield* Effect.isFailure(readObjects(saved.backend, people))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
 it.effect(
@@ -250,24 +259,13 @@ it.effect(
             );
             expect(yield* Effect.isFailure(host.plan("acme", vendor, installer))).toBe(true);
             for (const invalid of [
-                build(adapter("directory", code, { imports: inputs })),
-                build(adapter(s.ontology({ id: "directory" }), code, { imports: inputs })),
-                build(adapter(directory, code, { imports: { ...inputs, version: s.integer() } })),
-                build(
-                    adapter(directory, code, {
-                        imports: {
-                            ...inputs,
-                            api: s.egressReference({ methods: ["GET", "POST"], pathPrefix: "/directory" }),
-                        },
-                    })
-                ),
-                build(
-                    adapter(directory, code, {
-                        imports: { ...inputs, api: s.egressReference({ methods: ["GET"], pathPrefix: "/" }) },
-                    })
-                ),
-                build(adapter(directory, code, { imports: { ...inputs, deployment: s.string() } })),
-                build(adapter(directory, code, { imports: { api: inputs.api } })),
+                build(adapter("directory", { imports: inputs, run: code })),
+                build(adapter(s.ontology({ id: "directory" }), { imports: inputs, run: code })),
+                build(adapter(directory, { imports: { ...inputs, version: s.integer() }, run: code })),
+                build(adapter(directory, { imports: { ...inputs, api: s.string() }, run: code })),
+                build(adapter(directory, { imports: { ...inputs, api: s.ontologyReference() }, run: code })),
+                build(adapter(directory, { imports: { ...inputs, deployment: s.string() }, run: code })),
+                build(adapter(directory, { imports: { api: inputs.api }, run: code })),
             ]) {
                 expect((yield* Effect.flip(host.plan("acme", invalid, target))).kind).toBe(
                     "InvalidConfiguration"
@@ -312,11 +310,11 @@ it.effect("a dynamic export permits fixed or discovered schemas and still checks
         const consumer = (directory: ModuleOutput) => build(provide(parent, { directory }));
         const host = yield* authenticatedHost();
         yield* host.deploy("directory-app", consumer(discovered), installer);
-        const dynamic = build(adapter("directory", code, { imports: inputs }));
+        const dynamic = build(adapter("directory", { imports: inputs, run: code }));
         const empty = s.ontology({ id: "directory" });
-        const fixed = build(adapter(empty, code, { imports: inputs }));
+        const fixed = build(adapter(empty, { imports: inputs, run: code }));
         const nested = build(
-            provide(cachedProxy(empty), { upstream: adapter("directory", code, { imports: inputs }) })
+            provide(cachedProxy(empty), { upstream: adapter("directory", { imports: inputs, run: code }) })
         );
         expect((yield* Effect.flip(host.plan("connector", nested, installer))).kind).toBe(
             "InvalidConfiguration"
@@ -325,8 +323,8 @@ it.effect("a dynamic export permits fixed or discovered schemas and still checks
             expect((yield* host.plan("connector", source, target)).for?.deployment).toBe("directory-app");
         }
         for (const source of [
-            build(adapter("other", code, { imports: inputs })),
-            build(adapter("directory", code, { imports: { ...inputs, secret: s.string() } })),
+            build(adapter("other", { imports: inputs, run: code })),
+            build(adapter("directory", { imports: { ...inputs, secret: s.string() }, run: code })),
         ]) {
             expect((yield* Effect.flip(host.plan("connector", source, target))).kind).toBe(
                 "InvalidConfiguration"
@@ -478,7 +476,7 @@ it.effect(
                     name: "create",
                     parameters: { id, deployment: { name, release, generation } },
                 });
-            const { rows } = yield* books.backend.query({
+            const { rows } = yield* queryData(books.backend, {
                 select: [
                     sub("rows", {
                         from: { source: { objectType: "Book" }, binding: "b" },
@@ -494,10 +492,12 @@ it.effect(
             const recovered = yield* start;
             const shelf = yield* (yield* recovered.bind("library", notebooks)).get({ user: "alice" });
             const saved = yield* shelf.open(first!.notes);
-            expect((yield* saved.backend.query(all)).rows).toHaveLength(1);
-            expect((yield* (yield* shelf.open(second!.notes)).backend.query(all)).rows).toHaveLength(0);
+            expect((yield* readObjects(saved.backend, all)).rows).toHaveLength(1);
+            expect((yield* readObjects((yield* shelf.open(second!.notes)).backend, all)).rows).toHaveLength(
+                0
+            );
             yield* recovered.deploy("local", build(implementation(notes, { version: "1.0.1" })), approval);
-            expect((yield* Effect.flip(saved.backend.query(all))).kind).toBe("NotFound");
+            expect((yield* Effect.flip(readObjects(saved.backend, all))).kind).toBe("NotFound");
             expect(yield* Effect.isFailure(shelf.open(first!.notes))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
@@ -609,7 +609,7 @@ it.effect(
                 name: "install",
                 parameters: { id: "first", provider: { name, release, generation } },
             });
-            const { rows } = yield* view.backend.query({
+            const { rows } = yield* queryData(view.backend, {
                 select: [
                     sub("rows", {
                         from: { source: { objectType: "Account" }, binding: "a" },
@@ -631,11 +631,11 @@ it.effect(
             const other = yield* view.open(account!.other);
             yield* sales.backend.applyAction({ id: "add", name: "add", parameters: { id: "order" } });
             const items = objectSubset("Item");
-            expect((yield* sales.backend.query(items)).rows).toHaveLength(1);
-            expect((yield* people.backend.query(items)).rows).toHaveLength(0);
-            expect((yield* other.backend.query(items)).rows).toHaveLength(0);
+            expect((yield* readObjects(sales.backend, items)).rows).toHaveLength(1);
+            expect((yield* readObjects(people.backend, items)).rows).toHaveLength(0);
+            expect((yield* readObjects(other.backend, items)).rows).toHaveLength(0);
             yield* host.deploy("crm", bundle("1.0.1"), settings);
             for (const child of [people, sales, other])
-                expect((yield* Effect.flip(child.backend.query(items))).kind).toBe("NotFound");
+                expect((yield* Effect.flip(readObjects(child.backend, items))).kind).toBe("NotFound");
         }).pipe(Effect.scoped, Effect.provide(platform))
 );

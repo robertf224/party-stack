@@ -1,5 +1,4 @@
-import { queryHandler, requestBudget, type RequestBudget } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { requestBudget, type RequestBudget, BackendError } from "@party-stack/ontology-backend";
 import { Effect, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
@@ -61,10 +60,7 @@ export function guardBackend(
             },
         }),
         ...(backend.maintenance && { maintenance: guard("maintenance", () => backend.maintenance!) }),
-        query: queryHandler(
-            (document, options) => read("query", () => backend.query(document, options)),
-            (subset, settings) => read("loadSubset", () => backend.query(subset, settings))
-        ),
+        execute: (document, options) => read("query", () => backend.execute(document, options)),
 
         ...(backend.resolveActionParameters && {
             resolveActionParameters: (name, parameters) =>

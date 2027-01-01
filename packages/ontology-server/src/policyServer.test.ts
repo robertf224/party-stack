@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -325,12 +325,12 @@ test("a projected query reads linked items once and drops a revoked parent on th
                 });
                 const row = (id: string) => ({ id, tasks: [{ title: id }] });
                 reads.length = 0;
-                expect(yield* backend.query(query)).toEqual({ projects: [row("a"), row("c")] });
+                expect(yield* queryData(backend, query)).toEqual({ projects: [row("a"), row("c")] });
                 expect(reads).toEqual(["Project", "Item"]);
                 yield* owned.storage.transaction((tx) => tx.put("Project", { id: "a", admin: "bob" }));
-                expect(yield* backend.query(query)).toEqual({ projects: [row("c")] });
+                expect(yield* queryData(backend, query)).toEqual({ projects: [row("c")] });
                 expect(
-                    yield* backend.query({
+                    yield* queryData(backend, {
                         select: [
                             sub("direct", {
                                 from: items,
@@ -388,7 +388,9 @@ test("schema projection includes grants from repeated types and ancestor selecti
                     "title",
                     "secret",
                 ]);
-                expect((yield* view.backend.query(objectSubset("Item"))).rows.map((r) => r.value)).toEqual([
+                expect(
+                    (yield* readObjects(view.backend, objectSubset("Item"))).rows.map((r) => r.value)
+                ).toEqual([
                     { id: "a", secret: "a-secret" },
                     { id: "b", title: "B" },
                 ]);
@@ -600,7 +602,7 @@ test("generated action updates preserve unread properties and untouched nested f
                 secret: "private",
                 profile: { visible: "New", hidden: "keep" },
             });
-            expect((yield* view.backend.query(objectSubset("Item"))).rows[0]?.value).toEqual({
+            expect((yield* readObjects(view.backend, objectSubset("Item"))).rows[0]?.value).toEqual({
                 id: "a",
                 title: "New",
             });
@@ -747,7 +749,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                         ],
                     },
                 });
-                expect(answer).toEqual({ value: { items: [{ title: "Personal" }] } });
+                expect(answer).toEqual({ data: { items: [{ title: "Personal" }] } });
                 const page = yield* client.PullChanges({});
                 expect(page.commits).toEqual([
                     {
@@ -790,7 +792,7 @@ test("an incomplete provider subset cannot establish an authorization grant or a
         name: "partial",
         sourceId: "partial",
         supportsIdempotency: false,
-        scan: () => Effect.succeed({ rows: [], complete: false }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: false })),
         applyAction: () => Effect.die("Unexpected write"),
         executeFunction: () => Effect.void,
     });
@@ -798,7 +800,9 @@ test("an incomplete provider subset cannot establish an authorization grant or a
         projectOntologyBackend({ backend, ir: definition(), context: principal })
     );
     expect(view.backend.changes).toBeUndefined();
-    expect(await Effect.runPromise(Effect.result(view.backend.query(objectSubset("Item"))))).toMatchObject({
+    expect(
+        await Effect.runPromise(Effect.result(readObjects(view.backend, objectSubset("Item"))))
+    ).toMatchObject({
         _tag: "Failure",
         failure: { kind: "InvalidResponse" },
     });
@@ -831,7 +835,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    scan: (request) => owned.query(request),
+                    execute: objectExecutor((request) => readObjects(owned, request)),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -865,7 +869,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                         partitions.push(replicaOwner(connection.context!));
                         expect(connection.context?.user).toBe(user);
                         expect(connection.backend.changes).toBeUndefined();
-                        const rows = yield* connection.backend.query(objectSubset("Item"));
+                        const rows = yield* readObjects(connection.backend, objectSubset("Item"));
                         expect(rows.rows.map((r) => r.value)).toEqual([
                             {
                                 id: user === "alice" ? "a" : "b",
@@ -982,7 +986,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    scan: (request) => owned.query(request),
+                    execute: objectExecutor((request) => readObjects(owned, request)),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -1089,18 +1093,24 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                         expect(action.parameters[1]!.defaultValue).toBeUndefined();
                         expect(action.prediction).toBeUndefined();
                         expect(
-                            (yield* client.backend.query(objectSubset("PostApproval"))).rows.map(
+                            (yield* readObjects(client.backend, objectSubset("PostApproval"))).rows.map(
                                 (row) => row.key
                             )
                         ).toEqual([approval]);
                         expect(
-                            (yield* client.backend.query(objectSubset("Person"))).rows.map((row) => row.value)
+                            (yield* readObjects(client.backend, objectSubset("Person"))).rows.map(
+                                (row) => row.value
+                            )
                         ).toEqual([{ id: `person-${approval}`, name: `Person ${approval}` }]);
                         expect(
-                            (yield* client.backend.query(objectSubset("Bid"))).rows.map((row) => row.key)
+                            (yield* readObjects(client.backend, objectSubset("Bid"))).rows.map(
+                                (row) => row.key
+                            )
                         ).toEqual([`bid-${approval}`]);
                         expect(
-                            (yield* client.backend.query(objectSubset("Post"))).rows.map((row) => row.key)
+                            (yield* readObjects(client.backend, objectSubset("Post"))).rows.map(
+                                (row) => row.key
+                            )
                         ).toEqual(["anywhere"]);
                         yield* client.backend.applyAction({
                             id: `submission-${approval}`,
@@ -1127,11 +1137,12 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
         name: "drift",
         sourceId: "drift",
         supportsIdempotency: false,
-        scan: () =>
+        execute: objectExecutor(() =>
             Effect.sync(() => {
                 providerCalls++;
                 return { complete: true, rows: [] };
-            }),
+            })
+        ),
         applyAction: () =>
             Effect.sync(() => {
                 providerCalls++;

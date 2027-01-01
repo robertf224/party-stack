@@ -14,7 +14,7 @@ registerHooks({
 const { loadTrustedJavaScript } = await import("@party-stack/ontology-host/node");
 const { makeHost } = await import("@party-stack/ontology-host");
 const { objectSubset } = await import("@party-stack/ontology-backend/subset");
-const { objectDocument } = await import("@party-stack/ontology-backend/query");
+const { objectDocument, readObjects, queryData } = await import("@party-stack/ontology-backend/query");
 const { decodeGraph, nodeContract } = await import("@party-stack/ontology-storage/module");
 const { MemoryRuntime, Platform } = await import("@party-stack/runtime");
 const { Effect, Schedule } = await import("effect");
@@ -33,7 +33,7 @@ const run = Effect.gen(function* () {
     assert.deepEqual(yield* alice.backend.applyAction(submit), receipt);
     const jobs = (yield* alice.openExport(activity)).backend;
     const other = (yield* bob.openExport(activity)).backend;
-    const read = jobs.query(objectSubset("WorkflowRun"));
+    const read = readObjects(jobs, objectSubset("WorkflowRun"));
     const done = yield* read.pipe(
         Effect.repeat({
             while: (res) => res.rows[0]?.value.status !== "completed",
@@ -44,9 +44,9 @@ const run = Effect.gen(function* () {
     assert.equal(done.rows.length, 1);
     assert.equal(done.rows[0].value.status, "completed");
     assert.equal(done.rows[0].value.id, receipt.result.runId);
-    assert.deepEqual((yield* other.query(objectSubset("WorkflowRun"))).rows, []);
+    assert.deepEqual((yield* readObjects(other, objectSubset("WorkflowRun"))).rows, []);
     assert.deepEqual(
-        (yield* alice.backend.query(objectSubset("Reminder"))).rows.map((r) => r.value.id).sort(),
+        (yield* readObjects(alice.backend, objectSubset("Reminder"))).rows.map((r) => r.value.id).sort(),
         ["a", "z"]
     );
     const service = decodeGraph(connections);
@@ -104,7 +104,8 @@ const run = Effect.gen(function* () {
         parameters: { connection: id, allow: ["data"] },
     });
     const allowed = yield* sessions.get({ user: "bob" });
-    const { rows } = yield* allowed.backend.query(
+    const { rows } = yield* queryData(
+        allowed.backend,
         objectDocument(objectSubset("OAuthConnection"), ["access"])
     );
     const handle = rows[0].access.data;

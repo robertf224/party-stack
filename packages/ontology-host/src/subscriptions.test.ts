@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext, CurrentUser } from "@party-stack/ontology-backend/policy";
 import {
     liveQuery,
@@ -200,16 +201,16 @@ it.effect(
                 });
             }
             const tasks = objectSubset("Task");
-            expect((yield* robot.backend.query(tasks)).rows).toHaveLength(2);
+            expect((yield* readObjects(robot.backend, tasks)).rows).toHaveLength(2);
             yield* robot.backend.applyAction({
                 id: "session",
                 name: "register",
                 parameters: { id: "remind", definition: onEnter(due, { actionType: "finish" }) },
             });
             yield* TestClock.adjust(100);
-            const sent = editor.backend
-                .query(tasks)
-                .pipe(Effect.map((r) => r.rows.filter((t) => t.value.sent).map((t) => t.key)));
+            const sent = readObjects(editor.backend, tasks).pipe(
+                Effect.map((r) => r.rows.filter((t) => t.value.sent).map((t) => t.key))
+            );
             expect(yield* settled(sent, (rows) => rows.length > 0)).toEqual(["robot"]);
             yield* TestClock.adjust(60_000);
             expect(yield* sent).toEqual(["robot"]);
@@ -262,7 +263,10 @@ it.effect(
                 name: "create",
                 parameters: { id: "team", source: { name, release, generation } },
             });
-            const { rows } = yield* editor.backend.query(objectDocument(objectSubset("Team"), ["tasks"]));
+            const { rows } = yield* queryData(
+                editor.backend,
+                objectDocument(objectSubset("Team"), ["tasks"])
+            );
             const [{ tasks }] = rows as [{ tasks: OntologyReference }];
             const view = yield* editor.open(tasks);
             expect(yield* Effect.isFailure(view.openExport(workflowOntology))).toBe(true);
@@ -284,7 +288,7 @@ it.effect(
                     },
                 });
             yield* TestClock.adjust(100);
-            const sent = Effect.map(view.backend.query(objectSubset("Task")), (r) =>
+            const sent = Effect.map(readObjects(view.backend, objectSubset("Task")), (r) =>
                 r.rows.filter((t) => t.value.sent).map((t) => t.key)
             );
             expect(yield* settled(sent, (rows) => rows.length > 0)).toEqual(["robot"]);
@@ -315,14 +319,14 @@ it.effect(
             const editor = yield* binding.get({ user: "editor" });
             yield* editor.backend.applyAction(add("existing"));
             const tasks = objectSubset("Task");
-            expect((yield* limited.backend.query(tasks)).rows).toHaveLength(0);
+            expect((yield* readObjects(limited.backend, tasks)).rows).toHaveLength(0);
             yield* limited.backend.applyAction({
                 id: "register",
                 name: "register",
                 parameters: { id: "sub", definition: onEnter(due, { actionType: "finish" }) },
             });
             yield* editor.backend.applyAction(add("later"));
-            const sent = Effect.map(editor.backend.query(tasks), (r) =>
+            const sent = Effect.map(readObjects(editor.backend, tasks), (r) =>
                 r.rows.filter((t) => t.value.sent).map((t) => t.key)
             );
             expect(yield* settled(sent, (rows) => rows.includes("later"))).toEqual(["later"]);
@@ -348,7 +352,7 @@ it.effect(
             const receipt = yield* backend.applyAction(request);
             expect(receipt.outcome).toBe("committed");
             expect((yield* backend.applyAction(request)).operationId).toBe(receipt.operationId);
-            expect((yield* backend.query(objectSubset("Automation"))).rows).toHaveLength(1);
+            expect((yield* readObjects(backend, objectSubset("Automation"))).rows).toHaveLength(1);
         }).pipe(Effect.provide(platform))
 );
 it.effect("durable work cannot require inputs from a live session", ({ expect }) =>
@@ -395,9 +399,9 @@ it.effect("time wakes an idle automation with its own authority and respects a r
             )
         ).toBe(true);
         const rows = (view: typeof first) =>
-            view.backend
-                .query(objectSubset("Task"))
-                .pipe(Effect.map((r) => r.rows.filter((t) => t.value.sent).map((t) => t.key)));
+            readObjects(view.backend, objectSubset("Task")).pipe(
+                Effect.map((r) => r.rows.filter((t) => t.value.sent).map((t) => t.key))
+            );
         yield* TestClock.adjust(99);
         expect(yield* rows(first)).toEqual([]);
         yield* TestClock.adjust(1);
@@ -457,7 +461,7 @@ it.effect(
             const before = yield* (yield* service).openExport(workflowOntology);
             expect(
                 (yield* settled(
-                    before.backend.query(listed),
+                    readObjects(before.backend, listed),
                     (result) => result.rows[0]?.value.status === "waiting"
                 )).rows
             ).toMatchObject([{ value: { status: "waiting", requestedBy: "robot" } }]);
@@ -467,10 +471,13 @@ it.effect(
             const { backend } = yield* open;
             const after = yield* (yield* service).openExport(workflowOntology);
             expect(
-                yield* settled(after.backend.query(listed), (r) => r.rows[0]?.value.status === "completed")
+                yield* settled(
+                    readObjects(after.backend, listed),
+                    (r) => r.rows[0]?.value.status === "completed"
+                )
             ).toMatchObject({ rows: [{ value: { status: "completed", requestedBy: "robot" } }] });
             expect(
-                (yield* backend.query(objectSubset("Task"))).rows
+                (yield* readObjects(backend, objectSubset("Task"))).rows
                     .filter((r) => r.value.sent)
                     .map((r) => r.key)
             ).toEqual(["one"]);
@@ -505,12 +512,14 @@ it.effect("a manual submission is authorized and deduplicated before work starts
         const receipt = yield* backend.applyAction(request);
         expect(receipt).toMatchObject({ outcome: "committed", result: { runId: expect.any(String) } });
         expect(yield* backend.applyAction(request)).toEqual(receipt);
-        const sent = backend.query(objectSubset("Task")).pipe(Effect.map((r) => r.rows[0]?.value.sent));
+        const sent = readObjects(backend, objectSubset("Task")).pipe(
+            Effect.map((r) => r.rows[0]?.value.sent)
+        );
         yield* TestClock.adjust(499);
         expect(yield* sent).toBe(false);
         yield* TestClock.adjust(1);
         const activity = yield* (yield* binding.get({ user: "editor" })).openExport(workflowOntology);
-        const runs = activity.backend.query(listed);
+        const runs = readObjects(activity.backend, listed);
         const blocked = yield* settled(runs, (r) => r.rows[0]?.value.status === "failed");
         // The editor can submit the program but cannot call finish. An
         // installer who can call finish must never elevate the editor.
@@ -597,13 +606,15 @@ it.effect("installation identity cannot replace the caller who submitted the act
         const request = schedule(privateId);
         const receipt = yield* editor.backend.applyAction(request);
         const id = (receipt.result as { runId: string }).runId;
-        expect((yield* dashboard.backend.query(listed)).rows).toMatchObject([
+        expect((yield* readObjects(dashboard.backend, listed)).rows).toMatchObject([
             { key: id, value: { id, requestedBy: "editor", action: "schedule", steps: 2 } },
         ]);
-        expect((yield* unrelated.backend.query(listed)).rows).toEqual([]);
-        expect((yield* service.backend.query(listed)).rows).toEqual([]);
+        expect((yield* readObjects(unrelated.backend, listed)).rows).toEqual([]);
+        expect((yield* readObjects(service.backend, listed)).rows).toEqual([]);
         for (const view of [dashboard]) {
-            expect(yield* Effect.isFailure(view.backend.query(objectSubset("WorkflowProgram")))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(view.backend, objectSubset("WorkflowProgram")))).toBe(
+                true
+            );
             expect(
                 yield* Effect.isFailure(
                     view.backend.applyAction({
@@ -613,14 +624,14 @@ it.effect("installation identity cannot replace the caller who submitted the act
                     })
                 )
             ).toBe(true);
-            const run = (yield* view.backend.query(listed)).rows[0]!.value;
+            const run = (yield* readObjects(view.backend, listed)).rows[0]!.value;
             expect(run).not.toHaveProperty("continuation");
             expect(run).not.toHaveProperty("input");
             expect(run).not.toHaveProperty("program");
         }
         yield* TestClock.adjust(99);
         const first = (yield* settled(
-            dashboard.backend.query(listed),
+            readObjects(dashboard.backend, listed),
             (r) => r.rows[0]?.value.status === "sleeping"
         )).rows[0]!.value;
         expect(first).toMatchObject({
@@ -629,13 +640,13 @@ it.effect("installation identity cannot replace the caller who submitted the act
             attempts: 0,
             wakeAt: Temporal.Instant.fromEpochMilliseconds(100),
         });
-        expect(yield* dashboard.backend.query(counts)).toEqual({
+        expect(yield* queryData(dashboard.backend, counts)).toEqual({
             byStatus: [{ status: "sleeping", total: 1 }],
         });
-        expect(yield* unrelated.backend.query(counts)).toEqual({ byStatus: [] });
+        expect(yield* queryData(unrelated.backend, counts)).toEqual({ byStatus: [] });
         yield* TestClock.adjust(1);
         const entry = (yield* settled(
-            dashboard.backend.query(listed),
+            readObjects(dashboard.backend, listed),
             (r) => r.rows[0]?.value.status === "failed"
         )).rows[0]!.value;
         expect(entry).toMatchObject({ status: "failed", step: 1, attempts: 1, failure: "NotFound" });
@@ -643,23 +654,25 @@ it.effect("installation identity cannot replace the caller who submitted the act
         expect(entry.wakeAt).toBeUndefined();
         expect(JSON.stringify(entry)).not.toContain(privateId);
         expect(JSON.stringify(entry)).not.toContain("secret");
-        expect((yield* editor.backend.query(objectSubset("Task"))).rows[0]?.value.sent).toBe(false);
+        expect((yield* readObjects(editor.backend, objectSubset("Task"))).rows[0]?.value.sent).toBe(false);
         expect(yield* editor.backend.applyAction(request)).toEqual(receipt);
         yield* editor.backend.applyAction({ ...request, id: "another" });
         yield* TestClock.adjust(101);
-        yield* settled(dashboard.backend.query(listed), (r) =>
+        yield* settled(readObjects(dashboard.backend, listed), (r) =>
             r.rows.every((row) => row.value.status === "failed")
         );
-        expect(yield* dashboard.backend.query(counts)).toEqual({
+        expect(yield* queryData(dashboard.backend, counts)).toEqual({
             byStatus: [{ status: "failed", total: 2 }],
         });
-        expect((yield* unrelated.backend.query(listed)).rows).toEqual([]);
+        expect((yield* readObjects(unrelated.backend, listed)).rows).toEqual([]);
         expect(yield* Effect.isFailure(dashboard.backend.applyAction(request))).toBe(true);
-        expect(yield* Effect.isFailure(dashboard.backend.query(objectSubset("Task")))).toBe(true);
+        expect(yield* Effect.isFailure(readObjects(dashboard.backend, objectSubset("Task")))).toBe(true);
         yield* host.deploy("accounts", build(implementation(ontology)), installer);
-        expect(yield* Effect.isFailure(dashboard.backend.query(counts))).toBe(true);
+        expect(yield* Effect.isFailure(queryData(dashboard.backend, counts))).toBe(true);
         const reopened = yield* (yield* binding.get({ user: "editor" })).openExport(workflowOntology);
-        expect(yield* reopened.backend.query(counts)).toEqual({ byStatus: [{ status: "failed", total: 2 }] });
+        expect(yield* queryData(reopened.backend, counts)).toEqual({
+            byStatus: [{ status: "failed", total: 2 }],
+        });
     }).pipe(Effect.provide(platform))
 );
 
@@ -695,7 +708,7 @@ it.effect(
             const id = (receipt.result as { runId: string }).runId;
             yield* TestClock.adjust(101);
             expect(yield* pull).toEqual([{ completed: [{ id, status: "completed", action: "schedule" }] }]);
-            const row = (yield* activity.backend.query(listed)).rows[0]!.value;
+            const row = (yield* readObjects(activity.backend, listed)).rows[0]!.value;
             expect(row).toMatchObject({ action: "schedule", step: 2, attempts: 1, requestedBy: "robot" });
             expect(Object.keys(row).sort()).toEqual(
                 [
@@ -711,7 +724,7 @@ it.effect(
                     "finishedAt",
                 ].sort()
             );
-            expect((yield* view.backend.query(objectSubset("Task"))).rows[0]?.value.sent).toBe(true);
+            expect((yield* readObjects(view.backend, objectSubset("Task"))).rows[0]?.value.sent).toBe(true);
         }).pipe(Effect.provide(platform))
 );
 
@@ -730,7 +743,7 @@ it.effect(
             });
             yield* host.deploy("borrow", build(implementation(ontology)), session("editor"));
             const current = yield* binding.get({ user: "robot" });
-            expect((yield* current.backend.query(objectSubset("Automation"))).rows).toEqual([]);
+            expect((yield* readObjects(current.backend, objectSubset("Automation"))).rows).toEqual([]);
         }).pipe(Effect.provide(platform))
 );
 
@@ -801,7 +814,7 @@ it.effect(
                 const viewer = yield* binding.get({ user });
                 const dashboard = yield* viewer.openExport(workflowOntology);
                 yield* viewer.backend.applyAction({ name: "print", id: "same", parameters: { id: user } });
-                const state = yield* settled(dashboard.backend.query(listed), (r) =>
+                const state = yield* settled(readObjects(dashboard.backend, listed), (r) =>
                     r.rows.some((row) => ["failed", "completed"].includes(String(row.value.status)))
                 );
                 expect(state.rows).toMatchObject([
@@ -810,7 +823,7 @@ it.effect(
             }
             expect(calls).toEqual([{ user: "alice", context: { user: "alice" }, id: "alice" }]);
             const viewer = yield* binding.get({ user: "alice" });
-            expect((yield* viewer.backend.query(objectSubset("Shipment"))).rows).toMatchObject([
+            expect((yield* readObjects(viewer.backend, objectSubset("Shipment"))).rows).toMatchObject([
                 { value: { id: "alice", label: "printed" } },
             ]);
         }).pipe(Effect.scoped, Effect.provide(platform))
@@ -860,47 +873,53 @@ const shippingGraph = (
 ) =>
     build(
         provide(
-            implementation(shipping, {
-                functions: {
-                    deliver: {
-                        imports: { api: egress(target, { pathPrefix }) },
-                        run: { javascript: "deliver" },
+            provide(
+                implementation(shipping, {
+                    functions: {
+                        deliver: {
+                            imports: { api: s.egressReference() },
+                            run: { javascript: "deliver" },
+                        },
+                        inspect: { imports: { debug: s.egressReference() }, run: { javascript: "inspect" } },
                     },
-                    inspect: { imports: { debug: egress(debug) }, run: { javascript: "inspect" } },
-                },
-                actionTypes: {
-                    send: workflow(({ sleep, call }) => {
-                        sleep(100);
-                        call("deliver", {});
-                    }),
-                },
-            }),
+                    actionTypes: {
+                        send: workflow(({ sleep, call }) => {
+                            sleep(100);
+                            call("deliver", {});
+                        }),
+                    },
+                }),
+                { api: egress(target, { pathPrefix }), debug: egress(debug) }
+            ),
             { contacts: egress("https://contacts.example") }
         )
     );
-const shippingHandlers = implementation(shipping, {
-    functions: {
-        inspect: {
-            imports: { debug: egress("https://delivery.example") },
-            run: () => Effect.succeed("debug"),
+const shippingHandlers = provide(
+    implementation(shipping, {
+        functions: {
+            inspect: {
+                imports: { debug: s.egressReference() },
+                run: () => Effect.succeed("debug"),
+            },
+            deliver: {
+                imports: { api: s.egressReference() },
+                run: (_, { ontology, env }) =>
+                    Effect.gen(function* () {
+                        const api = yield* ontology.effect.egress.open(env.api);
+                        yield* api.fetch("/check");
+                        const [row] = yield* ontology.effect.query(
+                            queryBuilder<typeof shipping.Type>().from({ src: "Source" })
+                        );
+                        if (!row) return "revoked";
+                        const selected = yield* ontology.effect.egress.open(row.account);
+                        yield* selected.fetch("/use");
+                        return "sent";
+                    }),
+            },
         },
-        deliver: {
-            imports: { api: egress("https://delivery.example") },
-            run: (_, { ontology, env }) =>
-                Effect.gen(function* () {
-                    const api = yield* ontology.effect.egress.open(env.api);
-                    yield* api.fetch("/check");
-                    const [row] = yield* ontology.effect.query(
-                        queryBuilder<typeof shipping.Type>().from({ src: "Source" })
-                    );
-                    if (!row) return "revoked";
-                    const selected = yield* ontology.effect.egress.open(row.account);
-                    yield* selected.fetch("/use");
-                    return "sent";
-                }),
-        },
-    },
-});
+    }),
+    { debug: egress("https://delivery.example"), api: egress("https://delivery.example") }
+);
 it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] as const)(
     "a waking function restores the creator's grants without borrowing a visitor's session (%s)",
     (mode, { expect }) =>
@@ -938,7 +957,7 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                         parameters: { id: "alice" },
                     });
                     yield* a.backend.applyAction({ id: "print", name: "send", parameters: {} });
-                    const runs = (yield* a.openExport(workflowOntology)).backend.query(listed);
+                    const runs = readObjects((yield* a.openExport(workflowOntology)).backend, listed);
                     expect(
                         (yield* settled(runs, (r) => r.rows[0]?.value.status === "sleeping")).rows[0]?.value
                             .status
@@ -965,9 +984,10 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                 );
             yield* binding.get({ user: "bob", invitation: "new" });
             yield* TestClock.adjust(100);
-            const runs = (yield* (yield* binding.get({ user: "alice" })).openExport(
-                workflowOntology
-            )).backend.query(listed);
+            const runs = readObjects(
+                (yield* (yield* binding.get({ user: "alice" })).openExport(workflowOntology)).backend,
+                listed
+            );
             const state = yield* settled(runs, (r) =>
                 ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
             );

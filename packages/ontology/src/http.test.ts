@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
@@ -49,7 +50,7 @@ test("the SDK HTTP client retains fetch configuration for requests after acquisi
                     },
                 });
                 const client = yield* root.ontology();
-                expect((yield* client.backend.query(objectSubset("Issue"))).rows).toEqual([]);
+                expect((yield* readObjects(client.backend, objectSubset("Issue"))).rows).toEqual([]);
                 expect(requests.length).toBeGreaterThanOrEqual(2);
                 for (const request of requests) {
                     expect(request.headers.get("x-sdk-test")).toBe("present");

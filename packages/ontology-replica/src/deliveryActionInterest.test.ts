@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
@@ -141,7 +142,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
         yield* parent.syncOnce;
         expect((yield* child.awaitAction("new", { until: "confirmed" }))?.operationId).toBe("new");
         expect((yield* child.loadSubset("Counter"))[0]?.value.n).toBe(3);
-        expect((yield* authority.query(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
+        expect((yield* readObjects(authority, objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
         yield* Deferred.await(acknowledged);
         expect(semanticAcks.length).toBeGreaterThan(0);
         expect(semanticAcks.every((ack) => ack.generation === ack.current)).toBe(true);

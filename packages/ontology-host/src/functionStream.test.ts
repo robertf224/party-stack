@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
+import { provide } from "@party-stack/ontology-spec";
 import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
@@ -39,13 +40,16 @@ const app = s.ontology({
 const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
 const imports = { model: egress("https://model.example") };
 const graph = build(
-    implementation(app, {
-        functions: {
-            answer: { imports, run: { javascript: "answer" } },
-            read: { javascript: "read" },
-            local: { javascript: "local" },
-        },
-    })
+    provide(
+        implementation(app, {
+            functions: {
+                answer: { imports: { model: s.egressReference() }, run: { javascript: "answer" } },
+                read: { javascript: "read" },
+                local: { javascript: "local" },
+            },
+        }),
+        { model: imports.model }
+    )
 );
 it.live(
     "checks admission and every new read or outbound request without re-authorizing already computed output",
@@ -54,42 +58,45 @@ it.live(
             const calls: string[] = [];
             const closed: string[] = [];
             let entered = 0;
-            const handlers = implementation(app, {
-                functions: {
-                    answer: {
-                        imports,
-                        run: async function* (_, { ontology, env }) {
-                            entered++;
-                            const model = await ontology.egress.open(env.model);
+            const handlers = provide(
+                implementation(app, {
+                    functions: {
+                        answer: {
+                            imports: { model: s.egressReference() },
+                            run: async function* (_, { ontology, env }) {
+                                entered++;
+                                const model = await ontology.egress.open(env.model);
+                                try {
+                                    yield await (await model.fetch("/first")).text();
+                                    yield "already computed";
+                                    yield await (await model.fetch("/second")).text();
+                                } finally {
+                                    closed.push("answer");
+                                }
+                            },
+                        },
+                        read: (_, { ontology }) =>
+                            Stream.fromIterable([1, 2]).pipe(
+                                Stream.mapEffect(() => ontology.effect.query(query)),
+                                Stream.map((rows) => rows[0]?.id ?? ""),
+                                Stream.ensuring(
+                                    Effect.sync(() => {
+                                        closed.push("read");
+                                    })
+                                )
+                            ),
+                        local: async function* () {
                             try {
-                                yield await (await model.fetch("/first")).text();
-                                yield "already computed";
-                                yield await (await model.fetch("/second")).text();
+                                yield "one";
+                                yield "two";
                             } finally {
-                                closed.push("answer");
+                                closed.push("local");
                             }
                         },
                     },
-                    read: (_, { ontology }) =>
-                        Stream.fromIterable([1, 2]).pipe(
-                            Stream.mapEffect(() => ontology.effect.query(query)),
-                            Stream.map((rows) => rows[0]?.id ?? ""),
-                            Stream.ensuring(
-                                Effect.sync(() => {
-                                    closed.push("read");
-                                })
-                            )
-                        ),
-                    local: async function* () {
-                        try {
-                            yield "one";
-                            yield "two";
-                        } finally {
-                            closed.push("local");
-                        }
-                    },
-                },
-            });
+                }),
+                { model: imports.model }
+            );
             const host = yield* makeHost({
                 loadJavaScript: () => Effect.succeed(handlers.functions),
             }).pipe(

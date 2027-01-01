@@ -38,14 +38,23 @@ import { describe, expect } from "vitest";
 import { BackendError } from "./errors.js";
 import { authorizeAction, policyView } from "./policy.js";
 import {
+    objectResult,
+    objectExecutor,
+    aggregateRead,
+    aggregateResult,
+    queryData,
+    readObjects,
     objectRead,
     objectDocument,
     structuralQueryKey,
     liveQuery,
     materializeQuery,
     retainQueryDemand,
+    executeQuery,
+    queryExecutor,
+    makeOntologyBackend,
+    referenceKeyHints,
 } from "./query.js";
-import { executeQuery, queryExecutor, makeOntologyBackend, referenceKeyHints } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
 import { ownedFixture } from "./testing.js";
@@ -175,8 +184,8 @@ it.effect("reuses native capability decisions across literals and splits only de
             },
             execute: (doc) => {
                 executed.push(names(doc));
-                return Effect.succeed(
-                    Object.fromEntries(
+                return Effect.succeed({
+                    data: Object.fromEntries(
                         doc.select.map((s) => {
                             if (s.kind !== "sub") throw new Error("Unexpected selection");
                             const filter = s.value.query.where;
@@ -186,8 +195,8 @@ it.effect("reuses native capability decisions across literals and splits only de
                                 [{ id: right?.kind === "literal" ? right.value.value : undefined }],
                             ];
                         })
-                    )
-                );
+                    ),
+                });
             },
             watch: (doc) => {
                 watched.push(names(doc));
@@ -205,7 +214,7 @@ it.effect("reuses native capability decisions across literals and splits only de
         });
         for (const id of ["p1", "p2"]) {
             expect(adapter.supports!(request(id))).toEqual({ execute: "unsupported", watch: "exact" });
-            const result = yield* adapter.query(request(id));
+            const result = yield* queryData(adapter, request(id));
             expect(result).toEqual({ a: [{ id }], b: [{ id }], c: [{ id }] });
             yield* adapter.watch!(request(id))!;
         }
@@ -217,7 +226,7 @@ it.effect("reuses native capability decisions across literals and splits only de
         ]);
         expect(
             (yield* Effect.result(
-                adapter.query({
+                queryData(adapter, {
                     select: [
                         sub("denied", {
                             from: { source: { objectType: "Missing" }, binding: "m" },
@@ -228,6 +237,76 @@ it.effect("reuses native capability decisions across literals and splits only de
             ))._tag
         ).toBe("Failure");
         expect(planned).toHaveLength(3);
+    })
+);
+
+it.effect("executes projections and coverage through one hook without publishing a partial proof", () =>
+    Effect.gen(function* () {
+        const calls: { columns?: readonly string[]; coverage: boolean }[] = [];
+        const value = { id: "a", title: "A" };
+        const provider = makeOntologyBackend({
+            ir,
+            name: "proof",
+            sourceId: "proof",
+            action: () => undefined,
+            executeFunction: () => Effect.die("unused"),
+            execute: (document, settings) => {
+                const read = objectRead(document);
+                calls.push({ columns: read?.select, coverage: !!settings.coverage });
+                if (!settings.coverage || !read || read.select) return;
+                return Effect.succeed(
+                    objectResult({ complete: true, cursor: "after", rows: [{ key: "a", value }] })
+                );
+            },
+        });
+        const subset = objectSubset("Issue");
+        const projection = objectDocument(subset, ["title"]);
+        expect(yield* provider.execute(projection)).toEqual({ data: { rows: [{ title: "A" }] } });
+        expect(calls[0]).toEqual({ columns: ["title"], coverage: false });
+        expect(calls.at(-1)).toEqual({ columns: undefined, coverage: true });
+        const before = calls.length;
+        expect(yield* Effect.flip(provider.execute(projection, { coverage: true }))).toMatchObject({
+            kind: "InvalidRequest",
+        });
+        expect(calls).toHaveLength(before);
+        expect(yield* readObjects(provider, subset)).toEqual({
+            complete: true,
+            cursor: "after",
+            rows: [{ key: "a", value }],
+        });
+        expect(calls).toHaveLength(before + 1);
+    })
+);
+
+it.effect("rejects malformed and unsupported candidate evidence without broadening a failed read", () =>
+    Effect.gen(function* () {
+        for (const evidence of [
+            { keys: [], complete: true },
+            { keys: ["other"], complete: true },
+            // Runtime validation still applies to JavaScript adapters.
+            { keys: ["a"] } as { keys: string[]; complete: boolean },
+            undefined,
+        ]) {
+            let attempts = 0;
+            const provider = makeOntologyBackend({
+                ir,
+                name: "invalid",
+                sourceId: "invalid",
+                action: () => undefined,
+                executeFunction: () => Effect.die("unused"),
+                supports: () => ({ execute: "inexact", watch: "unsupported" }),
+                execute: () =>
+                    Effect.sync(() => {
+                        attempts++;
+                        return { data: { rows: [{ value: { id: "a" } }] }, coverage: evidence };
+                    }),
+            });
+            const request = { ...objectSubset("Issue"), where: eq(field("row", "id"), literal("a")) };
+            expect(yield* Effect.flip(readObjects(provider, request))).toMatchObject({
+                kind: "InvalidResponse",
+            });
+            expect(attempts).toBe(1);
+        }
     })
 );
 
@@ -246,10 +325,10 @@ it.effect("checks value-dependent prefix support on every request by default", (
                 const prefix = pattern?.kind === "literal" && pattern.value.value === "abc%";
                 return { execute: !filter || prefix ? "exact" : "unsupported", watch: "unsupported" };
             },
-            scan: (subset) => {
+            execute: objectExecutor((subset) => {
                 scans.push(Boolean(subset.where));
                 return Effect.succeed({ complete: true, rows: [] });
-            },
+            }),
         });
         const query = (pattern: string) => ({
             ...objectSubset("Issue"),
@@ -258,8 +337,8 @@ it.effect("checks value-dependent prefix support on every request by default", (
         const prefix = query("abc%");
         const suffix = query("%abc");
         expect(structuralQueryKey(objectDocument(prefix))).toBe(structuralQueryKey(objectDocument(suffix)));
-        yield* backend.query(prefix);
-        yield* backend.query(suffix);
+        yield* readObjects(backend, prefix);
+        yield* readObjects(backend, suffix);
         expect(scans).toEqual([true, false]);
     })
 );
@@ -292,8 +371,8 @@ it.effect("inexact scans retain filter columns and page only verified matches", 
                     candidatePaging: cursor ? "cursor" : undefined,
                     watch: "unsupported",
                 }),
-                execute: () => Effect.die("cannot trust inexact projections"),
-                scan: (subset, columns) => {
+
+                execute: objectExecutor((subset, columns) => {
                     expect(columns).toContain("title");
                     if (!cursor) {
                         expect(subset.page).toBeUndefined();
@@ -308,9 +387,9 @@ it.effect("inexact scans retain filter columns and page only verified matches", 
                         rows: candidates.slice(0, 2),
                         scannedThrough: { key: "1", values: [] },
                     });
-                },
+                }),
             });
-            expect(yield* backend.query(document)).toEqual({ issues: [{ id: "2" }] });
+            expect(yield* queryData(backend, document)).toEqual({ issues: [{ id: "2" }] });
         }
     })
 );
@@ -323,17 +402,19 @@ it.effect("a candidate before the requested cursor cannot fill the window", () =
             sourceId: "cursor",
             action: () => undefined,
             executeFunction: () => Effect.die("unused"),
-            scan: (subset) =>
+            execute: objectExecutor((subset) =>
                 subset.page?.after?.key === "b"
                     ? Effect.succeed({
                           complete: true,
                           rows: [{ key: "a", value: { id: "a" } }],
                           scannedThrough: { key: "c", values: [] },
                       })
-                    : Effect.succeed({ complete: true, rows: [{ key: "d", value: { id: "d" } }] }),
+                    : Effect.succeed({ complete: true, rows: [{ key: "d", value: { id: "d" } }] })
+            ),
         });
         expect(
-            yield* backend.query(
+            yield* queryData(
+                backend,
                 objectDocument(objectSubset("Issue", { limit: 1, after: { key: "b", values: [] } }))
             )
         ).toEqual({ rows: [{ value: { id: "d" } }] });
@@ -349,12 +430,14 @@ it.effect("a stuck candidate cursor cannot spin or publish an incomplete window"
             sourceId: "stuck",
             action: () => undefined,
             executeFunction: () => Effect.die("unused"),
-            scan: () => {
+            execute: objectExecutor(() => {
                 expect(++pages).toBeLessThan(3);
                 return Effect.succeed({ complete: true, rows: [], scannedThrough: { key: "1", values: [] } });
-            },
+            }),
         });
-        expect(yield* backend.query(objectSubset("Issue", { limit: 1 })).pipe(Effect.result)).toMatchObject({
+        expect(
+            yield* readObjects(backend, objectSubset("Issue", { limit: 1 })).pipe(Effect.result)
+        ).toMatchObject({
             _tag: "Failure",
             failure: { kind: "InvalidResponse" },
         });
@@ -366,6 +449,7 @@ it.effect("a nested query watches all related sources or declines the entire wat
         const watched: string[] = [];
         let available = true;
         const backend = makeOntologyBackend({
+            execute: () => undefined,
             ir,
             name: "linked",
             sourceId: "linked",
@@ -390,6 +474,7 @@ it.effect("a failed watch registration ends observation without widening the req
     Effect.gen(function* () {
         const attempts: QueryDocument[] = [];
         const backend = makeOntologyBackend({
+            execute: () => undefined,
             ir,
             name: "watch",
             sourceId: "watch",
@@ -425,6 +510,7 @@ it.effect("ending a native view reports lost liveness even before a requested pr
         };
         for (const hasInitial of [false, true]) {
             const backend = makeOntologyBackend({
+                execute: () => undefined,
                 ir,
                 name: "interrupted",
                 sourceId: "interrupted",
@@ -502,7 +588,7 @@ it.effect("a committed observation combines scoped journal and row watches befor
                     );
                     expect([...retained]).toEqual(key === 1 ? [key] : [key - 1, key]);
                     if (reads < 3) yield* Queue.offer(hints, undefined);
-                    return { projects: [{ id: reads === 3 ? "2" : "1" }] };
+                    return { data: { projects: [{ id: reads === 3 ? "2" : "1" }] } };
                 }),
             changes: {
                 mode: "journal",
@@ -543,7 +629,7 @@ it("plans wider reads independently of watches and applies a limit after the res
             execute: objectRead(query)?.subset.where ? "unsupported" : "exact",
             watch: objectRead(query)?.subset.page ? "unsupported" : "exact",
         }),
-        scan: (subset) => {
+        execute: objectExecutor((subset) => {
             expect(subset.where).toBeUndefined();
             expect(subset.page).toBeUndefined();
             requests.push("read");
@@ -551,7 +637,7 @@ it("plans wider reads independently of watches and applies a limit after the res
                 complete: true,
                 rows: [1, 2, 3].map((rank) => ({ key: String(rank), value: { id: String(rank), rank } })),
             });
-        },
+        }),
         watch: (doc) => {
             const subset = objectRead(doc)!.subset;
             expect(subset.where).toBeDefined();
@@ -568,7 +654,7 @@ it("plans wider reads independently of watches and applies a limit after the res
     backend.watch!(objectDocument(subset));
     expect(
         await Effect.runPromise(
-            backend.query({
+            queryData(backend, {
                 select: [sub("rows", { ...subset, select: [selectField("rank", field("i", "rank"))] })],
             })
         )
@@ -581,7 +667,7 @@ it("projects finite scans including local recheck inputs but never narrows repli
         ir,
         name: "projected",
         sourceId: "projected",
-        scan: (_, select) => {
+        execute: objectExecutor((_, select) => {
             selections.push(select);
             const row = { id: "i", title: "First", rank: 2, secret: "not requested" };
             return Effect.succeed({
@@ -595,7 +681,7 @@ it("projects finite scans including local recheck inputs but never narrows repli
                     },
                 ],
             });
-        },
+        }),
         action: () => undefined,
         executeFunction: () => Effect.die("unused"),
     });
@@ -608,9 +694,9 @@ it("projects finite scans including local recheck inputs but never narrows repli
             }),
         ],
     };
-    expect(await Effect.runPromise(backend.query(query))).toEqual({ issues: [{ label: "First" }] });
+    expect(await Effect.runPromise(queryData(backend, query))).toEqual({ issues: [{ label: "First" }] });
     expect(new Set(selections[0])).toEqual(new Set(["id", "title", "rank"]));
-    const full = await Effect.runPromise(backend.query(objectSubset("Issue")));
+    const full = await Effect.runPromise(readObjects(backend, objectSubset("Issue")));
     expect(full.rows[0]?.value.secret).toBe("not requested");
     expect(selections[1]).toBeUndefined();
 });
@@ -657,11 +743,12 @@ it("backend queries use bound context and keep caller inputs separate", async ()
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.flatMap((subset) => source.loadSubset(subset.objectType, subset.query)),
                 Effect.map((rows) => ({ rows, complete: true }))
-            ),
+            )
+        ),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
     });
@@ -674,7 +761,7 @@ it("backend queries use bound context and keep caller inputs separate", async ()
             selectField("argument", input("user")),
         ],
     };
-    expect(await Effect.runPromise(backend.query(query, { inputs: { user: "spoofed" } }))).toEqual({
+    expect(await Effect.runPromise(queryData(backend, query, { inputs: { user: "spoofed" } }))).toEqual({
         projects: [{ id: "a", issues: [], hasIssues: false }],
         principal: "user",
         argument: "spoofed",
@@ -683,9 +770,9 @@ it("backend queries use bound context and keep caller inputs separate", async ()
         ...backend,
         ir,
 
-        scan: () => Effect.succeed({ rows: [], complete: false }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: false })),
     });
-    expect(await Effect.runPromise(incomplete.query(document()).pipe(Effect.result))).toMatchObject({
+    expect(await Effect.runPromise(queryData(incomplete, document()).pipe(Effect.result))).toMatchObject({
         _tag: "Failure",
         failure: { kind: "InvalidResponse" },
     });
@@ -711,7 +798,7 @@ it("query aliases preserve the source property of attachment and encrypted handl
         name: "handles",
         sourceId: "handles",
         supportsIdempotency: false,
-        scan: () =>
+        execute: objectExecutor(() =>
             Effect.succeed({
                 complete: true,
                 rows: [
@@ -724,12 +811,13 @@ it("query aliases preserve the source property of attachment and encrypted handl
                         },
                     },
                 ],
-            }),
+            })
+        ),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
     });
     const result = await Effect.runPromise(
-        backend.query({
+        queryData(backend, {
             select: [
                 sub("projects", {
                     from: { source: { objectType: "Project" }, binding: "project" },
@@ -783,7 +871,7 @@ it("owned hierarchical queries share one read transaction, and provider-native q
                     })
                 );
                 snapshots = 0;
-                const answer = yield* owned.query({
+                const answer = yield* queryData(owned, {
                     select: [
                         sub("projects", {
                             from: { source: { objectType: "Project" }, binding: "p" },
@@ -796,10 +884,9 @@ it("owned hierarchical queries share one read transaction, and provider-native q
                 const native = makeOntologyBackend({
                     ...owned,
                     ir,
-                    execute: () => Effect.succeed({ native: true }),
-                    scan: () => Effect.die("Native query loaded a subset"),
+                    execute: () => Effect.succeed({ data: { native: true } }),
                 });
-                expect(yield* native.query(document())).toEqual({ native: true });
+                expect(yield* queryData(native, document())).toEqual({ native: true });
             })
         )
     );
@@ -1778,13 +1865,14 @@ describe("filtering an ordered window through a link", () => {
                 executeFunction: () => Effect.die("unused"),
                 estimateRows: (doc) =>
                     objectRead(doc)?.subset.from.source.objectType === "Project" ? 0 : 1000,
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     compileObjectSubset(ir, request).pipe(
                         Effect.flatMap((s) => source.loadSubset(s.objectType, s.query)),
                         Effect.map((rows) => ({ complete: true, rows }))
-                    ),
+                    )
+                ),
             });
-            expect(ids(yield* backend.query(issues(matching, { limit: 5 })))).toEqual(["0001"]);
+            expect(ids(yield* queryData(backend, issues(matching, { limit: 5 })))).toEqual(["0001"]);
             expect(reads(calls)).toEqual(["Project 17", "Issue 5"]);
         })
     );
@@ -1807,13 +1895,14 @@ describe("filtering an ordered window through a link", () => {
                         indexed && type === "Project"
                             ? [{ name: "title", field: scanField("title"), unique: true }]
                             : [],
-                    scan: (request) =>
+                    execute: objectExecutor((request) =>
                         compileObjectSubset(ir, request).pipe(
                             Effect.flatMap((s) => source.loadSubset(s.objectType, s.query)),
                             Effect.map((rows) => ({ complete: true, rows }))
-                        ),
+                        )
+                    ),
                 });
-                const run = () => backend.query(issues(matching, { limit: 1 }));
+                const run = () => queryData(backend, issues(matching, { limit: 1 }));
                 expect(ids(yield* run())).toEqual(["0002"]);
                 expect(calls.length).toBe(indexed ? 2 : 3);
                 calls.length = 0;
@@ -1990,10 +2079,21 @@ describe("filtering an ordered window through a link", () => {
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("unused"),
                 executeFunction: () => Effect.die("unused"),
-                group: (subset) => {
+
+                execute: (document, settings) => {
+                    const reduction = aggregateRead(document);
+                    if (!reduction)
+                        return objectExecutor((request) =>
+                            compileObjectSubset(ir, request).pipe(
+                                Effect.flatMap((subset) =>
+                                    source.loadSubset(subset.objectType, subset.query)
+                                ),
+                                Effect.map((rows) => ({ rows, complete: true }))
+                            )
+                        )(document, settings);
+                    const subset = reduction.query;
                     grouped++;
                     expect(subset).toMatchObject({
-                        from: { source: { objectType: "Issue" } },
                         accuracy: "exact",
                         keys: [{ name: "key", expression: field("row", "projectId") }],
                     });
@@ -2001,15 +2101,10 @@ describe("filtering an ordered window through a link", () => {
                         rows: [{ key: "3" }, { key: "806" }],
                         approximate: false,
                         truncated,
-                    });
+                    }).pipe(Effect.flatMap((result) => aggregateResult(reduction.query, result)));
                 },
-                scan: (request) =>
-                    compileObjectSubset(ir, request).pipe(
-                        Effect.flatMap((subset) => source.loadSubset(subset.objectType, subset.query)),
-                        Effect.map((rows) => ({ rows, complete: true }))
-                    ),
             });
-            const answer = yield* backend.query(issues(matching, { limit: 1 }));
+            const answer = yield* queryData(backend, issues(matching, { limit: 1 }));
             expect(answer).toEqual({ issues: [{ id: "0002" }] });
             expect(grouped).toBe(1);
             // The first page of roots matches nothing, so the plan flips: a grouped hint, a check
@@ -2028,7 +2123,7 @@ describe("filtering an ordered window through a link", () => {
             });
             calls.length = 0;
             truncated = true;
-            expect(yield* backend.query(issues(matching, { limit: 1 }))).toEqual(answer);
+            expect(yield* queryData(backend, issues(matching, { limit: 1 }))).toEqual(answer);
             // Without a usable hint, a larger probe fills up too, and the roots are paged.
             expect(reads(calls, 2)).toEqual([
                 "Issue 17",

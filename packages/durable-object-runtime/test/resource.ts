@@ -7,7 +7,7 @@ import {
 } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { Worker, WorkerEnvironment } from "@alchemy.run/cloudflare/Workers/Worker";
 import { makeWorkerRuntimeContext } from "@alchemy.run/cloudflare/Workers/WorkerRuntimeContext";
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
@@ -255,7 +255,7 @@ export const runOntologyResource: (
             return reopenedFetch(request);
         })
     );
-    const snapshot = yield* restored.backend.query(objectSubset("Note"));
+    const snapshot = yield* readObjects(restored.backend, objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
         advertisesChanges: client.backend.changes !== undefined,

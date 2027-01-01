@@ -1,5 +1,10 @@
-import { queryHandler } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    queryData,
+    readObjects,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -242,11 +247,20 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 let reads = 0;
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    query: queryHandler(
-                        (document, settings) =>
-                            Effect.suspend(() => (reads++, metadata.query(document, settings))),
-                        (subset) => Effect.suspend(() => (reads++, metadata.query(subset)))
-                    ),
+                    execute: (requestDocument, requestSettings) => {
+                        if (requestSettings?.coverage)
+                            return coverageSelection(requestDocument, requestSettings).pipe(
+                                Effect.flatMap((subset) => {
+                                    return Effect.suspend(() => (reads++, readObjects(metadata, subset)));
+                                }),
+                                Effect.map((snapshot) => objectResult(snapshot))
+                            );
+                        return (() => {
+                            const document = requestDocument;
+                            const settings = requestSettings;
+                            return Effect.suspend(() => (reads++, queryData(metadata, document, settings)));
+                        })().pipe(Effect.map((data) => ({ data })));
+                    },
                 };
                 let selected = context;
                 const open = makeReplicaHost({

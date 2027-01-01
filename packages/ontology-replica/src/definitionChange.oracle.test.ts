@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
@@ -239,7 +239,7 @@ const simulate = (scenario: typeof Scenario.Type, progress: Effect.Effect<void>)
                     sourceId: "definition-oracle",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.void,
-                    scan: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.gen(function* () {
                             // The source answers with its own definition, whatever the replica runs.
                             const subset = yield* compileObjectSubset(definition(sourceShape), request);
@@ -251,7 +251,8 @@ const simulate = (scenario: typeof Scenario.Type, progress: Effect.Effect<void>)
                                           value: project(sourceShape, id),
                                       }));
                             return { complete: true, rows: evaluateQuery(rows, subset.query ?? {}) };
-                        }),
+                        })
+                    ),
                     applyAction: (request) =>
                         Effect.gen(function* () {
                             const id = String(request.parameters.id);
@@ -659,7 +660,7 @@ const upgrades = (releases: typeof Releases.Type, scheduling?: "serial", timed =
                     sourceId: "revision-oracle",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.void,
-                    scan: (req) =>
+                    execute: objectExecutor((req) =>
                         Effect.gen(function* () {
                             const subset = yield* compileObjectSubset(ir, req);
                             const current = project(source);
@@ -668,7 +669,8 @@ const upgrades = (releases: typeof Releases.Type, scheduling?: "serial", timed =
                                 complete: true,
                                 rows: evaluateQuery([{ key: "a", value: current }], subset.query ?? {}),
                             };
-                        }),
+                        })
+                    ),
                     applyAction: (req) =>
                         Effect.gen(function* () {
                             if (timed) yield* Effect.sleep(50);

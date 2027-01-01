@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica, materializeQuery } from "@party-stack/ontology-replica";
@@ -56,7 +56,7 @@ const fixture = Effect.fnUntraced(function* (name: string, initial: ObjectSubset
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
         watch: () => Effect.succeed(Stream.never),
-        scan: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 loads++;
                 if (held) {
@@ -65,7 +65,8 @@ const fixture = Effect.fnUntraced(function* (name: string, initial: ObjectSubset
                 }
                 const scan = yield* compileObjectSubset(ir, request);
                 return { rows: evaluateQuery(rows, scan.query), complete: true };
-            }),
+            })
+        ),
     });
     const open = (scope: Scope.Scope) =>
         Scope.provide(

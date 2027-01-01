@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -50,7 +50,7 @@ const fixture = (name: string) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         if (subset.objectType === "Secret")
@@ -61,7 +61,8 @@ const fixture = (name: string) =>
                                 message: "This operation is not permitted.",
                             });
                         return { complete: true, rows: evaluateQuery(openRows, subset.query ?? {}) };
-                    }),
+                    })
+                ),
             }),
         });
         const child = yield* makeReplica({

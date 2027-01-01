@@ -8,6 +8,7 @@ import { Effect, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { queryChanges, queryChangePage } from "./changePage.js";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -99,9 +100,9 @@ it.live.prop(
                     const sorted = (values: Iterable<{ id: string; value: number }>) =>
                         [...values].sort((a, b) => a.id.localeCompare(b.id));
                     expect(sorted(replayed.values())).toEqual(sorted(expected.values()));
-                    expect((yield* backend.query(objectSubset("Item"))).rows.map((row) => row.value)).toEqual(
-                        sorted(expected.values())
-                    );
+                    expect(
+                        (yield* readObjects(backend, objectSubset("Item"))).rows.map((row) => row.value)
+                    ).toEqual(sorted(expected.values()));
                 }
             }).pipe(Effect.scoped);
         }),
@@ -304,7 +305,7 @@ it.effect("change queries buffer writes during catch-up and resume past filtered
             mutators: {},
         });
         const put = (id: string) => backend.storage.transaction((tx) => tx.put("Item", { id, value: 1 }));
-        const initial = yield* backend.query(objectSubset("Item"));
+        const initial = yield* readObjects(backend, objectSubset("Item"));
         yield* put("skip");
         yield* put("keep");
         const document = {

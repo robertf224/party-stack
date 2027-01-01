@@ -1,6 +1,6 @@
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
-import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { queryData, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { policyView } from "@party-stack/ontology-backend/policy";
 import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -421,7 +421,7 @@ test.each(["sqlite", "pg"] as const)(
                     expect(yield* run(doc)).toEqual(oracle);
                     expect((yield* usage).reads).toBe(before.reads + 1);
                     expect({ scans, joins }).toEqual({ scans: 0, joins: 1 });
-                    expect(yield* owner.query(doc)).toEqual(oracle);
+                    expect(yield* queryData(owner, doc)).toEqual(oracle);
                     if (page) expect(yield* run(doc, false, true)).toEqual(oracle);
                     else expect((yield* Effect.flip(run(doc, false, true))).kind).toEqual("NotImplemented");
                 }

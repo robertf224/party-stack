@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -59,7 +59,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
             executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);
@@ -78,7 +78,8 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
                             subset.query ?? {}
                         ),
                     };
-                }),
+                })
+            ),
             ...(settings.watch ? { watch: () => Effect.succeed(Stream.never) } : {}),
         }),
     });

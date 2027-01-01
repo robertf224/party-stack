@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -103,7 +103,7 @@ const fixture = Effect.fnUntraced(function* (options: {
                         affected: [{ objectType: "Item", keys: ["one"] }],
                     };
                 }),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     events.push(`load:${subset.objectType}`);
@@ -125,7 +125,8 @@ const fixture = Effect.fnUntraced(function* (options: {
                         rows: evaluateQuery([{ key: "one", value: { id: "one", value } }], subset.query),
                         complete: true,
                     };
-                }),
+                })
+            ),
         }),
     });
     return {
@@ -492,7 +493,7 @@ for (const scheduling of [undefined, "serial"] as const)
                         refresh: () => ({ pollIntervalMs: 1_000 }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("unused"),
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const seen = ++version;
@@ -504,7 +505,8 @@ for (const scheduling of [undefined, "serial"] as const)
                                     ),
                                     complete: true,
                                 };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 yield* replica.demand(whole);

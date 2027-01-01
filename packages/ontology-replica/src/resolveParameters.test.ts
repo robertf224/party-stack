@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -83,7 +83,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
             supportsIdempotency: false,
             executeFunction: () => Effect.die("No function"),
             applyAction: () => Effect.die("Resolving defaults cannot submit"),
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => {
                     loads.push(subset);
                     return {
@@ -93,7 +93,8 @@ const fixture = Effect.fnUntraced(function* (settings: {
                             subset.query ?? {}
                         ),
                     };
-                }),
+                })
+            ),
             ...(settings.watch
                 ? {
                       watch: () =>

@@ -1,8 +1,7 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { objectSubset, compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -90,7 +89,7 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
                 supportsIdempotency: false,
                 executeFunction: () => Effect.void,
                 applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                scan: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const key = JSON.stringify(subset.query?.where ?? null);
@@ -103,7 +102,8 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
                                 subset.query ?? {}
                             ),
                         };
-                    }),
+                    })
+                ),
             });
             const owner = yield* makeReplica({
                 namespace: "handoff-owner",
@@ -199,7 +199,7 @@ it.live.prop(
                     executeFunction: () => Effect.void,
                     applyAction: (request) =>
                         Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                    scan: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.gen(function* () {
                             const subset = yield* compileObjectSubset(ir, request);
                             const key = JSON.stringify(subset.query?.where ?? null);
@@ -212,7 +212,8 @@ it.live.prop(
                                     subset.query ?? {}
                                 ),
                             };
-                        }),
+                        })
+                    ),
                 });
                 const owner = yield* makeReplica({
                     namespace: "churn-owner",
@@ -657,7 +658,7 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
                     supportsIdempotency: false,
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("unexpected action"),
-                    scan: () => Effect.never,
+                    execute: objectExecutor(() => Effect.never),
                 }),
                 startSync: false,
                 execute: () => Effect.void,

@@ -4,6 +4,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Cause, Fiber } from "effect";
 import { describe, expect, it, vi, test } from "vite-plus/test";
 import { executeAction } from "./actions.js";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
@@ -153,7 +154,7 @@ test.each(["defect", "interrupt"] as const)(
                         const exit = yield* Fiber.await(fiber);
                         expect(exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
                     }
-                    expect((yield* backend.query(objectSubset("Item"))).rows).toEqual([]);
+                    expect((yield* readObjects(backend, objectSubset("Item"))).rows).toEqual([]);
                     expect((yield* backend.changes!.pull({})).commits).toEqual([]);
                 })
             )

@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -212,7 +213,7 @@ const readEditor = {
     ],
 };
 const getRef = Effect.fnUntraced(function* (workspace: BoundOntology, id: string) {
-    const { rows } = yield* workspace.backend.query({
+    const { rows } = yield* queryData(workspace.backend, {
         select: [
             sub("rows", {
                 from: { source: { objectType: "Document" }, binding: "doc" },
@@ -257,7 +258,7 @@ it.live(
             const ref = yield* getRef(home, "one");
             const a = yield* home.open(ref);
             const b = yield* peer.open(yield* getRef(peer, "one"));
-            expect((yield* a.backend.query(objectSubset("Document"))).rows).toEqual([
+            expect((yield* readObjects(a.backend, objectSubset("Document"))).rows).toEqual([
                 { key: "one", value: { id: "one", title: "Contract", content: "", revision: 0 } },
             ]);
             const device = yield* onDevice(a);
@@ -271,7 +272,7 @@ it.live(
             expect(yield* pull).toEqual([written]);
             yield* b.backend.applyAction(cursor);
             expect(yield* pull).toEqual([here]);
-            expect(yield* b.backend.query(readEditor)).toEqual(here);
+            expect(yield* queryData(b.backend, readEditor)).toEqual(here);
             const content = {
                 select: [
                     sub("runs", {
@@ -298,8 +299,8 @@ it.live(
             });
             expect(yield* pull).toEqual([{ ...here, document: [{ title: "Revised" }] }]);
             const other = yield* home.open(yield* getRef(home, "two"));
-            expect(yield* other.backend.query(readEditor)).toEqual(initial);
-            expect((yield* other.backend.query(objectSubset("Presence"))).rows).toEqual([]);
+            expect(yield* queryData(other.backend, readEditor)).toEqual(initial);
+            expect((yield* readObjects(other.backend, objectSubset("Presence"))).rows).toEqual([]);
             // The same principal can use a second document pointing at the same text.
             yield* home.backend.applyAction({
                 id: "copy",
@@ -308,13 +309,13 @@ it.live(
             });
             const copy = yield* home.open(yield* getRef(home, "three"));
             expect(copy.backend.sourceId).not.toBe(a.backend.sourceId);
-            expect(yield* copy.backend.query(readEditor)).toEqual({
+            expect(yield* queryData(copy.backend, readEditor)).toEqual({
                 ...here,
                 document: [{ title: "Shared" }],
             });
             yield* home.backend.applyAction({ name: "close", id: "revoke", parameters: { doc: "one" } });
-            expect(yield* Effect.isFailure(a.backend.query(readEditor))).toBe(true);
-            expect(yield* copy.backend.query(readEditor)).toEqual({
+            expect(yield* Effect.isFailure(queryData(a.backend, readEditor))).toBe(true);
+            expect(yield* queryData(copy.backend, readEditor)).toEqual({
                 ...here,
                 document: [{ title: "Shared" }],
             });
@@ -433,7 +434,7 @@ it.live(
                     yield* view.backend.applyAction(write);
                     yield* view.backend.applyAction(cursor);
                     expect(
-                        (yield* view.backend.query(objectSubset("Presence"))).rows.map((r) => r.key)
+                        (yield* readObjects(view.backend, objectSubset("Presence"))).rows.map((r) => r.key)
                     ).toEqual(["alice"]);
                     expect(opened.size - before).toBe(1);
                     return ref;
@@ -444,8 +445,8 @@ it.live(
                     const host = yield* start;
                     const home = yield* (yield* host.bind("docs", workspace)).get(alice);
                     const view = yield* home.open(ref);
-                    expect(yield* view.backend.query(readEditor)).toEqual(written);
-                    expect((yield* view.backend.query(objectSubset("Presence"))).rows).toEqual([]);
+                    expect(yield* queryData(view.backend, readEditor)).toEqual(written);
+                    expect((yield* readObjects(view.backend, objectSubset("Presence"))).rows).toEqual([]);
                     // The deployment cannot accidentally turn temporary state into a permanent store.
                     const persisted = provide(editing, {
                         document: session.bindings.document,
@@ -471,7 +472,7 @@ it.live(
                         host.deploy("docs", build({ ...app, bindings: { editor: renamed } }))
                     );
                     expect(moved.kind).toBe("Conflict");
-                    expect(yield* view.backend.query(readEditor)).toEqual(written);
+                    expect(yield* queryData(view.backend, readEditor)).toEqual(written);
                 })
             );
         }).pipe(
@@ -677,8 +678,8 @@ it.live(
                 ],
             };
             yield* view.backend.applyAction(write);
-            expect(yield* home.backend.query(search)).toEqual({ matches: [] });
-            const { runs } = yield* view.backend.query(readEditor);
+            expect(yield* queryData(home.backend, search)).toEqual({ matches: [] });
+            const { runs } = yield* queryData(view.backend, readEditor);
             const content = (runs as { text: string }[]).map((run) => run.text).join("");
             const save = (id: string, expected: number, content: string) => ({
                 name: "save",
@@ -690,8 +691,8 @@ it.live(
             // A retry of the original action is safe even after its precondition stopped matching.
             yield* home.backend.applyAction(first);
             const expected = { matches: [{ id: "one", content: "draft", revision: 1 }] };
-            expect(yield* peer.backend.query(search)).toEqual(expected);
-            expect(yield* view.backend.query(search)).toEqual(expected);
+            expect(yield* queryData(peer.backend, search)).toEqual(expected);
+            expect(yield* queryData(view.backend, search)).toEqual(expected);
             expect(yield* Effect.isFailure(peer.backend.applyAction(save("stale", 0, "older")))).toBe(true);
 
             const attempts = yield* Effect.all(
@@ -711,8 +712,8 @@ it.live(
                     },
                 ],
             };
-            expect(yield* home.backend.query(search)).toEqual(winner);
-            expect(yield* view.backend.query(search)).toEqual(winner);
+            expect(yield* queryData(home.backend, search)).toEqual(winner);
+            expect(yield* queryData(view.backend, search)).toEqual(winner);
             expect(yield* Effect.isFailure(view.backend.applyAction(save("direct", 2, "bad")))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

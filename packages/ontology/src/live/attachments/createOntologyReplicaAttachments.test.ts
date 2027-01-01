@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { Type, AttachmentContentConstraint, slice as byteSlice } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -217,7 +217,7 @@ describe("createOntologyReplicaAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
                 attachments: {
@@ -279,7 +279,7 @@ describe("createOntologyReplicaAttachments", () => {
                     name: "test",
                     sourceId: "test",
                     supportsIdempotency: false,
-                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                    execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                     applyAction: () => Effect.die("unexpected action"),
                     executeFunction: () => Effect.die("unexpected function"),
                     attachments: {
@@ -332,7 +332,7 @@ describe("createOntologyReplicaAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
             })
@@ -364,7 +364,7 @@ describe("createOntologyReplicaAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
             })
@@ -402,7 +402,7 @@ describe("createOntologyReplicaAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                scan: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: (action) =>
                     Effect.succeed({
                         operationId: action.id,

@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { it } from "@effect/vitest";
+import { readObjects } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
@@ -75,8 +76,8 @@ it.effect(
             const bob = yield* binding.get({ user: "bob" });
             const a = yield* alice.openExport(output);
             const b = yield* bob.openExport(output);
-            const batch = a.backend.query(objectSubset("TextBatch"));
-            const turns = a.backend.query(objectSubset("Turn"));
+            const batch = readObjects(a.backend, objectSubset("TextBatch"));
+            const turns = readObjects(a.backend, objectSubset("Turn"));
             const status = Effect.map(turns, (r) => r.rows[0]?.value.status);
             const text = Effect.map(batch, (r) =>
                 r.rows
@@ -95,7 +96,7 @@ it.effect(
             expect(yield* eventually(text, (t) => t.length > 0)).toBe("first ☀");
             expect((yield* batch).rows).toHaveLength(1);
             expect(yield* status).toBe("running");
-            expect((yield* b.backend.query(objectSubset("TextBatch"))).rows).toHaveLength(0);
+            expect((yield* readObjects(b.backend, objectSubset("TextBatch"))).rows).toHaveLength(0);
             expect(
                 yield* Effect.isFailure(
                     a.backend.applyAction({ name: "append", id: "forged", parameters: {} })
@@ -105,7 +106,10 @@ it.effect(
                 ...first,
                 parameters: { question: "continue", topic: "intro" },
             });
-            const second = Effect.map(b.backend.query(objectSubset("Turn")), (r) => r.rows[0]?.value.status);
+            const second = Effect.map(
+                readObjects(b.backend, objectSubset("Turn")),
+                (r) => r.rows[0]?.value.status
+            );
             expect(yield* eventually(second, (s) => s === "completed")).toBe("completed");
             expect(yield* status).toBe("running");
             expect(calls).toEqual([

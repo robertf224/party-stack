@@ -1,4 +1,5 @@
 import {
+    objectExecutor,
     makeOntologyBackend,
     watchObjects,
     type BackendError,
@@ -40,7 +41,7 @@ export function makeParentObject(request: InstanceRequest, grant: ReferenceGrant
         name: "parent-object",
         sourceId: identity([request.partition.namespace, request.principal, grant.source]),
         context: request.context,
-        scan: (selection) =>
+        execute: objectExecutor((selection) =>
             Effect.gen(function* () {
                 const { query } = yield* compileObjectSubset(source, selection, request.context);
                 const row = yield* grant.read;
@@ -51,7 +52,8 @@ export function makeParentObject(request: InstanceRequest, grant: ReferenceGrant
                     rows: evaluateQuery([{ key: grant.source.primaryKey, value }], query ?? {}),
                     complete: true,
                 };
-            }),
+            })
+        ),
         watch: watchObjects(() => grant.watch()),
         refresh: grant.refresh,
         action: () => undefined,

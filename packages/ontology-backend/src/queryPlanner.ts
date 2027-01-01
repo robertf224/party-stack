@@ -115,7 +115,7 @@ export function validateMaintenance(
 }
 function planningReader(
     reader: QueryReader,
-    { estimateRows, indexes }: QueryAdapter,
+    { estimateRows, indexes }: Pick<QueryAdapter, "estimateRows" | "indexes">,
     counts: Map<string, number>
 ): QueryReader {
     function indexedRows(where: StorageQuery["where"], index: Index): number | undefined {

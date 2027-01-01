@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, Expression, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -73,7 +73,7 @@ test("logical demand waits for its snapshot, releases its scope and rejects unsu
                         applyAction: () => Effect.die("A read cannot submit actions"),
                         executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: false }),
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.sync(() => {
                                     calls.push(subset);
@@ -88,7 +88,8 @@ test("logical demand waits for its snapshot, releases its scope and rejects unsu
                                         ),
                                     };
                                 })
-                            ),
+                            )
+                        ),
                     }),
                 });
                 const consumer = yield* Scope.make();
@@ -153,7 +154,7 @@ test.each([true, false])(
                             supportsIdempotency: true,
                             executeFunction: () => Effect.void,
                             refresh: () => ({ pollIntervalMs: false }),
-                            scan: (request) =>
+                            execute: objectExecutor((request) =>
                                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                     Effect.sync(() => {
                                         loads++;
@@ -165,7 +166,8 @@ test.each([true, false])(
                                             ),
                                         };
                                     })
-                                ),
+                                )
+                            ),
                             applyAction: (request) =>
                                 Effect.sync(() => {
                                     submissions++;
@@ -215,11 +217,12 @@ test("the replica Layer acquires its platform resources from one Runtime bundle"
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("Unexpected action"),
                     refresh: () => ({ pollIntervalMs: false }),
-                    scan: () =>
+                    execute: objectExecutor(() =>
                         Effect.succeed({
                             complete: true,
                             rows: [{ key: "one", value: { id: "one", count: 1 } }],
-                        }),
+                        })
+                    ),
                 }),
             })
         ),
@@ -288,7 +291,7 @@ test("native parameter resolution acquires narrow demand for a cold object looku
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Resolving defaults cannot submit"),
-                        scan: (request) =>
+                        execute: objectExecutor((request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.sync(() => {
                                     loads.push(subset);
@@ -303,7 +306,8 @@ test("native parameter resolution acquires narrow demand for a cold object looku
                                         ),
                                     };
                                 })
-                            ),
+                            )
+                        ),
                     }),
                 });
                 expect(yield* replica.get("Item", "one")).toBeUndefined();

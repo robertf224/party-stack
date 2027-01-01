@@ -1,4 +1,10 @@
-import { queryHandler, makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -37,7 +43,7 @@ const quiet: OntologyBackendService = makeOntologyBackend({
     supportsIdempotency: false,
     executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
-    scan: () => Effect.succeed({ complete: true, rows: [] }),
+    execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
 });
 
@@ -117,25 +123,32 @@ test.each([100, 600_000])(
                                         affected: [{ objectType: "Item", keys: ["one"] }],
                                     };
                                 }),
-                            query: queryHandler(quiet.query, () =>
-                                Effect.gen(function* () {
-                                    reads++;
-                                    if (reads === 1) {
-                                        yield* Deferred.succeed(failedRead, undefined);
-                                        return yield* new BackendError({
-                                            operation: "read",
-                                            kind: "Unavailable",
-                                            retryable: true,
-                                            message: "Read-back temporarily unavailable.",
-                                        });
-                                    }
-                                    yield* Deferred.succeed(recoveredRead, undefined);
-                                    return {
-                                        complete: true,
-                                        rows: [{ key: "one", value: { id: "one", count: 1 } }],
-                                    };
-                                })
-                            ),
+                            execute: (requestDocument, requestSettings) => {
+                                if (requestSettings?.coverage)
+                                    return coverageSelection(requestDocument, requestSettings).pipe(
+                                        Effect.flatMap(() => {
+                                            return Effect.gen(function* () {
+                                                reads++;
+                                                if (reads === 1) {
+                                                    yield* Deferred.succeed(failedRead, undefined);
+                                                    return yield* new BackendError({
+                                                        operation: "read",
+                                                        kind: "Unavailable",
+                                                        retryable: true,
+                                                        message: "Read-back temporarily unavailable.",
+                                                    });
+                                                }
+                                                yield* Deferred.succeed(recoveredRead, undefined);
+                                                return {
+                                                    complete: true,
+                                                    rows: [{ key: "one", value: { id: "one", count: 1 } }],
+                                                };
+                                            });
+                                        }),
+                                        Effect.map((snapshot) => objectResult(snapshot))
+                                    );
+                                return quiet.execute(requestDocument, requestSettings);
+                            },
                         },
                     });
                     yield* replica.enqueue({ id: "one", name: "write", parameters: {} });
@@ -260,12 +273,19 @@ test.each(["accepted", "mismatched identity"] as const)(
                         backend: {
                             ...quiet,
                             refresh: () => ({ pollIntervalMs: 100 }),
-                            query: queryHandler(quiet.query, () =>
-                                Effect.sync(() => {
-                                    reads++;
-                                    return { rows: [], complete: true };
-                                })
-                            ),
+                            execute: (requestDocument, requestSettings) => {
+                                if (requestSettings?.coverage)
+                                    return coverageSelection(requestDocument, requestSettings).pipe(
+                                        Effect.flatMap(() => {
+                                            return Effect.sync(() => {
+                                                reads++;
+                                                return { rows: [], complete: true };
+                                            });
+                                        }),
+                                        Effect.map((snapshot) => objectResult(snapshot))
+                                    );
+                                return quiet.execute(requestDocument, requestSettings);
+                            },
                             applyAction: (request) =>
                                 Effect.sync(() => {
                                     writes++;
@@ -371,20 +391,27 @@ test("row GC progresses during submission and retains that action's dependencies
                         }),
                     backend: {
                         ...quiet,
-                        query: queryHandler(quiet.query, (request) =>
-                            Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
-                                Effect.succeed({
-                                    complete: true,
-                                    rows: evaluateQuery(
-                                        [
-                                            { key: "one", value: { id: "one", count } },
-                                            { key: "unused", value: { id: "unused", count: 0 } },
-                                        ],
-                                        subset.query
-                                    ),
-                                })
-                            )
-                        ),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((request) => {
+                                        return Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
+                                            Effect.succeed({
+                                                complete: true,
+                                                rows: evaluateQuery(
+                                                    [
+                                                        { key: "one", value: { id: "one", count } },
+                                                        { key: "unused", value: { id: "unused", count: 0 } },
+                                                    ],
+                                                    subset.query
+                                                ),
+                                            })
+                                        );
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return quiet.execute(requestDocument, requestSettings);
+                        },
                         applyAction: (request) =>
                             Effect.gen(function* () {
                                 yield* Deferred.succeed(entered, undefined);

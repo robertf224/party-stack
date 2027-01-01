@@ -39,6 +39,7 @@ export {
     type ModuleOutput,
     type FunctionEgress,
     type ActionEdit,
+    type HandlerEnvironment,
     type ActionContext,
     type ActionHandlers,
     type EgressBinding,

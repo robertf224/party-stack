@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -69,11 +69,12 @@ const reopen = (
                                 supportsIdempotency: false,
                                 applyAction: () => Effect.die("Unexpected action"),
                                 executeFunction: () => Effect.void,
-                                scan: (request) =>
+                                execute: objectExecutor((request) =>
                                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                         complete: true,
                                         rows: evaluateQuery(rows(ir, subset.objectType), subset.query ?? {}),
-                                    })),
+                                    }))
+                                ),
                             })
                         ),
                     onDefinitionChange: "reset",

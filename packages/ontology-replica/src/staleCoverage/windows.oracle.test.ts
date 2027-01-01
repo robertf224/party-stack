@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend, type SubsetWatchEvent } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    BackendError,
+    makeOntologyBackend,
+    type SubsetWatchEvent,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -58,7 +63,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
                   watch: () => PubSub.subscribe(events).pipe(Effect.map(Stream.fromSubscription)),
               }
             : {}),
-        scan: (request, _columns, allowance) =>
+        execute: objectExecutor((request, _columns, allowance) =>
             Effect.gen(function* () {
                 const { query = {} } = yield* compileObjectSubset(ir, request);
                 loads.push(query);
@@ -85,7 +90,8 @@ const fixture = Effect.fnUntraced(function* (settings: {
                     rows,
                     cursor: settings.positioned ? String(load) : undefined,
                 };
-            }),
+            })
+        ),
     });
     const replica = yield* makeReplica({
         namespace: "window-oracle",

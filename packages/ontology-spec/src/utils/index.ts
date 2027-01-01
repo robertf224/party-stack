@@ -15,6 +15,7 @@ export {
     publicUserType,
     projectLifecycle,
     replicaOwner,
+    handlerIdentity,
     userId,
     type UserId,
 } from "./context.js";

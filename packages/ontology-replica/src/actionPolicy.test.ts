@@ -1,6 +1,10 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -43,7 +47,7 @@ const backend = (
         sourceId: "test",
         supportsIdempotency: idempotent,
         applyAction,
-        scan: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         executeFunction: () => Effect.void,
     });
 

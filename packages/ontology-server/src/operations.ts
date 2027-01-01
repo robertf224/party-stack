@@ -1,7 +1,10 @@
 import {
     BackendError,
     classifyBackendFailure,
-    BackendSnapshotSchema,
+    QueryResultSchema,
+    coverageSelection,
+    objectSnapshot,
+    objectResult,
     BackendChangePageSchema,
     ValidationReportSchema,
     ActionReceiptSchema,
@@ -14,7 +17,6 @@ import {
 } from "@party-stack/ontology-backend";
 import { ActionRequestSchema, protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { planQueryWatch } from "@party-stack/ontology-backend/query";
-import { ObjectSubsetSchema } from "@party-stack/ontology-backend/subset";
 import { ReplicaStatusSchema, makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { resolveFunctionUploads } from "@party-stack/ontology-replica/attachments";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
@@ -44,7 +46,6 @@ import { projectValidationReport, type ErrorProjectionOptions } from "./errorPro
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { AttachmentCreateOptions } from "@party-stack/ontology-replica";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type { ByteInput, ReadableByteInput } from "@party-stack/ontology-storage/blobs";
 import type { TraceStore, TraceRecord } from "@party-stack/runtime/tracing";
@@ -87,21 +88,12 @@ const Metadata = Schema.Struct({
 /** Explicit helper operations alongside replica transfer. These do not bypass row replication. */
 const HelperRpcs = RpcGroup.make(
     Rpc.make("Query", {
-        payload: Schema.Union([
-            Schema.Struct({
-                document: protocolValueCodec(QueryDocumentSchema),
-                inputs: Schema.optional(protocolValueCodec(Parameters)),
-            }),
-            Schema.Struct({
-                selection: protocolValueCodec(ObjectSubsetSchema),
-            }),
-        ]),
-        success: protocolValueCodec(
-            Schema.Union([
-                Schema.Struct({ value: Parameters }),
-                Schema.Struct({ snapshot: BackendSnapshotSchema }),
-            ])
-        ),
+        payload: Schema.Struct({
+            document: protocolValueCodec(QueryDocumentSchema),
+            inputs: Schema.optional(protocolValueCodec(Parameters)),
+            coverage: Schema.optional(Schema.Boolean),
+        }),
+        success: protocolValueCodec(QueryResultSchema),
         error: BackendError,
     }),
     Rpc.make("WatchChanges", { success: Schema.Literal("invalidate"), error: BackendError, stream: true }),
@@ -183,14 +175,11 @@ export type OntologyOperationRequest =
     | {
           readonly operation: "Query";
           readonly document: import("@party-stack/ontology-spec").QueryDocument;
+          readonly coverage?: boolean;
           readonly inputs?: Record<string, unknown>;
       }
     | { readonly operation: "WatchChanges" }
     | { readonly operation: "PullChanges"; readonly cursor?: string; readonly limit?: number }
-    | {
-          readonly operation: "Query";
-          readonly selection: ObjectSubset;
-      }
     | { readonly operation: "Watch"; readonly document: import("@party-stack/ontology-spec").QueryDocument }
     | {
           readonly operation: "ApplyAction";
@@ -353,35 +342,28 @@ export const ontologyOperationHandlers = <R>(
                 yield* authorize({ operation: "Query", ...request }, context.headers);
                 yield* options.ready ?? Effect.void;
                 if (!options.backend) return yield* missing("Query");
-                if ("document" in request)
-                    return {
-                        value: yield* options.backend.query(request.document, {
-                            inputs: request.inputs,
-                        }),
-                    };
-                const subset = request.selection;
-                const snapshot = yield* options.backend.query(subset);
+                const { document, inputs, coverage } = request;
+                const subset = coverage && (yield* coverageSelection(document, { inputs, coverage }));
+                const result = yield* options.backend.execute(document, { inputs, coverage });
+                if (!subset) return { data: result.data };
                 const ir = options.ir ?? options.replica?.ir;
                 const objectType = ir?.objectTypes.find(
                     (type) => type.name === subset.from.source.objectType
                 );
-                return {
-                    snapshot:
-                        !ir || !objectType
-                            ? snapshot
-                            : {
-                                  ...snapshot,
-                                  rows: snapshot.rows.map((row) => ({
-                                      ...row,
-                                      value: withObjectSources({
-                                          ir,
-                                          objectType,
-                                          object: row.value,
-                                          key: row.key,
-                                      }),
-                                  })),
-                              },
-                };
+                if (!ir || !objectType) return result;
+                const snapshot = yield* objectSnapshot(result);
+                return objectResult({
+                    ...snapshot,
+                    rows: snapshot.rows.map((row) => ({
+                        ...row,
+                        value: withObjectSources({
+                            ir,
+                            objectType,
+                            object: row.value,
+                            key: row.key,
+                        }),
+                    })),
+                });
             }),
         WatchChanges: (_, context) =>
             Stream.unwrap(
@@ -870,9 +852,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
         query: (document, inputs) =>
             client.Query({ document, inputs }).pipe(
                 Effect.mapError(failure),
-                Effect.flatMap((answer) =>
-                    "value" in answer ? Effect.succeed(answer.value) : missing("Query")
-                )
+                Effect.map((result) => result.data)
             ),
         encrypt: (request) => protectEncryption(Effect.suspend(() => client.Encrypt(request))),
         decrypt: (value, settings) =>

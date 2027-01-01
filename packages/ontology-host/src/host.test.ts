@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, readObjects, queryData, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -94,9 +94,9 @@ it.live(
             );
             expect((yield* alice.backend.applyAction(request)).outcome).toBe("committed");
             const row = { id: "1", title: "first" };
-            expect((yield* alice.backend.query(rows)).rows).toEqual([{ key: "1", value: row }]);
+            expect((yield* readObjects(alice.backend, rows)).rows).toEqual([{ key: "1", value: row }]);
             const selection = objectDocument(rows);
-            const snapshot = yield* alice.backend.query(selection);
+            const snapshot = yield* queryData(alice.backend, selection);
             expect(JSON.stringify(snapshot)).not.toContain("private payload");
             const changes = yield* alice.backend.changes!.pull({});
             expect(JSON.stringify(changes)).toContain("first");
@@ -106,17 +106,17 @@ it.live(
             expect(JSON.stringify(frame)).toContain("first");
             expect(JSON.stringify(frame)).not.toMatch(/private payload|internal/);
             const bob = yield* binding.get({ ...principal, user: "bob" });
-            expect((yield* bob.backend.query(rows)).rows).toEqual([]);
+            expect((yield* readObjects(bob.backend, rows)).rows).toEqual([]);
             // Two newly connected clients can both submit operation "same".
             // Sharing a tenant never shares a caller's idempotency key.
             const post = { ...request, parameters: { id: "2", title: "second" } };
             yield* bob.backend.applyAction(post);
             yield* bob.backend.applyAction(post);
             expect(yield* Effect.isFailure(alice.backend.applyAction(post))).toBe(true);
-            expect((yield* alice.backend.query(rows)).rows).toEqual([{ key: "1", value: row }]);
+            expect((yield* readObjects(alice.backend, rows)).rows).toEqual([{ key: "1", value: row }]);
             expect(
                 yield* Effect.isFailure(
-                    bob.backend.query({
+                    queryData(bob.backend, {
                         select: [
                             sub("data", {
                                 from: { source: { objectType: "Note" }, binding: "n" },
@@ -128,8 +128,10 @@ it.live(
             ).toBe(true);
             yield* Scope.close(session, Exit.void);
             expect(yield* Effect.isFailure(alice.backend.changes!.pull({}))).toBe(true);
-            expect(yield* Effect.isFailure(alice.backend.query(rows))).toBe(true);
-            expect((yield* bob.backend.query(rows)).rows).toEqual([{ key: "2", value: post.parameters }]);
+            expect(yield* Effect.isFailure(readObjects(alice.backend, rows))).toBe(true);
+            expect((yield* readObjects(bob.backend, rows)).rows).toEqual([
+                { key: "2", value: post.parameters },
+            ]);
         }).pipe(Effect.scoped, Effect.provide(memory))
 );
 
@@ -171,7 +173,7 @@ it.effect(
                 );
                 expect(opens).toBe(2);
                 yield* all[0]!.backend.applyAction(request);
-                expect((yield* all[11]!.backend.query(rows)).rows).toHaveLength(1);
+                expect((yield* readObjects(all[11]!.backend, rows)).rows).toHaveLength(1);
                 const same = yield* binding.get({ ...alpha, document: "two", tenant: "b" });
                 expect(same.backend.sourceId).toBe(all[0]!.backend.sourceId);
                 expect(opens).toBe(2);
@@ -181,11 +183,11 @@ it.effect(
                 });
                 const otherDoc = yield* separate("editing-2");
                 const otherTenant = yield* separate("another-tenant");
-                expect((yield* otherDoc.backend.query(rows)).rows).toEqual([]);
-                expect((yield* otherTenant.backend.query(rows)).rows).toEqual([]);
+                expect((yield* readObjects(otherDoc.backend, rows)).rows).toEqual([]);
+                expect((yield* readObjects(otherTenant.backend, rows)).rows).toEqual([]);
                 expect(otherTenant.backend.sourceId).not.toBe(all[0]!.backend.sourceId);
                 const closed = yield* Effect.scoped(binding.get(alpha));
-                expect(yield* Effect.isFailure(closed.backend.query(rows))).toBe(true);
+                expect(yield* Effect.isFailure(readObjects(closed.backend, rows))).toBe(true);
                 expect(opens).toBe(4);
             }).pipe(Effect.scoped, Effect.provide(tracked));
         })
@@ -210,7 +212,7 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
         const ontology = { ...notes, description: "updated" };
         expect(yield* Effect.isFailure(host.plan("writing", build({ ...module, ontology })))).toBe(true);
         expect(yield* Effect.isFailure(host.deploy("writing", build({ ...module, ontology })))).toBe(true);
-        expect((yield* old.backend.query(rows)).rows).toHaveLength(1);
+        expect((yield* readObjects(old.backend, rows)).rows).toHaveLength(1);
         const next = build({ ...module, ontology, migrations: [generateMigration(notes, ontology)] });
         expect(yield* Effect.isFailure(host.deploy("writing", next, { expected: 42 }))).toBe(true);
         const reviewed = yield* host.plan("writing", next);
@@ -221,8 +223,8 @@ it.effect("rolls compatible updates through a stable binding, rejects stale oper
         expect(yield* Effect.isFailure(old.backend.applyAction({ ...request, id: "obsolete" }))).toBe(true);
         const current = yield* binding.get(principal);
         expect(current.ir.description).toBe("updated");
-        expect((yield* current.backend.query(rows)).rows).toHaveLength(1);
-        expect(yield* Effect.isFailure(old.backend.query(rows))).toBe(true);
+        expect((yield* readObjects(current.backend, rows)).rows).toHaveLength(1);
+        expect(yield* Effect.isFailure(readObjects(old.backend, rows))).toBe(true);
     }).pipe(Effect.provide(memory))
 );
 
@@ -328,7 +330,7 @@ it.effect("deployment drains in-flight reads and cuts over under uninterrupted n
         yield* Deferred.succeed(releaseReaders, undefined);
         expect((yield* Fiber.join(rollout)).generation).toBe(2);
         yield* Effect.forEach(streams, Fiber.join);
-        expect(yield* Effect.isFailure(old.backend.query(rows))).toBe(true);
+        expect(yield* Effect.isFailure(readObjects(old.backend, rows))).toBe(true);
     }).pipe(Effect.provide(memory))
 );
 
@@ -422,7 +424,7 @@ it.effect("malformed untyped callers never reach a provider, even with an empty 
                                 ir: welcome,
                                 sourceId: "welcome",
                                 supportsIdempotency: false,
-                                scan: () => Effect.succeed({ rows: [], complete: true }),
+                                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                                 applyAction: () => Effect.die("unexpected action"),
                                 executeFunction: () => Effect.die("unexpected function"),
                             });
@@ -472,7 +474,9 @@ it.effect("pins the driver on the deployment independently of the portable relea
                                     ir: external,
                                     sourceId: "directory",
                                     supportsIdempotency: false,
-                                    scan: () => Effect.succeed({ rows: [], complete: true }),
+                                    execute: objectExecutor(() =>
+                                        Effect.succeed({ rows: [], complete: true })
+                                    ),
                                     applyAction: () => Effect.die("unexpected action"),
                                     executeFunction: () => Effect.die("unexpected function"),
                                 });
@@ -499,7 +503,7 @@ it.effect("pins the driver on the deployment independently of the portable relea
         });
         expect((yield* two.deploy("site", graph, { expected: 2 })).changed).toBe(false);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
-        expect(yield* Effect.result(active.backend.query({ select: [] }))).toMatchObject({
+        expect(yield* Effect.result(queryData(active.backend, { select: [] }))).toMatchObject({
             _tag: "Failure",
             failure: { kind: "ViewReplaced" },
         });
@@ -538,7 +542,7 @@ it.live(
                             executeFunction: () => Effect.die("not called"),
                             networks: [],
                             supportsIdempotency: false,
-                            scan: () => Effect.succeed({ rows: [], complete: true }),
+                            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                         });
                     }),
             });
@@ -611,13 +615,13 @@ it.live("a served application can only narrow an authorized binding", () =>
         expect(editor.replicaIdentity?.key).not.toBe(ids.replicaIdentity?.key);
         expect(yield* Effect.isFailure(ids.backend.applyAction(request))).toBe(true);
         yield* editor.backend.applyAction(request);
-        expect((yield* ids.backend.query(rows)).rows).toEqual([{ key: "1", value: { id: "1" } }]);
+        expect((yield* readObjects(ids.backend, rows)).rows).toEqual([{ key: "1", value: { id: "1" } }]);
         expect(JSON.stringify(yield* ids.backend.changes!.pull({}))).not.toMatch(
             /first|private payload|internal|alice/
         );
         expect(yield* Effect.isFailure(ids.projected(exports))).toBe(true);
         const other = yield* (yield* root.get({ ...principal, user: "bob" })).projected(exports);
-        expect((yield* other.backend.query(rows)).rows).toEqual([]);
+        expect((yield* readObjects(other.backend, rows)).rows).toEqual([]);
     }).pipe(Effect.provide(memory))
 );
 
@@ -646,13 +650,13 @@ it.effect("a named persistent store can retain action receipts without retaining
         expect(backend.watch).toBeDefined();
         const response = yield* backend.applyAction(request);
         expect((yield* backend.applyAction(request)).outcome).toEqual(response.outcome);
-        expect((yield* backend.query(rows)).rows).toHaveLength(1);
+        expect((yield* readObjects(backend, rows)).rows).toHaveLength(1);
         expect(yield* Effect.isFailure(host.plan("reports", build(owned(module, { storage }))))).toBe(true);
         expect(
             yield* Effect.isFailure(
                 host.deploy("reports", build(owned(module, { history: { maxCommits: 0 } })))
             )
         ).toBe(true);
-        expect((yield* backend.query(rows)).rows).toHaveLength(1);
+        expect((yield* readObjects(backend, rows)).rows).toHaveLength(1);
     }).pipe(Effect.provide(memory.pipe(Platform.withStorage("archive", Platform.layer(MemoryRuntime.layer)))))
 );

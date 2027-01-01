@@ -1,4 +1,9 @@
-import { BackendError, classifyBackendFailure, isUnauthenticatedError } from "@party-stack/ontology-backend";
+import {
+    queryData,
+    BackendError,
+    classifyBackendFailure,
+    isUnauthenticatedError,
+} from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
@@ -88,7 +93,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
         objectType: N,
         id: string
     ) {
-        const rows = yield* backend.query({
+        const rows = yield* queryData(backend, {
             select: [
                 q.sub("rows", {
                     from: { source: { objectType }, binding: "row" },

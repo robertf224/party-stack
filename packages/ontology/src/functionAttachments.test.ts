@@ -1,5 +1,9 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
@@ -74,7 +78,7 @@ const provider = (executeFunction: Handler) =>
         sourceId: "pages",
         supportsIdempotency: false,
         ir,
-        scan: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction,
     });

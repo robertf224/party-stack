@@ -1,7 +1,6 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
-import { materializeQuery } from "@party-stack/ontology-backend/query";
+import { objectExecutor, readObjects, queryData, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument, materializeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -84,11 +83,12 @@ const fixture = Effect.fnUntraced(function* (namespace: string, online = true) {
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            scan: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                     complete: true,
                     rows: evaluateQuery(rows, subset.query ?? {}),
-                })),
+                }))
+            ),
         }),
     });
     return { replica, counts: storage.counts };
@@ -119,7 +119,7 @@ it.effect("the status and the system Replica row never measure or read cached ob
         expect(seen.at(-1)?.demands).toHaveLength(1);
         expect(seen.at(-1)).not.toHaveProperty("cache");
         expect(
-            (yield* system.query({ from: { source: { objectType: "Replica" }, binding: "r" } })).rows
+            (yield* readObjects(system, { from: { source: { objectType: "Replica" }, binding: "r" } })).rows
         ).toHaveLength(1);
         expect(counts.measurements).toBe(0);
         yield* Fiber.interrupt(following);
@@ -132,7 +132,7 @@ it.effect("the system ontology follows the local outbox without copying action a
         const system = yield* replica.demand.pins.backend;
         const engine = replicaController(replica);
         const events = yield* system.changes!.watch!;
-        const read = system.query({ from: { source: { objectType: "PendingAction" }, binding: "p" } });
+        const read = readObjects(system, { from: { source: { objectType: "PendingAction" }, binding: "p" } });
         const wait = (count: number) =>
             Stream.concat(Stream.make(undefined), events).pipe(
                 Stream.mapEffect(() => read),
@@ -159,7 +159,7 @@ it.effect("the system ontology follows the local outbox without copying action a
         ]);
         // A summary query stays redacted even if the caller knows the name
         // of the owner-only column. Editing it invalidates the private view.
-        const refused = yield* Effect.exit(system.query(details));
+        const refused = yield* Effect.exit(queryData(system, details));
         expect(JSON.stringify(refused)).not.toContain("must stay private");
         expect(refused._tag).toBe("Failure");
         yield* replica.outbox.edit("one", { id: "one", name: "edit", parameters: { secret: "revised" } });

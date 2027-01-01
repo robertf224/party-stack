@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -109,7 +110,7 @@ const add = (id: string) => ({
 const append = { name: "append", id: "change", parameters: { id: "1", text: "hello" } };
 const all = objectSubset("Run");
 const handles = Effect.fnUntraced(function* (view: BoundOntology) {
-    const value = yield* view.backend.query({
+    const value = yield* queryData(view.backend, {
         select: [sub("documents", publicFields("Document", ["id", "editor", "decoy"]))],
     });
     return value.documents as { id: string; editor: OntologyReference<"editor">; decoy: OntologyReference }[];
@@ -174,7 +175,7 @@ it.effect("one dynamic property opens two providers and rejects a substituted ta
         yield* host.deploy("sources", release);
         const view = yield* (yield* host.bind("sources", catalog)).get({ user: "alice" });
         yield* view.backend.applyAction({ name: "add", id: "add", parameters: {} });
-        const { entries } = yield* view.backend.query({
+        const { entries } = yield* queryData(view.backend, {
             select: [sub("entries", publicFields("Entry", ["id", "target"]))],
         });
         const rows = entries as { id: string; target: OntologyReference }[];
@@ -249,14 +250,14 @@ it.effect(
             const first = sessions[0]!;
             expect(first.context).toEqual({ user: "alice" });
             yield* first.backend.applyAction(append);
-            expect((yield* sessions[1]!.backend.query(all)).rows).toHaveLength(1);
-            expect((yield* (yield* alice.open(second)).backend.query(all)).rows).toHaveLength(0);
+            expect((yield* readObjects(sessions[1]!.backend, all)).rows).toHaveLength(1);
+            expect((yield* readObjects((yield* alice.open(second)).backend, all)).rows).toHaveLength(0);
             yield* alice.backend.applyAction(share);
             const copy = (yield* handles(bob))[0]!.editor;
             expect(copy.id).toBe(ref.id);
             expect(copy.source?.primaryKey).toBe("shortcut");
             const peer = yield* bob.open(copy);
-            expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(peer.backend, all)).rows).toHaveLength(1);
             expect(yield* Effect.isFailure(peer.backend.applyAction({ ...append, id: "bob" }))).toBe(true);
             yield* host.deploy("files-two", graph);
             const other = yield* (yield* host.bind("files-two", documents)).get({
@@ -269,15 +270,15 @@ it.effect(
                 id: "swap",
                 parameters: { document: "first" },
             });
-            expect(yield* Effect.isFailure(first.backend.query(all))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(first.backend, all))).toBe(true);
             expect(yield* Effect.isFailure(alice.open(ref))).toBe(true);
-            expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(peer.backend, all)).rows).toHaveLength(1);
             yield* bob.backend.applyAction({
                 name: "remove",
                 id: "remove",
                 parameters: { document: "shortcut" },
             });
-            expect(yield* Effect.isFailure(peer.backend.query(all))).toBe(true);
+            expect(yield* Effect.isFailure(readObjects(peer.backend, all))).toBe(true);
         }).pipe(Effect.provide(tracked));
     }
 );
@@ -293,9 +294,9 @@ it.live("forwards a reference across a read-through replica and rechecks its aut
         const ref = (yield* handles(alice))[0]!.editor;
         const bound = yield* alice.open(ref);
         yield* bound.backend.applyAction(append);
-        expect((yield* bound.backend.query(all)).rows).toHaveLength(1);
+        expect((yield* readObjects(bound.backend, all)).rows).toHaveLength(1);
         yield* alice.backend.applyAction({ id: "remove", name: "remove", parameters: { document: "one" } });
-        expect(yield* Effect.isFailure(bound.backend.query(all))).toBe(true);
+        expect(yield* Effect.isFailure(readObjects(bound.backend, all))).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout(4500))
 );
 
@@ -341,13 +342,13 @@ it.effect.prop(
                 { concurrency: "unbounded" }
             );
             yield* others[0]!.backend.applyAction(append);
-            expect((yield* others[readers - 1]!.backend.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(others[readers - 1]!.backend, all)).rows).toHaveLength(1);
             yield* Deferred.succeed(resume, undefined);
             expect((yield* Fiber.join(opening))._tag).toBe("Failure");
             expect(yield* Effect.isFailure(root.open(ref))).toBe(true);
             if (replace) {
                 const next = (yield* handles(root)).find((r) => r.id === "changing")!.editor;
-                expect((yield* (yield* root.open(next)).backend.query(all)).rows).toEqual([]);
+                expect((yield* readObjects((yield* root.open(next)).backend, all)).rows).toEqual([]);
             }
         }).pipe(Effect.provide(memory)),
     { arbitrary: { runs: 10, seed: "open-under-revocation" } }
@@ -380,7 +381,7 @@ it.live(
             expect(yield* Effect.isFailure(pull)).toBe(true);
             expect(yield* Effect.isFailure(ack)).toBe(true);
             expect(yield* Effect.isFailure(backend.changes!.pull({}))).toBe(true);
-            expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(peer.backend, all)).rows).toHaveLength(1);
         }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("5 seconds")),
     10000
 );
@@ -437,9 +438,9 @@ it.effect("a redeployment cannot silently redirect saved references to a new sto
             health: implementation(health),
         });
         yield* host.deploy("files", build(next));
-        expect(yield* Effect.isFailure(current.backend.query(all))).toBe(true);
+        expect(yield* Effect.isFailure(readObjects(current.backend, all))).toBe(true);
         const reopened = yield* (yield* home.get(principal)).open(ref);
-        expect((yield* reopened.backend.query(all)).rows).toHaveLength(1);
+        expect((yield* readObjects(reopened.backend, all)).rows).toHaveLength(1);
     }).pipe(Effect.provide(memory))
 );
 
@@ -473,7 +474,7 @@ it.live(
             // The two callers have separate caches. Wait for the peer's live
             // delivery instead of assuming the writer's receipt flushes both.
             expect(yield* pull).toEqual([{ rows: [{ value: append.parameters }] }]);
-            expect((yield* peer.backend.query(all)).rows).toHaveLength(1);
+            expect((yield* readObjects(peer.backend, all)).rows).toHaveLength(1);
             expect(yield* Effect.isFailure(peer.backend.applyAction({ ...append, id: "blocked" }))).toBe(
                 true
             );
@@ -482,8 +483,8 @@ it.live(
                 id: "revoke",
                 parameters: { document: "b" },
             });
-            expect(yield* Effect.isFailure(peer.backend.query(all))).toBe(true);
-            expect((yield* source.backend.query(all)).rows).toHaveLength(1);
+            expect(yield* Effect.isFailure(readObjects(peer.backend, all))).toBe(true);
+            expect((yield* readObjects(source.backend, all)).rows).toHaveLength(1);
         }).pipe(Effect.scoped, Effect.provide(memory), Effect.timeout("10 seconds")),
     15000
 );

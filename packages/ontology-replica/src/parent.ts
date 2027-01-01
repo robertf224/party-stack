@@ -81,19 +81,20 @@ export function bindSession(
         // its own networks when it forwards this session remotely.
         networks: [] as const,
         speculative,
-        liveQuery: liveQueryHandler(undefined, (query, { delivery: { client, policy, resume } }) =>
-            client && open
-                ? open(client.session, { query, generation: client.generation }, policy, resume)
-                : Effect.fail(
-                      new BackendError({
-                          operation: "liveQuery",
-                          kind: "NotImplemented",
-                          message: "Client delivery requires a live parent session.",
-                          retryable: false,
-                      })
-                  )
-        ),
-        acknowledgeDelivery: { speculative: open && acknowledge },
+        liveQuery: liveQueryHandler(undefined, {
+            acknowledge: { speculative: open && acknowledge },
+            open: (query, { delivery: { client, policy, resume } }) =>
+                client && open
+                    ? open(client.session, { query, generation: client.generation }, policy, resume)
+                    : Effect.fail(
+                          new BackendError({
+                              operation: "liveQuery",
+                              kind: "NotImplemented",
+                              message: "Client delivery requires a live parent session.",
+                              retryable: false,
+                          })
+                      ),
+        }),
     };
 }
 

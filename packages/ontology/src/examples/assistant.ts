@@ -1,3 +1,4 @@
+import { provide } from "@party-stack/ontology-spec";
 import { egress, exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
@@ -85,55 +86,58 @@ export const chat = s.ontology({
     },
 });
 
-export default implementation(chat, {
-    actionTypes: {
-        ask: reply(({ parameters, call }) => {
-            // The read tool and model call use the submitting user's
-            // permissions. Only the model function imports an HTTP grant.
-            const context = call("lookup", { topic: parameters.topic });
-            call("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
-        }),
-    },
-    functions: {
-        lookup: async ({ topic }, { ontology }) => {
-            const selected = queryBuilder<typeof chat.Type>()
-                .from({ a: "Article" })
-                .where(({ a }) => equals(a.id, topic))
-                .select(({ a }) => ({ text: a.text }));
-            const [article] = await ontology.query(selected);
-            return article?.text ?? "";
+export default provide(
+    implementation(chat, {
+        actionTypes: {
+            ask: reply(({ parameters, call }) => {
+                // The read tool and model call use the submitting user's
+                // permissions. Only the model function imports an HTTP grant.
+                const context = call("lookup", { topic: parameters.topic });
+                call("respond", { question: parameters.question, context }, { batchSize: 8, flushMs: 30 });
+            }),
         },
-        respond: {
-            imports: { model: egress("https://model.example", { methods: ["POST"], pathPrefix: "/reply" }) },
-            run: async function* (args, { env, ontology }) {
-                // The model endpoint accepts a question and optional context
-                // as JSON, and streams UTF-8 text.
-                const model = await ontology.egress.open(env.model);
-                const response = await model.fetch("/reply", {
-                    method: "POST",
-                    body: JSON.stringify(args),
-                    headers: { "content-type": "application/json" },
-                });
-                if (!response.ok || !response.body) throw new Error("Unable to generate a reply.");
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                try {
-                    for (;;) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-                        const text = decoder.decode(value, { stream: true });
-                        if (text) yield text;
-                    }
-                    const rest = decoder.decode();
-                    if (rest) yield rest;
-                } finally {
+        functions: {
+            lookup: async ({ topic }, { ontology }) => {
+                const selected = queryBuilder<typeof chat.Type>()
+                    .from({ a: "Article" })
+                    .where(({ a }) => equals(a.id, topic))
+                    .select(({ a }) => ({ text: a.text }));
+                const [article] = await ontology.query(selected);
+                return article?.text ?? "";
+            },
+            respond: {
+                imports: { model: s.egressReference() },
+                run: async function* (args, { env, ontology }) {
+                    // The model endpoint accepts a question and optional context
+                    // as JSON, and streams UTF-8 text.
+                    const model = await ontology.egress.open(env.model);
+                    const response = await model.fetch("/reply", {
+                        method: "POST",
+                        body: JSON.stringify(args),
+                        headers: { "content-type": "application/json" },
+                    });
+                    if (!response.ok || !response.body) throw new Error("Unable to generate a reply.");
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
                     try {
-                        await reader.cancel();
+                        for (;;) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            const text = decoder.decode(value, { stream: true });
+                            if (text) yield text;
+                        }
+                        const rest = decoder.decode();
+                        if (rest) yield rest;
                     } finally {
-                        reader.releaseLock();
+                        try {
+                            await reader.cancel();
+                        } finally {
+                            reader.releaseLock();
+                        }
                     }
-                }
+                },
             },
         },
-    },
-});
+    }),
+    { model: egress("https://model.example", { methods: ["POST"], pathPrefix: "/reply" }) }
+);

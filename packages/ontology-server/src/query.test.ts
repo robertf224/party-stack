@@ -1,4 +1,5 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument, objectSnapshot } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -48,7 +49,7 @@ const backend: OntologyBackendService = makeOntologyBackend({
     supportsIdempotency: false,
     applyAction: () => Effect.die("Unexpected action"),
     executeFunction: () => Effect.void,
-    scan: () =>
+    execute: objectExecutor(() =>
         Effect.succeed({
             complete: true,
             fulfilledSubset: objectSubset("Item"),
@@ -57,12 +58,13 @@ const backend: OntologyBackendService = makeOntologyBackend({
                 { key: "b", value: { id: "b", owner: "bob", title: "B", secret: "private-b" } },
                 { key: "c", value: { id: "c", owner: "alice", title: "C", secret: "private-c" } },
             ],
-        }),
+        })
+    ),
 });
 
 test("finite query reads apply residual filtering/order/window to broader provider data", async () => {
     const result = await Effect.runPromise(
-        backend.query({
+        queryData(backend, {
             select: [
                 q.sub("items", {
                     from: { source: { objectType: "Item" }, binding: "item" },
@@ -81,7 +83,7 @@ test("authorization projects broader provider data before returning exact downst
     const projected = await Effect.runPromise(
         projectOntologyBackend({ backend, ir, context: { user: "alice" } })
     );
-    const snapshot = await Effect.runPromise(projected.backend.query(objectSubset("Item")));
+    const snapshot = await Effect.runPromise(readObjects(projected.backend, objectSubset("Item")));
     expect(snapshot.fulfilledSubset).toBeUndefined();
     expect(snapshot.rows).toEqual([
         { key: "a", value: { id: "a", title: "A" } },
@@ -103,9 +105,11 @@ test("RPC retains explicit fulfilled subsets for the receiving replica's cache p
                         })
                     )
                 );
-                const answer = yield* client.Query({ selection: objectSubset("Item", { limit: 1 }) });
-                if (!("snapshot" in answer)) throw new Error("Expected coverage");
-                const snapshot = answer.snapshot;
+                const answer = yield* client.Query({
+                    document: objectDocument(objectSubset("Item", { limit: 1 })),
+                    coverage: true,
+                });
+                const snapshot = yield* objectSnapshot(answer);
                 expect(snapshot.fulfilledSubset).toEqual(objectSubset("Item"));
                 expect(snapshot.rows).toHaveLength(3);
             })

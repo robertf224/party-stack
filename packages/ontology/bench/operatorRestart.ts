@@ -4,6 +4,7 @@
 // sample. Change one row's group. Check every aggregate against the ordinary
 // snapshot query on that revision, before comparing either duration.
 import { deepStrictEqual, ok } from "node:assert/strict";
+import { queryData } from "@party-stack/ontology-backend";
 import { makeOwnedBackend, maintainFromStorage } from "@party-stack/ontology-backend/owned";
 import { durableSelection, type QueryWrites } from "@party-stack/ontology-backend/query";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
@@ -65,7 +66,7 @@ const run = (iteration: number) =>
             yield* runtime.tables.withTransaction(delta.commit);
             return delta;
         });
-        const fresh = backend.query(document);
+        const fresh = queryData(backend, document);
         const first = iteration % 2 ? yield* measure(fresh) : undefined;
         const changed = yield* measure(rehydrate);
         const snapshot = first ?? (yield* measure(fresh));

@@ -36,6 +36,8 @@ export function stateOwner(
 }
 
 export type OperationInput = {
+    readonly session: Fields;
+    readonly parentObject: import("@party-stack/ontology-spec").ParentObject | null;
     readonly user?: string | number;
     readonly caller?: string | number;
     readonly imports: readonly string[];
@@ -95,11 +97,11 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                     },
                     async put(type, value) {
                         check();
-                        writes.push({ type, value });
+                        writes.push({ kind: "put", objectType: type, value });
                     },
                     async delete(type, key) {
                         check();
-                        writes.push({ type, key });
+                        writes.push({ kind: "delete", objectType: type, key });
                     },
                 });
                 open = false;
@@ -120,6 +122,8 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                         upgrade: (options = {}) => call({ kind: "upgrade", options }),
                     };
         const api: StateContext = {
+            session: message.session,
+            parentObject: message.parentObject,
             user,
             caller,
             transaction: async (body) => {

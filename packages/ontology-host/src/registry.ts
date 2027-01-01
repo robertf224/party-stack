@@ -86,6 +86,7 @@ export const openRegistry = Effect.fn("Registry.open")(function* <C>(
         }),
     };
     const backend = makeOntologyBackend({
+        execute: () => undefined,
         ir: registryOntology,
         name: "registry",
         sourceId: "registry",

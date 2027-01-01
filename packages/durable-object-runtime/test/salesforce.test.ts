@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, openHosting, openRegistry, type BoundOntology } from "@party-stack/ontology-host";
 import { mount, serve } from "@party-stack/ontology-server/http";
@@ -41,7 +41,7 @@ const apply = (app: BoundOntology, name: string, parameters: Record<string, unkn
 const attach = Effect.fnUntraced(function* (operator: BoundOntology, owner: BoundOntology, login: unknown) {
     const { connectionId } = Schema.decodeUnknownSync(Schema.Struct({ connectionId: Schema.String }))(login);
     yield* apply(operator, "setOAuthAccess", { connection: connectionId, allow: ["api"] });
-    const result = yield* owner.backend.query({
+    const result = yield* queryData(owner.backend, {
         select: [
             sub("connections", {
                 from: { source: { objectType: "OAuthConnection" }, binding: "a" },
@@ -64,7 +64,7 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
     const target = Effect.fnUntraced(function* (app: BoundOntology, name: string) {
         // One persisted definition can be used by any member, including one
         // who has no account yet. Never fall back to a more privileged grant.
-        const result = yield* app.backend.query({
+        const result = yield* queryData(app.backend, {
             select: [
                 sub("forms", {
                     from: { source: { objectType: "Form" }, binding: "f" },
@@ -216,7 +216,7 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
             const registration = { id: "sales", deployment: { name, release, generation } };
             expect(yield* Effect.isFailure(apply(alice, "register", registration))).toBe(true);
             yield* apply(operator, "register", registration);
-            const choices = yield* alice.backend.query(objectSubset("Connector"));
+            const choices = yield* readObjects(alice.backend, objectSubset("Connector"));
             expect(choices.rows.map((row) => row.value)).toEqual([{ id: "sales" }]);
             for (const applicationId of ["office", "personal"]) {
                 const clientSecret = yield* operator.backend.encrypted!.encrypt!({
@@ -250,7 +250,7 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
                 const crm = yield* app.open(ref);
                 expect(crm.ir.objectTypes.map((o) => o.name)).toEqual(["Lead"]);
                 expect(crm.ir.actionTypes.map((a) => a.name)).toEqual(["createLead"]);
-                expect((yield* crm.backend.query(objectSubset("Lead"))).rows).toEqual([]);
+                expect((yield* readObjects(crm.backend, objectSubset("Lead"))).rows).toEqual([]);
                 expect((yield* apply(crm, "createLead", formValues)).affected).toEqual([
                     { objectType: "Lead", keys: ["00Q000000000001"] },
                 ]);

@@ -1,6 +1,6 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { it } from "@effect/vitest";
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, BackendError } from "@party-stack/ontology-backend";
 import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -210,7 +210,7 @@ it.effect.prop(
                     reader: reference,
                     error: (f) => new BackendError({ operation: "query", retryable: false, ...f }),
                 })).value;
-                const actual = yield* duck.query(document);
+                const actual = yield* queryData(duck, document);
                 expect(normalize(actual)).toEqual(normalize(expected));
             }
             connection.closeSync();
