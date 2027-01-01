@@ -3,38 +3,23 @@ import { immutableDefinition, type JavaScriptArtifact } from "./module.js";
 import type { StateContext } from "./action.js";
 import type { QueryDocument } from "./ir/index.js";
 
-/** Fixed destinations supplied in a handler's environment. A saved
- * connection instead grants access through a policy-visible property. */
-export type FunctionEgress = Readonly<Record<string, readonly string[]>>;
-
-export function declaredEgress(functions: Readonly<Record<string, { readonly egress?: readonly string[] }>>) {
-    return Object.fromEntries(
-        Object.entries(functions).flatMap(([name, fn]) =>
-            fn.egress?.length ? [[name, fn.egress] as const] : []
-        )
-    );
-}
-
-/** Fixed access for nontransactional action implementations. */
-export function actionEgress(actions: object | undefined): FunctionEgress {
-    return Object.fromEntries(
-        (Object.entries(actions ?? {}) as [string, unknown][]).flatMap(([name, handler]) =>
-            handler &&
-            typeof handler === "object" &&
-            "mode" in handler &&
-            "egress" in handler &&
-            Array.isArray(handler.egress) &&
-            handler.egress.length
-                ? [[name, handler.egress]]
-                : []
-        )
-    );
-}
-export function fixedEgress(uses: FunctionEgress | undefined, actions?: object) {
-    const fixed = new Set<string>();
-    for (const grants of Object.values(uses ?? {})) for (const name of grants) fixed.add(name);
-    for (const grants of Object.values(actionEgress(actions))) for (const name of grants) fixed.add(name);
-    return fixed;
+/** All fixed handler dependencies survive bundling on the handler that
+ * uses them. This is a projection, never an independently supplied map. */
+export function handlerSlots(implementation: { readonly functions?: object; readonly actionTypes?: object }) {
+    const slots = new Set<string>();
+    for (const collection of [implementation.functions, implementation.actionTypes]) {
+        for (const handler of Object.values(collection ?? {}) as unknown[]) {
+            if (
+                handler &&
+                typeof handler === "object" &&
+                "imports" in handler &&
+                Array.isArray(handler.imports)
+            ) {
+                for (const slot of handler.imports as string[]) slots.add(slot);
+            }
+        }
+    }
+    return slots;
 }
 
 export { httpMethods, type HttpMethod } from "./httpBoundary.js";

@@ -30,14 +30,14 @@ import {
     exists,
     eq,
 } from "@party-stack/ontology-spec/query/ir";
-import { build } from "@party-stack/ontology-storage/module";
+import { build, buildModule } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { evictDurableObject, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Deferred, Effect, Fiber, Scope } from "effect";
 import { expect, it } from "vite-plus/test";
 import { durableObjectProvider } from "../src/hosting.js";
-import { contract, document, imports, notes, release } from "./pad.js";
+import { contract, document, imports, notes, release, pad } from "./pad.js";
 import type { HostedPad } from "./hosted.js";
 
 const namespace = (env as unknown as { HOSTED_PAD: DurableObjectNamespace<HostedPad> }).HOSTED_PAD;
@@ -102,7 +102,7 @@ it("hosts one object per tenant and document, including after eviction and alarm
                 return namespace.getByName(name);
             },
         },
-        release.id
+        release
     );
     const installation = crypto.randomUUID();
     await Effect.runPromise(
@@ -238,7 +238,7 @@ it("a worker handler can open a readable row reference but never a guessed or su
         Effect.scoped(
             Effect.gen(function* () {
                 const host = yield* makeHost({
-                    providers: [adapterProvider("pad", durableObjectProvider(namespace, release.id))],
+                    providers: [adapterProvider("pad", durableObjectProvider(namespace, release))],
                 });
                 const install = crypto.randomUUID();
                 // The host narrows a more permissive worker. Only contributors can
@@ -344,7 +344,7 @@ it.each([
             Effect.gen(function* () {
                 const provider = durableObjectProvider(
                     namespace,
-                    mismatch === "release" ? "wrong" : release.id
+                    mismatch === "release" ? buildModule({ ...pad, version: "2.1.0" }) : release
                 );
                 const requested = mismatch === "contract" ? { ...contract, id: "unrelated" } : contract;
                 const upstream = mismatch === "import" ? { ...document, id: "other" } : document;
@@ -454,7 +454,7 @@ it("one workspace endpoint can edit and preview a private Durable Object import"
                 const host = yield* makeHost({
                     providers: [
                         adapterProvider("workspace", app),
-                        adapterProvider("pad", durableObjectProvider(namespace, release.id)),
+                        adapterProvider("pad", durableObjectProvider(namespace, release)),
                     ],
                 });
                 yield* host.deploy(install, graph);
@@ -515,7 +515,7 @@ it("opens a referenced pad lazily and rebinds its one upstream on every call, in
                 return namespace.getByName(name);
             },
         },
-        release.id
+        release
     );
     const documentsOpened: string[] = [];
     const documents: BackendAdapter = {

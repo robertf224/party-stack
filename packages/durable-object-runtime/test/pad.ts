@@ -114,33 +114,32 @@ const held = queryBuilder<typeof owned.Type>()
     .from({ r: "Run" })
     .where(({ r }) => equal(r.text, "hold"))
     .select(({ r }) => ({ run: r.id }));
-export const release = buildModule(
-    implementation(owned, {
-        actionTypes: {
-            review: workflow(({ query, waitFor, applyAction, parameters, atomic }) => {
-                waitFor(
-                    query
-                        .from({ c: "Credit" })
-                        .where(({ c }) => equal(c.id, "approval"))
-                        .select(({ c }) => ({ id: c.id }))
-                );
-                applyAction("acknowledge", parameters);
-                atomic(({ updateObject, createObject }) => [
-                    updateObject(parameters.run, { text: concat(lookup(parameters.run).text, "!") }),
-                    createObject("Credit", {
-                        id: concat("review/", parameters.run),
-                        author: "service",
-                    }),
-                ]);
-            }),
-        },
-        objects: {
-            Automation: [
-                { id: "respond", subscription: onEnter(waiting, { actionType: "acknowledge" }) },
-                { id: "review", subscription: onEnter(held, { actionType: "review" }) },
-            ],
-        },
-        imports: { ...imports, notes: { ontology: notes, range: "^3.0.0" } },
-        functions: { preview: { external: "preview", version: "1" } },
-    })
-);
+export const pad = implementation(owned, {
+    actionTypes: {
+        review: workflow(({ query, waitFor, applyAction, parameters, atomic }) => {
+            waitFor(
+                query
+                    .from({ c: "Credit" })
+                    .where(({ c }) => equal(c.id, "approval"))
+                    .select(({ c }) => ({ id: c.id }))
+            );
+            applyAction("acknowledge", parameters);
+            atomic(({ updateObject, createObject }) => [
+                updateObject(parameters.run, { text: concat(lookup(parameters.run).text, "!") }),
+                createObject("Credit", {
+                    id: concat("review/", parameters.run),
+                    author: "service",
+                }),
+            ]);
+        }),
+    },
+    objects: {
+        Automation: [
+            { id: "respond", subscription: onEnter(waiting, { actionType: "acknowledge" }) },
+            { id: "review", subscription: onEnter(held, { actionType: "review" }) },
+        ],
+    },
+    imports: { ...imports, notes: { ontology: notes, range: "^3.0.0" } },
+    functions: { preview: { external: "preview", version: "1" } },
+});
+export const release = buildModule(pad);

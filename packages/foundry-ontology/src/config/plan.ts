@@ -190,7 +190,7 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
         if ("external" in source)
             throw new TypeError("Foundry deployment requires bundled JavaScript for " + fn.name + ".");
         const grants: Record<string, Grant> = Object.fromEntries(
-            (source.egress ?? []).map((slot) => {
+            (source.imports ?? []).map((slot) => {
                 const grant = sourceGrant(graph, root, slot);
                 const { origin, rid } = grant;
                 if (sources.has(rid) && sources.get(rid)!.origin !== origin)

@@ -111,7 +111,7 @@ const launch = Effect.gen(function* () {
     const app = compose({ id: "assistant", imports: bindings });
     const graph = decodeGraph(encodeGraph(build(app)));
     const host = yield* makeHost({
-        loadJavaScript: () => Effect.succeed(modelHandler(model).functions),
+        loadJavaScript: () => Effect.succeed({ respond: modelHandler(model).functions.respond.run }),
     }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: network })));
     yield* host.deploy("agent", graph);
     const binding = yield* host.bind("agent", app.ontology);

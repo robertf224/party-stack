@@ -75,7 +75,6 @@ const app = s.ontology({
 const read = queryBuilder<typeof app.Type>().from({ c: "Connection" });
 const source = { objectType: "Connection", property: "egress" };
 const clockImport = { api: destination("https://time.example") };
-const grants = { direct: ["api"] } as const;
 const module = provide(
     makeImplementation(app, {
         functions: {
@@ -127,8 +126,18 @@ it("stores requirements in releases, restricts each binding and locks the public
     for (const pathPrefix of ["//host", "/api/../private", "/api%2fprivate", "relative", "/api?key=example"])
         expect(() => destination("https://time.example", { pathPrefix })).toThrow();
     expect(() => destination("https://time.example", { methods: [] })).toThrow();
-    expect(() => buildModule({ ...portable, egress: { unknown: ["clock"] } })).toThrow(/unknown function/i);
-    expect(() => buildModule({ ...portable, egress: { direct: ["api", "api"] } })).toThrow(/duplicate/i);
+    expect(() =>
+        buildModule({
+            ...portable,
+            functions: { ...portable.functions, unknown: { javascript: "extra", imports: ["clock"] } },
+        })
+    ).toThrow(/unknown function/i);
+    expect(() =>
+        buildModule({
+            ...portable,
+            functions: { ...portable.functions, direct: { javascript: "direct", imports: ["api", "api"] } },
+        })
+    ).toThrow(/duplicate/i);
     const legacy = structuredClone(graph);
     Object.assign(legacy.nodes[graph.root]!.egress!.saved!, { reference: true });
     expect(() => verifyGraph(legacy)).toThrow(/policy/);
@@ -197,7 +206,10 @@ const fixture = () => {
         version: "1",
         fetch,
     };
-    const options = { loadJavaScript: () => Effect.succeed(handlers.functions) };
+    const options = {
+        loadJavaScript: () =>
+            Effect.succeed({ ...handlers.functions, direct: handlers.functions.direct.run }),
+    };
     const host = (extra: HostOptions = {}, net: PlatformEgress = network) =>
         makeHost({ ...options, ...extra }).pipe(
             Effect.updateService(Platform, (p) => ({ ...p, egress: net }))
@@ -211,7 +223,8 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
         const host = yield* f.host();
         const plan = yield* host.plan("docs", deployment);
         expect(f.calls).toHaveLength(0);
-        expect(plan.nodes[0]?.functionEgress).toEqual(grants);
+        expect(plan.nodes[0]?.functions?.direct?.imports).toEqual(["api"]);
+        expect(plan.nodes[0]?.functions?.viaRecord?.imports).toBeUndefined();
         expect(plan.egress).toBe("1");
         expect(plan.nodes[0]?.egress).toMatchObject({
             api: { origin: "https://time.example" },

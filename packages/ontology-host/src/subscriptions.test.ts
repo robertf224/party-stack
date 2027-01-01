@@ -931,7 +931,11 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
         Effect.gen(function* () {
             const calls: unknown[] = [];
             const host = yield* makeHost({
-                loadJavaScript: () => Effect.succeed(shippingHandlers.functions),
+                loadJavaScript: () =>
+                    Effect.succeed({
+                        inspect: shippingHandlers.functions.inspect.run,
+                        deliver: shippingHandlers.functions.deliver.run,
+                    }),
             }).pipe(
                 Effect.updateService(Platform, (p) => ({
                     ...p,
@@ -1080,7 +1084,7 @@ it.effect.each([false, true])(
             });
             const handlers = implementation(shipping, {
                 functions: {
-                    ...shippingHandlers.functions,
+                    inspect: shippingHandlers.functions.inspect.run,
                     deliver: {
                         imports: { api: s.egressReference() },
                         run: (_, { ontology, env }) =>
@@ -1101,7 +1105,11 @@ it.effect.each([false, true])(
             const boot = Effect.fnUntraced(function* (install: boolean) {
                 const host = yield* makeHost({
                     deployments,
-                    loadJavaScript: () => Effect.succeed(handlers.functions),
+                    loadJavaScript: () =>
+                        Effect.succeed({
+                            inspect: handlers.functions.inspect,
+                            deliver: handlers.functions.deliver.run,
+                        }),
                 }).pipe(Effect.provideService(Platform, retained));
                 if (install) yield* host.deploy("workspace", build(workspace));
                 const binding = yield* host.bind("workspace", workspace.ontology);

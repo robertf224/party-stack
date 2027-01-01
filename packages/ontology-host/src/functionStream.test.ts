@@ -98,7 +98,8 @@ it.live(
                 { model: imports.model }
             );
             const host = yield* makeHost({
-                loadJavaScript: () => Effect.succeed(handlers.functions),
+                loadJavaScript: () =>
+                    Effect.succeed({ ...handlers.functions, answer: handlers.functions.answer.run }),
             }).pipe(
                 Effect.updateService(Platform, (p) => ({
                     ...p,

@@ -119,7 +119,7 @@ export function outboundHandler(manifest: ReleaseManifest, binding: EgressHandle
         stateOwner(manifest, binding.source),
         {
             runAs: binding.runAs,
-            egress: binding.imports,
+            imports: binding.imports,
             additionalObjects: binding.additionalObjects,
         },
         run
@@ -184,7 +184,7 @@ function operation(
     owner: ReturnType<typeof stateOwner>,
     binding: {
         readonly runAs?: string | number;
-        readonly egress?: readonly string[];
+        readonly imports?: readonly string[];
         readonly additionalObjects?: EgressHandler["additionalObjects"];
     },
     run: ActionEntry,
@@ -316,9 +316,11 @@ function operation(
         });
         const invocation = yield* CurrentInvocation;
         const http = call.phase === "egress" ? call.http : undefined;
-        const issued = phase === "atomic" ? [] : (binding.egress ?? []);
+        const issued = phase === "atomic" ? [] : (binding.imports ?? []);
         const scope = yield* Effect.scope;
-        const bound = yield* bindInvocation(invocation, undefined);
+        const bound = yield* bindInvocation(invocation, {
+            serviceAction: binding.runAs !== undefined ? actionType : undefined,
+        });
         const network = networkPort<BackendError>(scope, denied, ({ port, slot, reference }) => {
             if (port !== 0) return Effect.fail(denied());
             if (slot !== undefined) {

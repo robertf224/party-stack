@@ -314,6 +314,19 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
     const template = adapter(home, { imports: { service: s.egressReference() }, run: "directory" });
     expect(template.bindings).toEqual({});
     expect(template.parameters).toEqual({ service: s.egressReference() });
+    expect(remote).not.toHaveProperty("egress");
+    expect(remote).not.toHaveProperty("parameters");
+    // @ts-expect-error A binding must be declared on this adapter.
+    expect(() => provide(template, { extra: service })).toThrow(/Unknown import/);
+    const mixed = adapter(home, {
+        imports: { catalog: s.string(), api: s.egressReference(), events: s.egressReference() },
+        run: "directory",
+    });
+    const partial = provide(mixed, { api: service });
+    expect(partial.parameters).toEqual({ catalog: s.string(), events: s.egressReference() });
+    expect(provide(partial, { events: service }).parameters).toEqual({ catalog: s.string() });
+    // @ts-expect-error A deployment cannot convert a scalar parameter into outbound access.
+    expect(() => provide(partial, { catalog: service })).toThrow(/Unknown import/);
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.

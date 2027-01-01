@@ -111,7 +111,7 @@ it.effect("issuance requires an approved stored slot and never runs in a predict
         for (const invocation of [
             undefined,
             { ...host, egressIssuers: { other: "issuer" } },
-            { ...host, egress: { saved: Effect.die("unexpected open") } },
+            { ...host, egress: { saved: () => Effect.die("unexpected open") } },
         ]) {
             const denied = yield* Effect.flip(
                 owner.applyAction(approval).pipe(Effect.provideService(CurrentInvocation, invocation))

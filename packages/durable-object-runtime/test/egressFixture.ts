@@ -45,6 +45,7 @@ export const reader = s.ontology({
     ...operations,
     actionTypes: ({ createObject }) => ({
         record: s.actionType({ parameters: {}, returnType: s.string() }),
+        notify: s.actionType({ parameters: {}, returnType: s.string() }),
         add: s.actionType({
             parameters: account,
             program: (args) => [
@@ -61,6 +62,7 @@ export const reader = s.ontology({
         actions: [
             { actionType: "add", check: literal(true) },
             { actionType: "record", check: literal(true) },
+            { actionType: "notify", check: literal(true) },
         ],
         functions: [
             { function: "request", check: literal(true), additionalObjects: { select: [sub("all", local)] } },
@@ -137,7 +139,9 @@ export const handler = provide(
 export const release = buildModule({
     ontology: reader,
     imports,
-    egress: handler.egress,
-    actionTypes: { record: { mode: "effect", javascript: "record", egress: ["audit"] } },
-    functions: { request: { javascript: "request" } },
+    actionTypes: {
+        record: { mode: "effect", javascript: "record", imports: ["audit"] },
+        notify: { mode: "effect", javascript: "notify", imports: ["team"], runAs: "service" },
+    },
+    functions: { request: { javascript: "request", imports: handler.functions.request.imports } },
 });

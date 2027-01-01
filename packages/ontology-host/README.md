@@ -608,7 +608,12 @@ destination as an input or supply it internally. A caller can also bind an
 unfilled input with a stored handle at instance creation. Restrictions
 belong to the issued grant. An import does not change it.
 
-Review `plan.nodes[i].functionEgress` and `plan.nodes[i].egress` before installation.
+Review each handler's `imports` on `node.functions` and `node.actionTypes` in
+the deployment plan. For a selected grant, `node.imports[slot].source` identifies
+the object type, key and path. For a direct destination, `node.egress[slot]`
+describes the permitted requests. An input left open for each instance appears
+in `node.parameters`. The plan records the dependency without obtaining a credential.
+
 A string in `allow` approves HTTPS requests on that exact origin. For a
 narrower boundary use `egress(origin + "/api", { methods: ["GET"] })`
 in `allow`. A package's complete request must fit inside one approval.
@@ -846,6 +851,9 @@ and response uses a byte stream capped by the executor's `maxBytes` limit.
 
 An installer can supply a function, action or adapter slot from a property.
 The program receives the same `env.api` in both the fixed and selected cases.
+Choose a property when the installer knows which account to use. When the account
+depends on an argument, query for the object in the handler and open the property
+on the result. Both paths use the actor's current view.
 
 ```ts
 import {
@@ -879,6 +887,10 @@ The account and its approval live in the shared directory. Alice applies
 `request` and a reviewer applies `approve({ recipient: "alice" })`. The
 reviewer sees the decision but cannot open the result. The plan and lockfile
 contain the selector. A handler opens the property under its caller's policy.
+With `runAs` the host instead reads the grant as the service account named
+on the installed action. The installer must authenticate as that account.
+A service action cannot borrow a personal handle passed when the caller
+created an instance. Supply a selected property for the service to read.
 Background work uses the subscription owner without borrowing a session.
 Revoking and approving again issues a fresh grant. A cached adapter using
 the old grant must reopen.

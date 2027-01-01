@@ -1,7 +1,7 @@
 import { queryData } from "@party-stack/ontology-backend";
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
 import { outboundHandler, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
-import { egress, httpMethods, permitsEgress } from "@party-stack/ontology-spec";
+import { egress, httpMethods, permitsEgress, usesActionState } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { sub, selectField, field, literal, eq } from "@party-stack/ontology-spec/query/ir";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
@@ -14,6 +14,7 @@ import type { BackendError } from "@party-stack/ontology-backend";
 import type {
     HttpDispatch,
     OpenEgress,
+    EgressImport,
     OntologyView,
     OpenedEgress,
     ReferenceSnapshot,
@@ -193,6 +194,7 @@ export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
     return yield* view.egress.open(grant);
 });
 
+type Selections = Readonly<Record<string, (user: string | number) => ReturnType<OpenEgress>>>;
 /** A wake carries no connection to the opening caller. Its authority is
  * checked by the hosted projection and the issuer's policy. */
 export function backgroundEgress(
@@ -201,11 +203,12 @@ export function backgroundEgress(
     deployment: InstanceRequest["deployment"],
     network: Transport,
     admit: Admission,
-    selections: Readonly<Record<string, (user: string | number) => ReturnType<OpenEgress>>>
+    selections: Selections,
+    manifest: ReleaseManifest
 ) {
     if (!node.egress && !Object.keys(selections).length) return;
     return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) => {
-        const egress = bindEgress(
+        return bindEgress(
             nodeId,
             node,
             deployment,
@@ -214,12 +217,15 @@ export function backgroundEgress(
             () => user,
             admit,
             verify,
-            () => Effect.fail(denied())
+            () => Effect.fail(denied()),
+            {
+                manifest,
+                selections,
+                grants: Object.fromEntries(
+                    Object.entries(selections).map(([slot, resolve]) => [slot, resolve(user)])
+                ),
+            }
         );
-        const selected = Object.fromEntries(
-            Object.entries(selections).map(([slot, resolve]) => [slot, resolve(user)])
-        );
-        return { ...egress, fixed: Object.freeze({ ...egress.fixed, ...selected }) };
     };
 }
 
@@ -237,7 +243,7 @@ export function functionDestinations(
     const result: Record<string, string> = Object.create(null);
     for (const [name, fn] of Object.entries(manifest.implementation?.functions ?? {})) {
         const targets = [...edges, ...properties]
-            .filter(([slot, edge]) => edge.reference || fn.egress?.includes(slot))
+            .filter(([slot, edge]) => edge.reference || fn.imports?.includes(slot))
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
             .map(([slot, edge]) => [slot, edge, deployment.egress]);
         if (targets.length) result[name] = identity(targets);
@@ -256,7 +262,12 @@ export function bindEgress(
     caller: () => string | number | undefined,
     admit: Admission,
     verify: EgressCheck,
-    forward: (ref: EgressReference) => ReturnType<OpenEgress>
+    forward: (ref: EgressReference) => ReturnType<OpenEgress>,
+    inputs: {
+        readonly manifest?: ReleaseManifest;
+        readonly selections: Selections;
+        readonly grants: Readonly<Record<string, ReturnType<OpenEgress>>>;
+    }
 ) {
     // Issuance and use must agree on the same installed root. A handler or
     // destination change requires fresh approval even if the slot is reused.
@@ -281,9 +292,17 @@ export function bindEgress(
     const open = Effect.fnUntraced(function* (
         slot: string,
         edge: EgressBinding,
-        ref?: EgressReference,
-        snapshot?: ReferenceSnapshot,
-        issued: Effect.Effect<void, BackendError> = Effect.void
+        {
+            ref,
+            snapshot,
+            issued = Effect.void,
+            actor = caller(),
+        }: {
+            readonly ref?: EgressReference;
+            readonly snapshot?: ReferenceSnapshot;
+            readonly issued?: Effect.Effect<void, BackendError>;
+            readonly actor?: string | number;
+        }
     ) {
         if (deployment.egress !== network.version || !network.permits(edge))
             return yield* failure("InvalidConfiguration", "Egress approval changed. Redeploy before use.");
@@ -291,7 +310,7 @@ export function bindEgress(
         if (ref ? !current(ref) : handler?.source) return yield* denied();
         const invoke = (exchange: HttpDispatch) => {
             const apply = dispatch();
-            return handler && apply ? apply(slot, exchange, caller()) : Effect.fail(denied());
+            return handler && apply ? apply(slot, exchange, actor) : Effect.fail(denied());
         };
         const check = ref ? issued.pipe(Effect.andThen(verify(ref, snapshot))) : Effect.void;
         yield* admit(check);
@@ -476,13 +495,41 @@ export function bindEgress(
             });
         return Object.freeze({ check: admit(active), fetch, webSocket });
     });
-    const fixed: Record<string, ReturnType<OpenEgress>> = Object.create(null);
+    // A service action may run for a different user, even when its caller
+    // could open the selected account. Resolve as the authenticated installer
+    // from the verified manifest. A caller-supplied instance handle cannot
+    // be reopened this way and must never cross the identity boundary.
+    const fixed: Record<string, EgressImport> = Object.create(null);
+    const bind =
+        (slot: string, resolve: (service?: string | number) => ReturnType<OpenEgress>): EgressImport =>
+        (name) => {
+            if (name === undefined) return resolve();
+            const actions = inputs.manifest?.implementation?.actionTypes;
+            const binding = actions && Object.hasOwn(actions, name) ? actions[name] : undefined;
+            if (
+                !usesActionState(binding) ||
+                binding.runAs === undefined ||
+                binding.runAs !== deployment.installedBy ||
+                !binding.imports?.includes(slot)
+            )
+                return Effect.fail(denied());
+            return resolve(binding.runAs);
+        };
     const bindings = node.egress ?? {};
-    for (const [slot, edge] of Object.entries(bindings)) if (!edge.reference) fixed[slot] = open(slot, edge);
+    for (const [slot, edge] of Object.entries(bindings)) {
+        if (!edge.reference) fixed[slot] = bind(slot, (service) => open(slot, edge, { actor: service }));
+    }
+    for (const [slot, grant] of Object.entries(inputs.grants)) {
+        const selection = Object.hasOwn(inputs.selections, slot) ? inputs.selections[slot] : undefined;
+        fixed[slot] = bind(slot, (service) =>
+            service === undefined ? grant : (selection?.(service) ?? Effect.fail(denied()))
+        );
+    }
     const sourced = (
         value: EgressReference,
         snapshot?: ReferenceSnapshot,
-        issued: Effect.Effect<void, BackendError> = Effect.void
+        issued: Effect.Effect<void, BackendError> = Effect.void,
+        actor = caller()
     ): ReturnType<OpenEgress> =>
         Schema.decodeUnknownEffect(SourcedEgressReference)(value).pipe(
             Effect.mapError(denied),
@@ -490,7 +537,9 @@ export function bindEgress(
                 const edge = Object.hasOwn(bindings, egress) && bindings[egress];
                 const ref = Object.freeze({ egress, grant, source: Object.freeze(source) });
                 if (edge)
-                    return edge.reference ? open(egress, edge, ref, snapshot, issued) : Effect.fail(denied());
+                    return edge.reference
+                        ? open(egress, edge, { ref, snapshot, issued })
+                        : Effect.fail(denied());
                 // A composition or cache may narrow its upstream's policy. Each layer
                 // must still grant the property at dispatch, including the authority.
                 const check = issued.pipe(Effect.andThen(verify(ref, snapshot)));

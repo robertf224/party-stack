@@ -177,7 +177,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         );
     }
     for (const [name, handler] of functions) {
-        const restrict = withFixedEgress(manifest.implementation.functions[name]!.egress);
+        const restrict = withFixedEgress(manifest.implementation.functions[name]!.imports);
         functions.set(name, (reader, params) => {
             const run = handler(reader, params);
             return Stream.isStream(run)

@@ -1,12 +1,6 @@
 export { moduleReference } from "./author.js";
 import { combineImplementations } from "./combine.js";
-import {
-    declaredEgress,
-    fixedEgress,
-    type EgressBinding,
-    type EgressAuthority,
-    type EgressRequirement,
-} from "./egress.js";
+import { handlerSlots, type EgressBinding, type EgressAuthority, type EgressRequirement } from "./egress.js";
 import {
     linkTypeId,
     validate,
@@ -19,6 +13,7 @@ import {
     immutableDefinition,
     type OntologyImplementation,
     type InlineActionSource,
+    type InlineFunctionSource,
     type JavaScriptArtifact,
     type ModuleRelease,
 } from "./module.js";
@@ -75,7 +70,6 @@ export interface AdapterModule<IR extends OntologyIR = OntologyIR> extends Modul
     readonly adapter: AdapterInput;
     /** A dynamic target obtains its public definition from the selected account. */
     readonly dynamic?: true;
-    readonly egress?: readonly string[];
     /** Unbound imports travel with a reference instance, never in deployment credentials. */
     readonly parameters?: Readonly<Record<string, EgressRequirement | Value>>;
 }
@@ -120,9 +114,8 @@ type WithEnvironment<
                   readonly definition: IR;
               }
       ) => ReturnType<Open>;
-type Adapted<M, E extends RuntimeInputs> = Omit<M, "adapter" | "egress"> & {
+type Adapted<M, E extends RuntimeInputs> = Omit<M, "adapter"> & {
     readonly adapter: AdapterInput;
-    readonly egress: readonly EgressInputs<E>[];
     readonly parameters: Readonly<E>;
     readonly bindings: {};
 };
@@ -193,7 +186,6 @@ function adapterModule(
     if (!implementation || (typeof implementation === "string" && (implicit || !implementation.trim())))
         throw new TypeError("An adapter must have a binding name.");
     const parameters = declaration?.imports ?? {};
-    const egress: string[] = [];
     for (const [name, input] of Object.entries(parameters)) {
         if (
             !name.trim() ||
@@ -204,12 +196,10 @@ function adapterModule(
             "limits" in input
         )
             throw new TypeError("Expected a typed adapter import. Supply it with provide().");
-        if (input.ir.kind === "egressReference") egress.push(name);
     }
     return immutableDefinition({
         ...module,
         adapter: implementation,
-        egress: egress.sort(),
         bindings: {},
         parameters,
     });
@@ -699,7 +689,9 @@ export type ModuleNode = (
           readonly functions?: Readonly<
               Record<
                   string,
-                  NonNullable<OntologyImplementation["functions"]>[string] | ((...args: never[]) => unknown)
+                  | NonNullable<OntologyImplementation["functions"]>[string]
+                  | InlineFunctionSource
+                  | ((...args: never[]) => unknown)
               >
           >;
       })
@@ -760,9 +752,9 @@ export type ModuleBinding = ModuleProvider | EgressInput;
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
 
 /** Only a named export can supply the ID of an otherwise anonymous adapter. */
-type AdapterExport = Pick<AdapterModule, "adapter" | "egress" | "parameters"> & {
+type AdapterExport = Pick<AdapterModule, "adapter" | "parameters"> & {
     readonly dynamic: true;
-    readonly bindings: Readonly<Record<string, EgressBinding>>;
+    readonly bindings: Readonly<Record<string, EgressInput>>;
 };
 export interface NamedPackage {
     readonly exports: Readonly<Record<string, ModuleNode | ModuleRelease | AdapterExport>>;
@@ -807,13 +799,10 @@ type Targets<I, Kind extends ReferenceKind> =
         : string;
 export type OntologyReferenceTargets<I> = Targets<I, "ontology">;
 export type EgressReferenceTargets<I> = Targets<I, "egress">;
-type FixedSlots<M> = M extends { readonly egress: infer E }
-    ? E extends readonly string[]
-        ? E[number]
-        : E extends Readonly<Record<string, readonly string[]>>
-          ? E[keyof E][number]
-          : never
-    : never;
+type Uses<T> = T extends { readonly imports: readonly (infer Slot extends string)[] } ? Slot : never;
+type HandlerSlotsOf<M, K extends "actionTypes" | "functions"> =
+    M extends Record<K, infer T> ? Uses<T[keyof T]> : never;
+type FixedSlots<M> = HandlerSlotsOf<M, "actionTypes"> | HandlerSlotsOf<M, "functions">;
 // Concrete allocation targets for dynamic references exist only in the
 // action IR. Check those names in provide().
 type PropertySlots<O> =
@@ -839,25 +828,28 @@ export function moduleSlots(node: ModuleNode) {
     const targets = "upstream" in node || "compose" in node ? new Set<string>() : referenceTargets(ir);
     const imports = "release" in node ? node.release.manifest.imports : node.imports;
     const properties = "upstream" in node || "compose" in node ? new Set<string>() : egressTargets(ir);
-    const fixed =
-        "adapter" in node
-            ? (node.egress ?? [])
-            : fixedEgress(
-                  "release" in node
-                      ? declaredEgress(node.release.manifest.implementation.functions)
-                      : "egress" in node
-                        ? node.egress
-                        : undefined,
-                  "release" in node
-                      ? node.release.manifest.implementation.actionTypes
-                      : "actionTypes" in node
-                        ? node.actionTypes
-                        : undefined
-              );
     const egress = new Set(properties);
-    const required = new Set(fixed);
-    for (const binding of Object.values(node.bindings ?? {})) {
+    // An adapter has a single entry point. Its supplied imports are its
+    // entire fixed environment. Only the unbound inputs vary per instance.
+    const required = handlerSlots(
+        "release" in node
+            ? node.release.manifest.implementation
+            : "functions" in node || "actionTypes" in node
+              ? node
+              : {}
+    );
+    for (const [key, binding] of Object.entries(node.bindings ?? {})) {
+        if ("adapter" in node && !properties.has(key) && ("origin" in binding || "provider" in binding))
+            required.add(key);
         if ("origin" in binding) for (const slot of binding.handler?.imports ?? []) required.add(slot);
+    }
+    if ("parameters" in node) {
+        for (const key of Object.keys(node.parameters ?? {})) {
+            if (properties.has(key))
+                throw new TypeError("An egress property already declares binding " + key + ".");
+            if (targets.has(key) || Object.hasOwn(imports ?? {}, key))
+                throw new TypeError("Conflicting instance input " + key + ".");
+        }
     }
     for (const slot of required) {
         if (properties.has(slot))
@@ -1034,19 +1026,15 @@ export function provide(
         typeof input === "function"
             ? capture(module, self, input({ self }))
             : { bindings: input, locals: undefined };
-    // Satisfying a handler input at assembly removes it from the signature
-    // of all instances. A later caller cannot resupply that capability.
+    // Check the original requirements before consuming any of them.
     const current = "parameters" in module ? module.parameters : undefined;
-    const remaining =
-        current &&
-        Object.fromEntries(
-            Object.entries(current).filter(
-                ([slot, input]) => input.ir.kind !== "egressReference" || !Object.hasOwn(bindings, slot)
-            )
-        );
-    const configured = remaining ? { ...module, parameters: remaining } : module;
-    if (remaining && !Object.keys(remaining).length) Reflect.deleteProperty(configured, "parameters");
-    const { slots, egress, properties } = moduleSlots(configured);
+    const { slots, egress, properties } = moduleSlots(module);
+    for (const [name, field] of Object.entries(current ?? {})) {
+        if (field.ir.kind === "egressReference") {
+            slots.add(name);
+            egress.add(name);
+        }
+    }
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
         const binding = bindings[slot]!;
@@ -1057,6 +1045,14 @@ export function provide(
         if (properties.has(slot) !== ("delegation" in binding && binding.delegation === true))
             throw new TypeError("An issuing property requires egressAuthority at " + slot + ".");
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
+    }
+    const configured = { ...module };
+    if (current && "parameters" in configured) {
+        const remaining = Object.fromEntries(
+            Object.entries(current).filter(([name]) => !Object.hasOwn(bindings, name))
+        );
+        if (Object.keys(remaining).length) configured.parameters = remaining;
+        else delete configured.parameters;
     }
     return immutableDefinition({
         ...configured,

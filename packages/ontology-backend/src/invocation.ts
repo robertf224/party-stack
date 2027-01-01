@@ -73,6 +73,9 @@ export interface InvocationImport<Resolve = ResolveImport> {
     /** A row-selected target travels with its contract but no ambient grant. */
     readonly fixed?: { readonly reference: OntologyReference; readonly resolve: Resolve };
 }
+/** The owner of a slot resolves it. A service call identifies its installed
+ * action. The host derives the account from the release, never from a guest. */
+export type EgressImport = (serviceAction?: string) => ReturnType<OpenEgress>;
 interface HandlerInvocation {
     readonly parentObject?: ParentObject | null;
     readonly user?: string | number;
@@ -81,7 +84,7 @@ interface HandlerInvocation {
     readonly context: Values;
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Only the fixed imports get an ambient handle. */
-    readonly egress?: Readonly<Record<string, ReturnType<OpenEgress>>>;
+    readonly egress?: Readonly<Record<string, EgressImport>>;
     /** Only deployed, row-backed slots may issue grants. The host identifies
      * the approved edge independently of action data and fixed imports. */
     readonly egressIssuers?: Readonly<Record<string, string>>;
@@ -109,7 +112,7 @@ export function withFixedEgress(names: readonly string[] = []) {
                     ? Effect.fail(failure("InvalidConfiguration", "Function egress needs a host."))
                     : run;
             if (!names.length && !source.egress) return run;
-            const egress: Record<string, ReturnType<OpenEgress>> = Object.create(null);
+            const egress: Record<string, EgressImport> = Object.create(null);
             for (const key of names) {
                 if (!source.egress || !Object.hasOwn(source.egress, key))
                     return Effect.fail(
@@ -129,13 +132,21 @@ export function withFixedEgress(names: readonly string[] = []) {
  * imports are private capabilities. Serializing one discards its authority. */
 export const bindInvocation = Effect.fnUntraced(function* (
     invocation: HandlerInvocation | undefined,
-    requirements: ReleaseManifest["imports"],
-    ontology?: OntologyIR,
-    read?: (ref: OntologyReference | EgressReference) => ReferenceSnapshot | undefined
+    {
+        requirements,
+        ontology,
+        read,
+        serviceAction,
+    }: {
+        readonly requirements?: ReleaseManifest["imports"];
+        readonly ontology?: OntologyIR;
+        readonly read?: (ref: OntologyReference | EgressReference) => ReferenceSnapshot | undefined;
+        readonly serviceAction?: string;
+    }
 ) {
     const local = new Map<OntologyReference, ResolveImport>();
     const env: Record<string, OntologyReference | EgressReference> = Object.create(null);
-    const fixedEgress = new Map<EgressReference, ReturnType<OpenEgress>>();
+    const fixedEgress = new Map<EgressReference, EgressImport>();
     const sourced = ontology && requirements ? referenceTargets(ontology) : undefined;
     for (const [slot, binding] of Object.entries(invocation?.egress ?? {})) {
         const ref = Object.freeze({ egress: slot });
@@ -175,7 +186,7 @@ export const bindInvocation = Effect.fnUntraced(function* (
         Effect.flatMap(CurrentInvocation, (active) => {
             if (active !== invocation) return Effect.fail(expired());
             const fixed = fixedEgress.get(ref);
-            if (fixed) return fixed;
+            if (fixed) return fixed(serviceAction);
             const follow = invocation?.openEgress;
             if (!follow) return Effect.fail(missing());
             return Schema.decodeUnknownEffect(SourcedEgressReference)(ref).pipe(
@@ -230,18 +241,22 @@ const prepare = (
         const ir = manifest.ontology;
         const accessCheck = (yield* CurrentQueryAuthorization)?.check ?? Effect.void;
         const lock = yield* Semaphore.make(1);
-        const { env, open, egress } = yield* bindInvocation(invocation, manifest.imports, ir, (ref) => {
-            const source = ref.source;
-            return source
-                ? (policy) =>
-                      lock.withPermits(1)(
-                          read((tx) =>
-                              tx.referenceRow
-                                  ? tx.referenceRow(source.objectType, source.primaryKey, policy)
-                                  : tx.get(source.objectType, source.primaryKey)
+        const { env, open, egress } = yield* bindInvocation(invocation, {
+            requirements: manifest.imports,
+            ontology: ir,
+            read: (ref) => {
+                const source = ref.source;
+                return source
+                    ? (policy) =>
+                          lock.withPermits(1)(
+                              read((tx) =>
+                                  tx.referenceRow
+                                      ? tx.referenceRow(source.objectType, source.primaryKey, policy)
+                                      : tx.get(source.objectType, source.primaryKey)
+                              )
                           )
-                      )
-                : undefined;
+                    : undefined;
+            },
         });
         const run = yield* FiberSet.makeRuntimePromise<Scope.Scope>();
         let active = true;

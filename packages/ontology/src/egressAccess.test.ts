@@ -4,7 +4,12 @@ import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { compose, fromProperty, implementation, egress, schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
-import { decodeGraph, encodeGraph, checkModuleInputs } from "@party-stack/ontology-storage/module";
+import {
+    decodeGraph,
+    encodeGraph,
+    checkModuleInputs,
+    guestAction,
+} from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Schema } from "effect";
 import { build, egressAuthority, egressAccessModule, generateMigration, provide } from "./module.js";
@@ -149,7 +154,11 @@ it.live(
             const reports = s.ontology({
                 id: "reports",
                 user: s.string(),
-                functions: { download: s.functionSignature({ parameters: {}, returnType: s.string() }) },
+                functions: {
+                    download: s.functionSignature({ parameters: {}, returnType: s.string() }),
+                    offline: s.functionSignature({ parameters: {}, returnType: s.string() }),
+                },
+                actionTypes: { deliver: s.actionType({ parameters: {}, returnType: s.string() }) },
             });
             const selected = {
                 objectType: "EgressRequest",
@@ -159,6 +168,14 @@ it.live(
             const handler = implementation(reports, {
                 functions: {
                     download: { imports: { reports: s.egressReference() }, run: { javascript: "download" } },
+                    offline: { javascript: "offline" },
+                },
+                actionTypes: {
+                    deliver: {
+                        mode: "effect",
+                        javascript: "deliver",
+                        imports: { reports: s.egressReference() },
+                    },
                 },
             });
             // @ts-expect-error A boolean is not a network grant.
@@ -179,6 +196,7 @@ it.live(
             expect(Object.keys(graph.nodes)).toHaveLength(3);
             const handlers = implementation(reports, {
                 functions: {
+                    offline: (_, { env }) => Object.keys(env).join(","),
                     download: {
                         imports: { reports: s.egressReference() },
                         run: async (_, { env, ontology }) => {
@@ -189,21 +207,40 @@ it.live(
                     },
                 },
             });
-            const host = yield* makeHost({ loadJavaScript: () => Effect.succeed(handlers.functions) });
+            const host = yield* makeHost({
+                loadJavaScript: () =>
+                    Effect.succeed({
+                        download: handlers.functions.download.run,
+                        offline: handlers.functions.offline,
+                        deliver: guestAction(async (_, ctx) => {
+                            const grant = await ctx.egress.open(ctx.env.reports!);
+                            return (await grant.fetch("/reports/list")).text();
+                        }),
+                    }),
+            });
             const plan = yield* host.plan("workspace", graph);
-            expect(plan.nodes.find((n) => n.id === client)?.imports.reports?.source).toEqual(selected);
+            const consumerPlan = plan.nodes.find((n) => n.id === client)!;
+            expect(consumerPlan.imports.reports).toMatchObject({ node: directory, source: selected });
+            expect(consumerPlan.functions?.download?.imports).toEqual(["reports"]);
+            expect(consumerPlan.functions?.offline?.imports).toBeUndefined();
+            expect(consumerPlan.actionTypes?.deliver).toMatchObject({ imports: ["reports"] });
             yield* host.deploy(plan);
             const binding = yield* host.bind("workspace", assembly.ontology);
             const alice = (yield* binding.get({ user: "alice" })).backend;
             const aliceRead = alice.executeFunction("download", {});
+            const deliver = (id: string) => alice.applyAction({ id, name: "deliver", parameters: {} });
+            expect(yield* alice.executeFunction("offline", {})).toBe("");
             const reviewer = (yield* binding.get({ user: "reviewer" })).backend;
             yield* alice.applyAction(request);
             expect(yield* Effect.isFailure(aliceRead)).toBe(true);
             yield* reviewer.applyAction(approve);
             expect(yield* aliceRead).toBe("ok");
+            expect((yield* deliver("approved")).result).toBe("ok");
             expect(yield* Effect.isFailure(reviewer.executeFunction("download", {}))).toBe(true);
             yield* reviewer.applyAction({ ...approve, id: "revoke", name: "revoke" });
             expect(yield* Effect.isFailure(aliceRead)).toBe(true);
+            expect(yield* Effect.isFailure(deliver("revoked"))).toBe(true);
+            expect(yield* alice.executeFunction("offline", {})).toBe("");
             yield* alice.applyAction({ ...request, id: "request2" });
             yield* reviewer.applyAction({ ...approve, id: "approve2" });
             expect(yield* aliceRead).toBe("ok");

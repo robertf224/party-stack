@@ -14,6 +14,7 @@ import { Node, Project, SyntaxKind, VariableDeclarationKind } from "ts-morph";
 import type {
     ActionSource,
     FunctionSource,
+    HandlerSlots,
     ModuleNode,
     ModuleRelease,
     ModuleBinding,
@@ -484,7 +485,7 @@ function wasmImports(libraries: Set<string>): Plugin {
 
 type Compiled = ModuleNode & {
     readonly actionTypes?: Readonly<Record<string, ActionSource>>;
-    readonly functions?: Readonly<Record<string, FunctionSource>>;
+    readonly functions?: Readonly<Record<string, FunctionSource & HandlerSlots>>;
 };
 const packageNode = Effect.fnUntraced(function* (
     entry: string,
@@ -584,15 +585,24 @@ const packageNode = Effect.fnUntraced(function* (
     if ("adapter" in input && typeof input.adapter === "function")
         return { ...input, adapter: { javascript: yield* bundle(), export: "default" } };
     if (!("functions" in input || "actionTypes" in input)) return input as Compiled;
-    const compiled: Record<string, Record<string, FunctionSource | ActionSource>> = Object.create(null);
+    const compiled: Record<
+        string,
+        Record<string, (FunctionSource & HandlerSlots) | ActionSource>
+    > = Object.create(null);
     for (const kind of ["functions", "actionTypes"] as const) {
         const entries = input[kind];
         if (!entries) continue;
-        const sources: Record<string, FunctionSource | ActionSource> = Object.create(null);
+        const sources: Record<string, (FunctionSource & HandlerSlots) | ActionSource> = Object.create(null);
         for (const [name, value] of Object.entries(entries)) {
             if (typeof value === "function")
                 sources[name] = { javascript: yield* bundle({ name, kind }), export: "default" };
-            else if ("run" in value) {
+            else if ("run" in value && !("mode" in value)) {
+                sources[name] = {
+                    javascript: yield* bundle({ name, kind }),
+                    export: "default",
+                    imports: value.imports,
+                };
+            } else if ("run" in value) {
                 const { run: _, afterCommit, ...settings } = value;
                 sources[name] = {
                     ...settings,

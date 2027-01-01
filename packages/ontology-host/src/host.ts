@@ -68,7 +68,13 @@ import { makeInstancePool } from "./pool.js";
 import { indexProviders, type HostProvider } from "./providers.js";
 import { makePublisher, type PublicationPolicy } from "./registry.js";
 import { replicaBackend } from "./replica.js";
-import { activateModule, openModuleOutput, checkInstallation, requiresPersistence } from "./subscriptions.js";
+import {
+    activateModule,
+    openModuleOutput,
+    checkInstallation,
+    checkServiceActions,
+    requiresPersistence,
+} from "./subscriptions.js";
 import type {
     BoundOntology,
     BackendAdapter,
@@ -389,7 +395,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 continue;
             }
             const id = node.implementation.name;
-            const version = adapters.get(id)?.version;
+            const provider = adapters.get(id);
+            const version = provider?.version;
+            if (provider?.manifest) yield* checkServiceActions(provider.manifest, installedBy);
             if (!version?.trim())
                 return yield* failure("InvalidConfiguration", "Missing provider for " + id + ".");
             versions.set(id, version);
@@ -437,7 +445,10 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         for (const release of Object.values(graph.releases)) yield* preflightRelease(release, execution);
         const { previous, result } = yield* catalog.preview(name, graph, pins, egress, installedBy, approval);
         const old = previous ? yield* catalog.resolve(previous.release) : undefined;
-        const output = describePlan(result, graph, previous, old);
+        const output = describePlan(result, graph, previous, old, (name, version) => {
+            const driver = adapters.get(name);
+            return driver?.version === version ? driver.manifest : undefined;
+        });
         return { output, graph };
     });
     const plan: Host<C>["plan"] = Effect.fn("Host.plan")(function* (name, input, settings) {
@@ -669,6 +680,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         };
         const child = (edge: Edge) => check.pipe(Effect.andThen(open(resolvePath(edge))));
         const impl = node.implementation;
+        const remote = impl.kind === "adapter" && "name" in impl ? adapters.get(impl.name) : undefined;
+        const manifest = impl.kind === "owned" ? graph.releases[impl.release]!.manifest : remote?.manifest;
         const imports: Record<string, InvocationImport> = Object.create(null);
         const selected: Record<string, ReturnType<OpenEgress>> = Object.create(null);
         const checks: Effect.Effect<void, BackendError>[] = [];
@@ -685,7 +698,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     ),
                     true
                 );
-                if (impl.kind === "adapter") {
+                if (impl.kind === "adapter" && !manifest) {
+                    // An ordinary adapter can cache responses. A module served
+                    // remotely resolves each import inside the invoking handler.
                     // Recheck even cached reads and watch events. A live
                     // adapter can never silently change accounts.
                     const remote = yield* resolve;
@@ -739,7 +754,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             () => user,
             (effect) => lock.read(check.pipe(Effect.andThen(effect)), true),
             (ref, snapshot) => egressGrant(ref, snapshot),
-            (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found."))
+            (ref) => upstreamEgress?.open(ref) ?? Effect.fail(failure("NotFound", "Resource not found.")),
+            {
+                manifest,
+                grants: { ...params?.fixed, ...selected },
+                selections: deliveryImports,
+            }
         );
         const user =
             typeof actor.user === "string" || typeof actor.user === "number" ? actor.user : undefined;
@@ -750,7 +770,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             receiptAccess,
             context,
             imports: Object.freeze(imports),
-            egress: Object.freeze({ ...egress.fixed, ...params?.fixed, ...selected }),
+            egress: egress.fixed,
             openEgress: egress.sourced,
             egressIssuers: egress.issuers,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
@@ -819,21 +839,19 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             let factory: BackendAdapter["open"];
             if ("artifact" in impl) factory = yield* loadAdapter(graph, impl);
             else {
-                const provider = adapters.get(impl.name);
-                if (!provider || deployment.adapters?.[impl.name] !== provider.version)
+                if (!remote || deployment.adapters?.[impl.name] !== remote.version)
                     return yield* failure("InvalidConfiguration", "Pinned provider unavailable.");
-                factory = provider.open;
+                factory = remote.open;
             }
             // Resolve code once, but always open for this invocation and its own imports.
-            const bindings = yield* bindInvocation(
-                handler,
-                Object.fromEntries(
+            const bindings = yield* bindInvocation(handler, {
+                requirements: Object.fromEntries(
                     Object.entries(node.imports)
                         .filter(([, edge]) => !edge.source)
                         .map(([slot, edge]) => [slot, { contract: edge.contract }])
                 ),
-                ir
-            );
+                ontology: ir,
+            });
             const { context: claims, ontology: definition, ...instance } = request;
             const effect = yield* attempt(
                 () =>
@@ -907,7 +925,8 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                     deployment,
                                     network,
                                     admit,
-                                    deliveryImports
+                                    deliveryImports,
+                                    bundle.manifest
                                 ),
                             },
                         });

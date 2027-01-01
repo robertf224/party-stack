@@ -47,7 +47,6 @@ export {
     type ModuleSignature,
     type ModuleTargets,
     type ModuleOutput,
-    type FunctionEgress,
     type ActionEdit,
     type HandlerEnvironment,
     type ActionContext,

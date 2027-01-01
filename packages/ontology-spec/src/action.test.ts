@@ -75,7 +75,7 @@ test("JavaScript action modes infer the contract and expose only their phase's i
         }),
         { alerts: destination, api: destination }
     );
-    expect(mod.actionTypes.save.egress).toEqual(["alerts"]);
-    expect(mod.actionTypes.post.egress).toEqual(["api"]);
+    expect(mod.actionTypes.save.imports).toEqual(["alerts"]);
+    expect(mod.actionTypes.post.imports).toEqual(["api"]);
     expect(mod.bindings).toMatchObject({ alerts: destination, api: destination });
 });

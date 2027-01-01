@@ -36,7 +36,7 @@ import type { ReleaseManifest, ModuleRelease, OntologyIR } from "@party-stack/on
 export const requiresPersistence = (manifest: ReleaseManifest) =>
     subscriptionFields(manifest.ontology).size > 0 || hasPrivateActions(manifest);
 
-export const checkInstallation = Effect.fnUntraced(function* (
+export const checkServiceActions = Effect.fnUntraced(function* (
     manifest: ReleaseManifest,
     installedBy?: Deployment["installedBy"]
 ) {
@@ -51,6 +51,12 @@ export const checkInstallation = Effect.fnUntraced(function* (
         if (entry.runAs !== installedBy)
             return yield* failure("Forbidden", "Install as the account that runs these actions.");
     }
+});
+export const checkInstallation = Effect.fnUntraced(function* (
+    manifest: ReleaseManifest,
+    installedBy?: Deployment["installedBy"]
+) {
+    yield* checkServiceActions(manifest, installedBy);
     const objects = moduleObjects(manifest);
     if (objects.some((object) => object.target))
         return yield* failure(

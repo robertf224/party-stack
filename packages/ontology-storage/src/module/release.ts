@@ -5,8 +5,6 @@ import {
     deliveryFields,
     deliveryBatchFields,
     activityOwner,
-    declaredEgress,
-    actionEgress,
     usesActionState,
     type JavaScriptActionSource,
     type JavaScriptArtifact,
@@ -45,7 +43,6 @@ import type {
     ActionBinding,
     PrivateSource,
     PrivateModule,
-    FunctionEgress,
     FunctionBinding,
     FunctionDef,
     ModuleRelease,
@@ -59,7 +56,7 @@ const versionOf = (
     fn: FunctionDef,
     artifact: string,
     entry: string,
-    egress?: readonly string[]
+    imports?: readonly string[]
 ) =>
     fingerprint({
         function: functionId(fn),
@@ -67,30 +64,30 @@ const versionOf = (
         result: typeIdentity(ir, fn.returnType),
         artifact,
         export: entry,
-        ...(egress && { egress }),
+        ...(imports && { imports }),
     });
 
 const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
 const uses = Schema.Array(text);
-const egress = Schema.optional(uses);
+const handlerImports = Schema.optional(uses);
 const runAs = Schema.optional(Schema.Union([text, Schema.Int]));
 const stateAccess = {
     mode: Schema.Literals(["atomic", "effect"]),
     runAs,
-    egress,
+    imports: handlerImports,
     afterCommit: Schema.optional(text),
 };
 const source = Schema.Struct({ javascript: artifactSchema, export: Schema.optional(text) });
 function checkStateAccess(
     manifest: Parameters<typeof stateOwner>[0],
     actionType: string,
-    action: Pick<JavaScriptActionSource, "mode" | "afterCommit" | "egress">
+    action: Pick<JavaScriptActionSource, "mode" | "afterCommit" | "imports">
 ) {
     stateOwner(manifest, { actionType });
     if (action.mode === "effect" && action.afterCommit)
         throw new TypeError("Only atomic actions can schedule cleanup.");
-    if (action.mode === "atomic" && !action.afterCommit && action.egress?.length)
+    if (action.mode === "atomic" && !action.afterCommit && action.imports?.length)
         throw new TypeError("An atomic action can only import egress for post-commit cleanup.");
 }
 
@@ -116,8 +113,8 @@ const actions = Schema.Record(
 const functions = Schema.Record(
     Schema.String,
     Schema.Union([
-        Schema.Struct({ ...external.fields, egress }),
-        Schema.Struct({ artifact: text, export: text, version: text, egress }),
+        Schema.Struct({ ...external.fields, imports: handlerImports }),
+        Schema.Struct({ artifact: text, export: text, version: text, imports: handlerImports }),
     ])
 );
 const projections = Schema.optional(
@@ -288,7 +285,6 @@ const activity = Schema.Struct({
     ),
 });
 const moduleSchema = Schema.Struct({
-    egress: Schema.optional(Schema.Record(text, uses)),
     imports: Schema.optional(
         Schema.Record(
             text,
@@ -312,7 +308,15 @@ const moduleSchema = Schema.Struct({
             ])
         )
     ),
-    functions: Schema.optional(Schema.Record(Schema.String, Schema.Union([external, source]))),
+    functions: Schema.optional(
+        Schema.Record(
+            Schema.String,
+            Schema.Union([
+                Schema.Struct({ ...external.fields, imports: handlerImports }),
+                Schema.Struct({ ...source.fields, imports: handlerImports }),
+            ])
+        )
+    ),
 });
 const releaseSchema = Schema.Struct({
     id: text,
@@ -368,14 +372,16 @@ export function objectSelection(contract: ModuleContract) {
 function validateEgress(
     ir: OntologyIR,
     imports: object | undefined,
-    permissions: FunctionEgress,
+    handlers: Readonly<Record<string, object>> | undefined,
     actions = false
 ) {
     const names = new Set((actions ? ir.actionTypes : ir.functions).map((fn) => fn.name));
     const references = egressTargets(ir);
     const targets = referenceTargets(ir);
     const has = (slot: string) => targets.has(slot) || Object.hasOwn(imports ?? {}, slot);
-    for (const [name, uses] of Object.entries(permissions)) {
+    for (const [name, handler] of Object.entries(handlers ?? {})) {
+        if (!("imports" in handler) || handler.imports === undefined) continue;
+        const uses = handler.imports as readonly string[];
         if (!names.has(name)) throw new TypeError("Unknown function for egress " + name + ".");
         const seen = new Set<string>();
         for (const use of uses) {
@@ -567,8 +573,8 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     const { ontology, migrations, indexes } = module;
     const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
-    validateEgress(ontology, module.imports, module.egress ?? {});
-    validateEgress(ontology, module.imports, actionEgress(module.actionTypes), true);
+    validateEgress(ontology, module.imports, sources);
+    validateEgress(ontology, module.imports, module.actionTypes, true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, JavaScriptArtifact>();
@@ -586,9 +592,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     for (const fn of ontology.functions) {
         const source = Object.hasOwn(sources, fn.name) ? sources[fn.name] : undefined;
         if (!source) throw new TypeError("Missing function binding " + fn.name + ".");
-        const uses =
-            module.egress && Object.hasOwn(module.egress, fn.name) ? module.egress[fn.name] : undefined;
-        const grants = uses?.length ? { egress: uses } : {};
+        const grants = source.imports?.length ? { imports: source.imports } : {};
         if ("external" in source) {
             bindings.set(fn.name, { ...source, ...grants });
         } else {
@@ -597,7 +601,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
             bindings.set(fn.name, {
                 artifact,
                 export: entry,
-                version: versionOf(ontology, fn, artifact, entry, grants.egress),
+                version: versionOf(ontology, fn, artifact, entry, grants.imports),
                 ...grants,
             });
         }
@@ -636,7 +640,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                         ...(handler.runAs !== undefined && { runAs: handler.runAs }),
                         artifact,
                         export: handler.export ?? name,
-                        ...(handler.egress?.length && { egress: handler.egress }),
+                        ...(handler.imports?.length && { imports: handler.imports }),
                     },
                 ];
             }
@@ -707,7 +711,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     const { id, manifest, artifacts } = decoded;
     if (expectedId !== undefined && id !== expectedId) throw new TypeError("Unexpected release ID.");
     const bindings = manifest.implementation.functions;
-    validateEgress(manifest.ontology, manifest.imports, declaredEgress(bindings));
+    validateEgress(manifest.ontology, manifest.imports, bindings);
     const referenced = new Set<string>();
     for (const fn of manifest.ontology.functions) {
         if (!Object.hasOwn(bindings, fn.name)) throw new TypeError("Missing binding " + fn.name + ".");
@@ -719,13 +723,13 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Artifact digest mismatch for " + fn.name + ".");
         referenced.add(binding.artifact);
         if (
-            versionOf(manifest.ontology, fn, binding.artifact, binding.export, binding.egress) !==
+            versionOf(manifest.ontology, fn, binding.artifact, binding.export, binding.imports) !==
             binding.version
         )
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actionTypes;
-    validateEgress(manifest.ontology, manifest.imports, actionEgress(actions), true);
+    validateEgress(manifest.ontology, manifest.imports, actions, true);
     const entries = new Map<string, PrivateSource>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;

@@ -1,8 +1,10 @@
 import {
     type InlineActionSource,
+    type InlineFunctionSource,
+    type FunctionSource,
+    type HandlerSlots,
     type ActionSource,
-    fixedEgress,
-    declaredEgress,
+    handlerSlots,
     resolveFieldType,
     httpMethods,
     egress,
@@ -441,10 +443,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
         const requirements = new Map(Object.entries(manifest?.imports ?? {}));
         const egressProperties =
             impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
-        const destinations = fixedEgress(
-            manifest && declaredEgress(manifest.implementation.functions),
-            manifest?.implementation.actionTypes
-        );
+        const destinations = handlerSlots(manifest?.implementation ?? {});
         for (const edge of Object.values(node.egress ?? {}))
             for (const slot of edge.handler?.imports ?? []) destinations.add(slot);
         if (manifest && node.parameters) {
@@ -788,10 +787,7 @@ export function build(
                 history !== undefined ||
                 storage !== undefined ||
                 Object.keys(source).some(
-                    (k) =>
-                        k !== "ontology" &&
-                        k !== kind &&
-                        !(kind === "adapter" && (k === "egress" || k === "dynamic"))
+                    (k) => k !== "ontology" && k !== kind && !(kind === "adapter" && k === "dynamic")
                 )
             )
                 throw new TypeError("Unexpected implementation options for " + kind);
@@ -820,7 +816,12 @@ export function build(
             const { functions, actionTypes, ...data } = source;
             const packaged = <A>(
                 kind: string,
-                record: Readonly<Record<string, A | InlineActionSource | ((...args: never[]) => unknown)>>
+                record: Readonly<
+                    Record<
+                        string,
+                        A | InlineActionSource | InlineFunctionSource | ((...args: never[]) => unknown)
+                    >
+                >
             ) =>
                 Object.fromEntries(
                     Object.entries(record).map(([name, value]) => {
@@ -836,7 +837,9 @@ export function build(
                 );
             bundle = buildModule({
                 ...data,
-                ...(functions && { functions: packaged("function", functions) }),
+                ...(functions && {
+                    functions: packaged<FunctionSource & HandlerSlots>("function", functions),
+                }),
                 ...(actionTypes && { actionTypes: packaged<ActionSource>("action", actionTypes) }),
                 ...(version !== undefined && { version }),
                 ...(imports && { imports }),

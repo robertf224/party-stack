@@ -32,7 +32,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
             "history" in input
         )
             throw new TypeError("Expected an unplaced local implementation at " + slot + ".");
-        // Named egress can move with an implementation. Ontology dependencies
+        // A direct grant or a selected property can move with its consumer. Ontology dependencies
         // have their own instance identity and must be resolved on the parent.
         const { egress } = moduleSlots(input);
         if (
@@ -42,7 +42,7 @@ function localParts(composition: ModuleNode & ComposedModule) {
             input.locals ||
             input.scopes ||
             Object.entries(input.bindings ?? {}).some(
-                ([key, binding]) => !egress.has(key) || !("origin" in binding)
+                ([key, binding]) => !egress.has(key) || !("origin" in binding || "provider" in binding)
             )
         )
             throw new TypeError(
@@ -125,7 +125,6 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
     };
     const actionTypes = map((p) => p.actionTypes);
     const functions = map((p) => p.functions);
-    const egress = map((p) => p.egress);
     const bindings = map((p) => p.bindings);
     // Keep whole groups until the packager checks keys across every contributor.
     const objects: ObjectGroup[] = [];
@@ -142,7 +141,6 @@ export function combineImplementations(composition: ModuleNode & ComposedModule)
         components,
         ...(actionTypes && { actionTypes }),
         ...(functions && { functions }),
-        ...(egress && { egress }),
         ...(bindings && { bindings }),
         ...(indexes.length && { indexes }),
         ...(objects.length && { objects }),

@@ -1,4 +1,5 @@
 import {
+    type AdapterModule,
     adapter,
     cachedProxy,
     egress,
@@ -24,7 +25,7 @@ const code = { javascript: "export default () => {}" };
 const options = {
     imports: { api: s.egressReference(), edition: s.string() },
 };
-const wrap = (upstream: ReturnType<typeof adapter>) => provide(cachedProxy(schema), { upstream });
+const wrap = (upstream: AdapterModule) => provide(cachedProxy(schema), { upstream });
 
 test("a packaged cache discovers its upstream contract and receives its exact inputs", () => {
     const adapterImpl = adapter("directory", { imports: options.imports, run: code });

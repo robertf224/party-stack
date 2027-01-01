@@ -206,7 +206,7 @@ it.effect(
                 kind: "javascript",
                 mode: "effect",
                 runAs: svc,
-                egress: ["out"],
+                imports: ["out"],
                 owner: ir.id,
             });
             expect(yield* Effect.isFailure(bob.applyAction(save))).toBe(true);

@@ -85,10 +85,17 @@ export class HostedEgress extends DurableObject<unknown> {
                         objectId: state.id.toString(),
                         storage: state.storage,
                         release: egressRelease,
+                        installedBy: "service",
                         functions: {
                             loadJavaScript: () =>
                                 Effect.succeed({
-                                    ...handler.functions,
+                                    request: handler.functions.request.run,
+                                    notify: guestAction(async (_, ctx) => {
+                                        if (ctx.user !== "service" || ctx.caller !== "alice")
+                                            throw new Error("Unexpected identity");
+                                        const api = await ctx.egress.open(ctx.env.team!);
+                                        return (await api.fetch("/api/team")).text();
+                                    }),
                                     record: guestAction(async (_, ctx) => {
                                         if (ctx.env.directory) throw new Error("Unexpected function grant.");
                                         const response = await (

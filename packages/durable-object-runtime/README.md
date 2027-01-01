@@ -227,8 +227,13 @@ the same object. Another document or tenant gets a different object.
 1. Build the owned release with `buildModule`. Declare the public leaf with
    `adapter(implementation(pad, { imports }), "pad")` and supply its
    dependencies with `provide`. For a contract with ID `"pad"`, register
-   `providers: [adapterProvider("pad", durableObjectProvider(env.PADS, release.id))]` on the host.
-   The deployment pins the physical worker version. An object handler can call
+   `providers: [adapterProvider("pad", durableObjectProvider(env.PADS, release))]` on the host.
+   Pass the same module release that the object serves. The host verifies
+   it, pins its ID and shows the function and action imports during review.
+   For an action with `runAs`, authenticate the installation as that same
+   service account on both ends. The issuing Worker resolves property grants
+   from the verified action name. The guest cannot supply an account ID.
+   An object handler can call
    `providerEnvironment({ imports })`, then `open(env.upstream)`.
    Each fixed import has a request-scoped RPC capability. Opening the object
    leaves its private imports idle until a handler uses them. The handler

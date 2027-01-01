@@ -24,8 +24,7 @@ test("standalone installation rejects unresolved imports and row targets", async
                 id: "app",
                 functions: { get: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             }),
-            functions: { get: { javascript: "export const get = () => 'ok'" } },
-            egress: { get: ["api"] },
+            functions: { get: { javascript: "export const get = () => 'ok'", imports: ["api"] } },
         }),
         buildModule({
             ontology: s.ontology({
@@ -380,9 +379,9 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
             kind: "javascript",
             mode: "atomic",
             afterCommit: "afterCommit",
-            egress: ["sink"],
+            imports: ["sink"],
         });
-        expect(send).toMatchObject({ kind: "javascript", mode: "effect", egress: ["api"] });
+        expect(send).toMatchObject({ kind: "javascript", mode: "effect", imports: ["api"] });
         if (send?.kind !== "javascript" || save?.kind !== "javascript")
             throw new Error("Missing action declarations.");
         expect(artifacts[send.artifact]).not.toContain("/cleanup/");

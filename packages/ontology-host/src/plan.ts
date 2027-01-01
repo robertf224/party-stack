@@ -1,7 +1,6 @@
 import {
     immutableDefinition,
-    declaredEgress,
-    type FunctionEgress,
+    type FunctionBinding,
     type ActionBinding,
     usesActionState,
 } from "@party-stack/ontology-spec";
@@ -47,7 +46,7 @@ export interface PlannedModule {
         >
     >;
     readonly router?: ReleaseNode["router"];
-    readonly functionEgress?: FunctionEgress;
+    readonly functions?: Readonly<Record<string, FunctionBinding>>;
     /** The same binding as the release, plus the resolved private state owner. */
     readonly actionTypes?: Readonly<Record<string, ActionBinding & { readonly owner?: string }>>;
     readonly revision?: string;
@@ -82,8 +81,12 @@ export interface DeploymentPlan extends Deployment {
 export function describePlan(
     target: Deployment & { readonly changed: boolean },
     graph: ReleaseGraph,
-    previous?: Deployment,
-    old?: ReleaseGraph
+    previous: Deployment | undefined,
+    old: ReleaseGraph | undefined,
+    remote: (
+        name: string,
+        version: string
+    ) => import("@party-stack/ontology-spec").ReleaseManifest | undefined
 ): DeploymentPlan {
     const driver = (node: ReleaseNode, deployment: Deployment) => {
         const impl = node.implementation;
@@ -110,7 +113,12 @@ export function describePlan(
                   identity([node, adapter, targets(node, target)])
                 ? "keep"
                 : "update";
-        const manifest = impl.kind === "owned" ? source.releases[impl.release]!.manifest : undefined;
+        const manifest =
+            impl.kind === "owned"
+                ? source.releases[impl.release]!.manifest
+                : adapter?.name !== undefined
+                  ? remote(adapter.name, adapter.version)
+                  : undefined;
         const ir = nodeOntology(source, node);
         const issuers = new Map<string, string[]>();
         if (manifest && node.egress)
@@ -121,9 +129,9 @@ export function describePlan(
                     issuers.set(slot, entries);
                 }
             }
-        const permissions = manifest ? declaredEgress(manifest.implementation.functions) : {};
+        const functions = manifest?.implementation?.functions;
         const rules = manifest ? moduleSubscriptions(manifest) : [];
-        const actions = manifest?.implementation.actionTypes;
+        const actions = manifest?.implementation?.actionTypes;
         const actionTypes =
             manifest &&
             actions &&
@@ -140,7 +148,7 @@ export function describePlan(
             ...(rules.length && {
                 subscriptions: rules.map(({ definition, ...slot }) => ({ ...slot, kind: definition.kind })),
             }),
-            ...(Object.keys(permissions).length > 0 && { functionEgress: permissions }),
+            ...(functions && Object.keys(functions).length && { functions }),
             id,
             ontology: ir.id!,
             change,

@@ -2,7 +2,7 @@ import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backe
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { CurrentInvocation } from "@party-stack/ontology-host/projection";
-import { egressAuthority } from "@party-stack/ontology-spec";
+import { fromProperty, egressAuthority } from "@party-stack/ontology-spec";
 import {
     schema as s,
     adapter,
@@ -23,13 +23,22 @@ import type { HostedEgress } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egressAuthority("https://profiles.example", { pathPrefix: "/api", webSocket: true });
 const directory = egress("https://profiles.example", { pathPrefix: "/api", methods: ["POST"] });
+const team = fromProperty(provide(adapter({ ...inventory, id: "team" }, "inventory"), { saved }), {
+    objectType: "Account",
+    primaryKey: "external",
+    path: ["egress"],
+});
 const module = provide(
     provide(
         adapter(makeImplementation(api, { imports }), {
-            imports: { audit: s.egressReference(), directory: s.egressReference() },
+            imports: {
+                audit: s.egressReference(),
+                directory: s.egressReference(),
+                team: s.egressReference(),
+            },
             run: "reader",
         }),
-        { audit, directory }
+        { audit, directory, team }
     ),
     {
         saved,
@@ -44,6 +53,7 @@ it("a hosted function uses private and projected grants without trusting the obj
     const signals: AbortSignal[] = [];
     const sockets: string[] = [];
     let revoked = false;
+    let teamOwner = "service";
     const service: PlatformEgress = {
         createWebSocket: (url) =>
             Effect.sync(() => {
@@ -80,8 +90,13 @@ it("a hosted function uses private and projected grants without trusting the obj
     await Effect.runPromise(
         Effect.gen(function* () {
             const host = yield* makeHost({
+                installation: {
+                    authenticate: (credential: string) =>
+                        Effect.succeed(credential === "test" ? "service" : "alice"),
+                    authorize: () => Effect.succeed(true),
+                },
                 providers: [
-                    adapterProvider("reader", durableObjectProvider(namespace, release.id)),
+                    adapterProvider("reader", durableObjectProvider(namespace, release)),
                     adapterProvider("inventory", {
                         version: "1",
                         open: ({ partition, definition: ir }) =>
@@ -97,7 +112,7 @@ it("a hosted function uses private and projected grants without trusting the obj
                                             const grant = invocation!.egressIssuers!.saved + ":" + id;
                                             const value = {
                                                 id,
-                                                owner: "alice",
+                                                owner: ir.id === "team" ? teamOwner : "alice",
                                                 egress: { egress: "saved", grant },
                                             };
                                             return {
@@ -115,7 +130,14 @@ it("a hosted function uses private and projected grants without trusting the obj
                 ],
             });
             const name = crypto.randomUUID();
-            yield* host.deploy(name, graph);
+            const install = { credential: "test" };
+            expect(yield* Effect.isFailure(host.plan(name, graph, { credential: "other" }))).toBe(true);
+            const plan = yield* host.plan(name, graph, install);
+            expect(plan.nodes.find((n) => n.id === graph.root)?.actionTypes?.notify).toMatchObject({
+                imports: ["team"],
+                runAs: "service",
+            });
+            yield* host.deploy(plan, install);
             const binding = yield* host.bind(name, api);
             const alice = yield* binding.get({ user: "alice" });
             const guest = yield* binding.get({ user: "guest" });
@@ -124,6 +146,11 @@ it("a hosted function uses private and projected grants without trusting the obj
                 id: "new",
                 parameters: { id: "local", owner: "alice" },
             });
+            const notify = (id: string) => alice.backend.applyAction({ name: "notify", id, parameters: {} });
+            expect((yield* notify("service")).result).toBe("GET https://profiles.example/api/team ");
+            teamOwner = "alice";
+            expect(yield* Effect.isFailure(notify("personal"))).toBe(true);
+            expect(requests.splice(0)).toEqual(["GET https://profiles.example/api/team "]);
             const record = { name: "record", id: "record", parameters: {} };
             const receipt = yield* alice.backend.applyAction(record);
             expect(receipt.result).toBe("POST https://profiles.example/audit recorded");
@@ -181,7 +208,7 @@ it("a hosted function uses private and projected grants without trusting the obj
                     functions: [{ function: "request", check: literal(true) }],
                 },
             };
-            yield* host.deploy(name, build({ ...module, ontology: restricted }));
+            yield* host.deploy(name, build({ ...module, ontology: restricted }), install);
             const after = yield* (yield* host.bind(name, restricted)).get({ user: "alice" });
             expect(yield* Effect.isFailure(request("local", "/api/profile", after))).toBe(true);
             expect(yield* Effect.isFailure(request("child", "/api/profile", after))).toBe(true);

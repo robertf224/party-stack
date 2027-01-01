@@ -72,8 +72,11 @@ const mismatch = () =>
 
 /** Pin a provider to a deployed release. The host already resolved
  * this key. Reuse the regular backend protocol including streaming transfers. */
-export const durableObjectProvider = (namespace: ObjectNamespace, version: string): BackendAdapter => ({
-    version,
+export const durableObjectProvider = (
+    namespace: ObjectNamespace,
+    release: ModuleRelease
+): BackendAdapter => ({
+    release,
     open: Effect.fn("DurableObject.provider")(function* ({ partition, user, session, definition: ontology }) {
         const handler = yield* CurrentInvocation;
         if (!handler) return yield* mismatch();
@@ -84,7 +87,7 @@ export const durableObjectProvider = (namespace: ObjectNamespace, version: strin
             user: handler.user,
             receiptScope: handler.receiptScope,
             receiptAccess: handler.receiptAccess,
-            release: version,
+            release: release.id,
             contract: yield* Effect.try({ try: () => contractId(ontology), catch: mismatch }),
             context: codec.encode(user === undefined ? session : { ...session, user }),
             ...(yield* serveImports(egressTargets(ontology).size > 0)),

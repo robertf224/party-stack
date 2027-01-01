@@ -24,12 +24,11 @@ it.effect("the grant and its transaction reader keep one locator even when a han
                         }),
                 }),
         };
-        const { egress } = yield* bindInvocation(
-            invocation,
-            {},
-            policy,
-            (ref) => () => Effect.sync(() => ({ key: ref.source?.primaryKey }))
-        );
+        const { egress } = yield* bindInvocation(invocation, {
+            requirements: {},
+            ontology: policy,
+            read: (ref) => () => Effect.sync(() => ({ key: ref.source?.primaryKey })),
+        });
         const source = { objectType: "Account", primaryKey: "1", property: "egress" };
         const remote = yield* egress
             .open({ egress: "saved", grant: "approved", source })

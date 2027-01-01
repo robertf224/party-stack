@@ -357,7 +357,10 @@ test("plain releases require code, fixed destinations and portable function valu
     const fn = { name: "read", displayName: "Read", parameters: [], returnType: Type.string() };
     const ontology = { ...base, functions: [fn] };
     const functions = { read: { javascript: "export function read(){return 'ok'}" } };
-    const release = buildModule({ ontology, functions, egress: { read: ["api"] } });
+    const release = buildModule({
+        ontology,
+        functions: { ...functions, read: { ...functions.read, imports: ["api"] } },
+    });
     expect(() => plan(release, "ri.ontology", destination)).toThrow("Foundry Source.access");
     expect(() =>
         plan(

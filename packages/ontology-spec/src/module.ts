@@ -1,4 +1,4 @@
-import { type FunctionEgress, type EgressRequirement } from "./egress.js";
+import { type EgressRequirement } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
 import {
@@ -130,7 +130,7 @@ type StateAccess = {
     /** Requires installation by this account. The caller and run-as
      * account are independently authorized for the action. */
     readonly runAs?: string | number;
-    readonly egress?: readonly string[];
+    readonly imports?: readonly string[];
     /** Named post-commit export for best-effort cleanup by an atomic action. */
     readonly afterCommit?: string;
 };
@@ -157,7 +157,7 @@ export function usesActionState(
 ): binding is Extract<ActionBinding, StateAccess> {
     return binding?.kind === "javascript" && binding.mode !== "edits";
 }
-type ActionArtifact = Omit<JavaScriptActionSource, "egress"> & { readonly imports?: Grants };
+type ActionArtifact = Omit<JavaScriptActionSource, "imports"> & { readonly imports?: Grants };
 
 export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly imports?: ModuleImports;
@@ -169,27 +169,32 @@ export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
     readonly components?: ComponentHistories;
     readonly indexes?: readonly ModuleIndex[];
     readonly objects?: ModuleObjects;
-    /** Fixed destinations for each handler's environment. Saved connections use the caller's view. */
-    readonly egress?: FunctionEgress;
-    readonly functions?: Readonly<Record<string, FunctionSource>>;
+    readonly functions?: Readonly<Record<string, FunctionSource & HandlerSlots>>;
     /** An authoritative handler replaces the action's portable program on
      * the owner. Replicas can still run the latter as a prediction. */
     readonly actionTypes?: Readonly<Record<string, ActionSource>>;
 }
-export type FunctionBinding = { readonly egress?: readonly string[] } & (
-    | {
-          readonly artifact: string;
-          readonly export: string;
-          readonly external?: never;
-          readonly version: string;
-      }
-    | {
-          readonly external: string;
-          readonly version: string;
-          readonly artifact?: never;
-          readonly export?: never;
-      }
-);
+/** Handler-local imports are names in the enclosing implementation. The
+ * deployment chooses how to supply them, including via an authorized property. */
+export interface HandlerSlots {
+    readonly imports?: readonly string[];
+}
+export type InlineFunctionSource = HandlerSlots & { readonly run: (...args: never[]) => unknown };
+export type FunctionBinding = HandlerSlots &
+    (
+        | {
+              readonly artifact: string;
+              readonly export: string;
+              readonly external?: never;
+              readonly version: string;
+          }
+        | {
+              readonly external: string;
+              readonly version: string;
+              readonly artifact?: never;
+              readonly export?: never;
+          }
+    );
 
 /** Deployment pins code independently from the schema. A release can change either.
  * External requirements are resolved by the host. The definition stays portable. */
@@ -245,7 +250,7 @@ type FunctionResult<T> = T | Promise<T> | Effect.Effect<T, unknown, Scope.Scope>
 export type FunctionHandlers<
     IR extends TypedOntology,
     I extends ModuleImports = {},
-    E extends FunctionEgress = {},
+    E extends Readonly<Record<string, readonly string[]>> = {},
 > = {
     readonly [K in keyof IR["Type"]["functions"]]: (
         parameters: IR["Type"]["functions"][K]["parameters"],
@@ -370,7 +375,7 @@ type SourceModule<
     I extends ModuleImports = ModuleImports,
     G extends FunctionImports = FunctionImports,
 > = ModuleComposition<IR> &
-    Omit<OntologyImplementation<IR>, "functions" | "actionTypes" | "indexes" | "objects" | "egress"> & {
+    Omit<OntologyImplementation<IR>, "functions" | "actionTypes" | "indexes" | "objects"> & {
         readonly release?: never;
         readonly indexes?: readonly ModuleIndex[] | IndexFactory<IR>;
         readonly objects?: ObjectDeclarations<IR>;
@@ -399,30 +404,33 @@ type GrantKeys<G, T> = G extends object
 type DeclaredGrants<M, T, K extends string> = [GrantKeys<HandlerImports<M>, T>] extends [never]
     ? {}
     : { readonly [P in K]: Readonly<Record<GrantKeys<HandlerImports<M>, T>, T>> };
-type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> &
-    (keyof ImportsOf<M> extends never ? {} : { readonly egress: GrantNames<ImportsOf<M>> }) & {
-        [K in keyof M]: K extends "objects"
-            ? M[K] extends ModuleObjects
-                ? M[K]
-                : ModuleObjects
-            : K extends "indexes"
-              ? readonly ModuleIndex[]
-              : K extends "functions"
-                ? {
-                      [F in keyof M[K]]: M[K][F] extends { run: infer R } ? R : M[K][F];
-                  }
-                : K extends "actionTypes"
-                  ? {
-                        [A in keyof M[K]]: M[K][A] extends { compile: unknown }
-                            ? PrivateSource
-                            : M[K][A] extends { run: CallableFunction; mode: string }
-                              ? Omit<M[K][A], "imports"> & { readonly egress?: readonly string[] }
-                              : M[K][A] extends { mode: string; imports: Grants }
-                                ? JavaScriptActionSource
-                                : M[K][A];
-                    }
-                  : M[K];
-    };
+type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> & {
+    [K in keyof M]: K extends "objects"
+        ? M[K] extends ModuleObjects
+            ? M[K]
+            : ModuleObjects
+        : K extends "indexes"
+          ? readonly ModuleIndex[]
+          : K extends "functions"
+            ? {
+                  [F in keyof M[K]]: M[K][F] extends { run: infer R; imports: infer D }
+                      ? (R extends CallableFunction ? { readonly run: R } : R) & {
+                            readonly imports: readonly (keyof D & string)[];
+                        }
+                      : M[K][F];
+              }
+            : K extends "actionTypes"
+              ? {
+                    [A in keyof M[K]]: M[K][A] extends { compile: unknown }
+                        ? PrivateSource
+                        : M[K][A] extends { run: CallableFunction; mode: string }
+                          ? Omit<M[K][A], "imports"> & HandlerSlots
+                          : M[K][A] extends { mode: string; imports: Grants }
+                            ? JavaScriptActionSource
+                            : M[K][A];
+                }
+              : M[K];
+};
 function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareObject<IR>) => void) {
     const keys = new Map(ir.objectTypes.map((t) => [t.name, t.primaryKey]));
     const rows: Record<string, Record<string, unknown>[]> = Object.create(null);
@@ -490,13 +498,6 @@ export function implementation<IR extends OntologyIR>(
     if ("egress" in module) throw new TypeError("Declare imports on the function that uses them.");
     const { indexes, objects: declarations, actionTypes, ...rest } = module;
     const parameters: Record<string, EgressRequirement> = Object.create(null);
-    const permissions: Record<string, readonly string[]> = Object.create(null);
-    for (const [name, spec] of Object.entries(module.functions ?? {})) {
-        if (!spec || typeof spec !== "object" || !("imports" in spec)) continue;
-        if (!spec.imports || typeof spec.imports !== "object" || !("run" in spec))
-            throw new TypeError("Expected an implementation with function imports.");
-        permissions[name] = bind(spec.imports as Grants);
-    }
     function bind(imports: Grants) {
         const names = Object.keys(imports).sort();
         if (!names.length) throw new TypeError("Expected an import.");
@@ -514,7 +515,20 @@ export function implementation<IR extends OntologyIR>(
         }
         return names;
     }
-    const bound = Object.keys(permissions).length > 0;
+    const functions =
+        module.functions &&
+        Object.fromEntries(
+            Object.entries(module.functions).map(([name, entry]) => {
+                if (typeof entry === "function" || !("imports" in entry)) return [name, entry];
+                if (!entry.imports || typeof entry.imports !== "object" || !("run" in entry))
+                    throw new TypeError("Expected an implementation with function imports.");
+                const imports = bind(entry.imports as Grants);
+                return [
+                    name,
+                    typeof entry.run === "function" ? { run: entry.run, imports } : { ...entry.run, imports },
+                ];
+            })
+        );
     const objects =
         typeof declarations === "function" ? declareObjects(module.ontology, declarations) : declarations;
     const implementations =
@@ -530,7 +544,7 @@ export function implementation<IR extends OntologyIR>(
                         throw new TypeError("Only atomic actions can schedule cleanup.");
                     if ("imports" in handler) {
                         const { imports, ...source } = handler;
-                        return [name, { ...source, egress: bind(imports as Grants) }];
+                        return [name, { ...source, imports: bind(imports as Grants) }];
                     }
                     return [name, handler];
                 }
@@ -549,15 +563,7 @@ export function implementation<IR extends OntologyIR>(
             : indexes;
     return immutableDefinition({
         ...rest,
-        ...(bound && {
-            functions: Object.fromEntries(
-                Object.entries(module.functions ?? {}).map(([name, spec]) => [
-                    name,
-                    typeof spec === "object" && "run" in spec ? spec.run : spec,
-                ])
-            ),
-            egress: permissions,
-        }),
+        ...(functions && { functions }),
         ...(Object.keys(parameters).length && { parameters }),
         ...(normalized && { indexes: normalized }),
         ...(objects && { objects }),

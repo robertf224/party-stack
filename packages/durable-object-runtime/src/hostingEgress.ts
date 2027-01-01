@@ -3,6 +3,7 @@ import { Context, Effect, Exit, Scope } from "effect";
 import { remoteSnapshot, retain, snapshotReader, type Read } from "./hostingSnapshot.js";
 import type {
     CurrentInvocation,
+    EgressImport,
     OntologyView,
     OpenEgress,
     ReferenceSnapshot,
@@ -23,7 +24,9 @@ export interface ImportedPath {
     readonly first: string | OntologyReference;
     readonly rest: readonly OntologyReference[];
 }
-type Target = { readonly slot: string } | { readonly ref: EgressReference; readonly via?: ImportedPath };
+type Target =
+    | { readonly slot: string; readonly serviceAction?: string }
+    | { readonly ref: EgressReference; readonly via?: ImportedPath };
 type Failure =
     | "Unavailable"
     | "InvalidRequest"
@@ -79,7 +82,7 @@ export type RemoteEgress = EgressBindings<Rpc.Stub<Open>>;
 const select = Effect.fnUntraced(function* (owner: Invocation, target: Target, read?: ReferenceSnapshot) {
     if ("slot" in target) {
         const fixed = owner.egress && Object.hasOwn(owner.egress, target.slot) && owner.egress[target.slot];
-        return yield* fixed || Effect.fail(deny());
+        return yield* fixed ? fixed(target.serviceAction) : Effect.fail(deny());
     }
     const { ref, via } = target;
     if (!via) return yield* owner.openEgress?.(ref, read) ?? Effect.fail(deny());
@@ -304,7 +307,12 @@ export const receiveEgress = Effect.fnUntraced(function* (view: () => OntologyVi
                 ),
         });
     });
-    const egress = Object.fromEntries((bindings?.fixed ?? []).map((slot) => [slot, open({ slot })]));
+    const egress: Record<string, EgressImport> = Object.fromEntries(
+        (bindings?.fixed ?? []).map((slot) => [
+            slot,
+            (serviceAction?: string) => open({ slot, serviceAction }),
+        ])
+    );
     const openEgress: OpenEgress = (ref, borrowed) => open({ ref }, borrowed);
     const forView = (via: ImportedPath, borrowed?: ReferenceSnapshot): OntologyView["egress"] =>
         remote ? { open: (ref) => open({ ref, via }, borrowed) } : undefined;

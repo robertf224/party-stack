@@ -105,11 +105,15 @@ export type AdapterRequest = Omit<InstanceRequest, "context" | "ontology"> & {
         /** Only declared parameters and issued imports, after validation. */
         readonly env: Readonly<Record<string, unknown>>;
     };
-export interface BackendAdapter {
-    readonly version: string;
+/** A provider serving an installed module uses its verified release as
+ * the version. Other providers supply an opaque version. */
+export type BackendAdapter = (
+    | { readonly version: string; readonly release?: never }
+    | { readonly release: import("@party-stack/ontology-spec").ModuleRelease; readonly version?: never }
+) & {
     /** Supply the backend to which the module's own policy and exports will be applied. */
     readonly open: (request: AdapterRequest) => Effect.Effect<AdapterResult, BackendError, Scope.Scope>;
-}
+};
 /** Low-level adapters may need to open imports from an Effect callback.
  * Module functions receive the same references in env directly.
  * Only the exact reference issued to this invocation grants access. A copied
@@ -118,18 +122,14 @@ export interface BackendAdapter {
 export function providerEnvironment<
     const IR extends OntologyIR = OntologyIR,
     const I extends ModuleImports = {},
-    const E extends readonly string[] = [],
 >(
     module:
-        | { readonly ontology: IR; readonly imports?: I; readonly egress?: E }
-        | { readonly ontology?: never; readonly imports: I; readonly egress?: E }
+        | { readonly ontology: IR; readonly imports?: I }
+        | { readonly ontology?: never; readonly imports: I }
 ) {
     return Effect.gen(function* () {
         const invocation = yield* CurrentInvocation;
         if (!invocation) return yield* failure("InvalidConfiguration", "No module invocation.");
-        for (const slot of module.egress ?? [])
-            if (!Object.hasOwn(invocation.egress ?? {}, slot))
-                return yield* failure("InvalidConfiguration", "Missing egress binding " + slot + ".");
         const imports = Object.fromEntries(
             Object.entries<ModuleContract>(module.imports ?? {}).map(([slot, contract]) => [
                 slot,
@@ -139,11 +139,14 @@ export function providerEnvironment<
                 },
             ])
         );
-        const { env, open, egress } = yield* bindInvocation(invocation, imports, module.ontology);
+        const { env, open, egress } = yield* bindInvocation(invocation, {
+            requirements: imports,
+            ontology: module.ontology,
+        });
         return {
             parentObject: invocation.parentObject ?? null,
             ...handlerIdentity(invocation.context),
-            env: env as ModuleEnvironment<I, IR, E>,
+            env: env as ModuleEnvironment<I, IR>,
             egress,
             open,
         };
