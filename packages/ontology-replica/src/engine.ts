@@ -116,6 +116,7 @@ import {
     Tracer,
 } from "effect";
 import { nextDispatch, unresolvedDispatch } from "./actionPlan.js";
+import { actionWaits } from "./actionWaits.js";
 import {
     hasWindow,
     isLeadingWindow,
@@ -799,6 +800,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     >({
         name: name("parent-head"),
     });
+    const outbox = Table.make<LocalAction>({ name: name("outbox") });
+    const completed = Table.make<PendingAction>({ name: name("completed") });
     const importedPending = Table.make<PendingAction>({ name: name("parent-pending") });
     const importedCompleted = Table.make<PendingAction>({ name: name("parent-completed") });
     const views = new Map<string, Overlay<ObjectValue>>();
@@ -815,6 +818,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 v.overrides,
             ]) as Table<unknown>[],
     });
+    const waiting = actionWaits({
+        outbox: outbox.name,
+        completed: completed.name,
+        head: imported.name,
+        importedPending: importedPending.name,
+        importedCompleted: importedCompleted.name,
+    });
     let closed = false;
     // Set when the owner retires this engine on purpose (a followed replica reopening), so
     // callers still attached to it learn to reconnect rather than stop.
@@ -826,6 +836,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
             closed = true;
+            waiting.stop(closedWith ?? fault("Unavailable", "Action observation failed."));
         })
     );
     const tables: TablesService = {
@@ -846,8 +857,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     message: "Replica scope is closed.",
                                 }),
                             });
-                        const tracked = trackVisible(tx, views, coverage.name);
-                        const hooks: Array<() => void> = [];
+                        const attempt = waiting.attempt();
+                        const tracked = trackVisible(tx, views, coverage.name, attempt.write);
+                        const hooks: Array<() => void> = [attempt.commit];
                         transactions.set(tracked.tx, { hooks, remember: tracked.remember });
                         const result = yield* body(tracked.tx);
                         const delta = yield* tracked.finish;
@@ -884,9 +896,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 )
                 .pipe(
                     // Only the attempt that committed: a retried transaction runs its body again.
-                    Effect.tap(({ hooks }) =>
+                    Effect.onExit((exit) =>
                         Effect.sync(() => {
-                            for (const hook of hooks) hook();
+                            if (Exit.isSuccess(exit)) for (const hook of exit.value.hooks) hook();
                         })
                     ),
                     Effect.tap(({ commit }) =>
@@ -1039,7 +1051,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         incompatibleRevision: _revision,
         ...entry
     }: LocalAction): PendingAction => entry;
-    const outbox = Table.make<LocalAction>({ name: name("outbox") });
     const submissions = Table.make<SavedSubmission>({ name: name("outbox-submission") });
     let hasSubmissions = false;
     const rememberCustom = Effect.fnUntraced(function* (tx: Transaction, entry: PendingAction) {
@@ -1059,7 +1070,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         tx.query(outbox, {
             where: eq(field("includedInBase"), true),
         });
-    const completed = Table.make<PendingAction>({ name: name("completed") });
     // A deduplicated invocation can return a receipt older than our current head.
     // Remember journal acknowledgments even when no local outbox entry existed yet.
     const journalReceipts = Table.make<ActionReceipt & { observedAt: number }>({
@@ -7949,9 +7959,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.scoped(
                 Effect.gen(function* () {
                     yield* service.retainActions([id]);
-                    const changes = yield* service.subscribeChanges;
-                    const pull = yield* Stream.toPull(changes);
+                    const interest = yield* waiting.watch(id);
                     for (;;) {
+                        // Snapshot the signal before reading. A commit between the
+                        // read and the wait will already have completed this signal.
+                        const signal = interest.signal;
                         const status = yield* service.actionStatus(id);
                         yield* Effect.annotateCurrentSpan({
                             state: status.pending?.state,
@@ -7996,11 +8008,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 blockedBy: blocker,
                             });
                         }
-                        yield* pull.pipe(
-                            Effect.mapError((cause) =>
-                                fault("Unavailable", "Action observation failed.", cause)
-                            )
-                        );
+                        yield* Deferred.await(signal);
                     }
                 })
             ).pipe(

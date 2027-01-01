@@ -56,7 +56,12 @@ const typesByTable = (views: ReadonlyMap<string, Overlay<Value>>) => {
 /** Capture before/after composed rows inside the write transaction. A large
  * transaction produces a reset hint instead of an unbounded in-memory event.
  */
-export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay<Value>>, coverage?: string) {
+export function trackVisible(
+    tx: Transaction,
+    views: ReadonlyMap<string, Overlay<Value>>,
+    coverage: string,
+    write: (table: string, key?: Key, value?: unknown) => void
+) {
     let proofChanged = false;
     const before = new Map<string, { objectType: string; key: Key; encoded: string | undefined }>();
     const tableTypes = typesByTable(views);
@@ -72,13 +77,19 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             before.clear();
         } else before.set(id, { objectType, key, encoded });
     };
-    const touch = Effect.fnUntraced(function* (table: Table<unknown>, key: Key) {
+    const touch = Effect.fnUntraced(function* (table: Table<unknown>, key: Key, value?: unknown) {
+        write(table.name, key, value);
         if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType || before.has(JSON.stringify([objectType, key]))) return;
         remember(objectType, key, yield* getVisible(tx, views.get(objectType)!, key));
     });
-    const touchMany = Effect.fnUntraced(function* (table: Table<unknown>, candidates: readonly Key[]) {
+    const touchMany = Effect.fnUntraced(function* (
+        table: Table<unknown>,
+        candidates: readonly Key[],
+        rows?: readonly Row<unknown>[]
+    ) {
+        for (let i = 0; i < candidates.length; i++) write(table.name, candidates[i], rows?.[i]?.value);
         if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType) return;
@@ -109,13 +120,18 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             before.clear();
         },
         insert: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.insert(writable(table), key, value))),
+            touch(table as Table<unknown>, key, value).pipe(
+                Effect.andThen(tx.insert(writable(table), key, value))
+            ),
         put: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.put(writable(table), key, value))),
+            touch(table as Table<unknown>, key, value).pipe(
+                Effect.andThen(tx.put(writable(table), key, value))
+            ),
         putMany: (table, rows) =>
             touchMany(
                 table as Table<unknown>,
-                rows.map((row) => row.key)
+                rows.map((row) => row.key),
+                rows
             ).pipe(Effect.andThen(tx.putMany(writable(table), rows))),
         ...(tx.deleteMany && {
             deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
@@ -125,6 +141,7 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.delete(table, key))),
         clear: (table) =>
             Effect.gen(function* () {
+                write(table.name);
                 if (table.name === coverage) proofChanged = true;
                 if (tableTypes.has(table.name) && !reset) {
                     // Only sparse overlays normally use clear. Bound this read as well.
