@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { IngressTransport } from "@party-stack/ontology-server/http";
 import type { PlatformEgress } from "@party-stack/runtime";
 
 const failed = () => new Error("WebSocket upgrade failed.");
@@ -48,3 +49,18 @@ export const workerWebSocket =
                 }),
             { interruptible: true }
         );
+
+/** Call with the original incoming request. Only trusted Workers metadata
+ * can satisfy country restrictions. Allocate the pair after admission. */
+export function workerIngress(request: Request): IngressTransport {
+    const country = request.cf?.country;
+    return {
+        ...(typeof country === "string" && { country }),
+        acceptWebSocket() {
+            const { 0: client, 1: socket } = new WebSocketPair();
+            socket.binaryType = "arraybuffer";
+            socket.accept();
+            return { socket, response: new Response(null, { status: 101, webSocket: client }) };
+        },
+    };
+}

@@ -296,9 +296,11 @@ function resolveType(
     return resolveType(resolved, valueTypes, new Set([...seen, name]));
 }
 
-function resolveFieldType(
+/** Follow only statically named fields. A capability selector obeys
+ * the same optional and named type rules as a program field access. */
+export function resolveFieldType(
     type: TypeDef,
-    path: string[],
+    path: readonly string[],
     valueTypes: ReadonlyMap<string, TypeDef>
 ): TypeDef | undefined {
     const resolvedType = resolveType(type, valueTypes);

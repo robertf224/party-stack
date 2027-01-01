@@ -3,6 +3,7 @@ import {
     providerOntology,
     egress,
     egressAuthority,
+    checkedIngress,
     type schema as s,
     Type,
 } from "@party-stack/ontology-spec";
@@ -78,6 +79,9 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
     return (bindings: Exports) => {
         const { values, resources } = bind(bindings, (field, input) => {
             const slot = field.name;
+            if (field.type.kind === "ingressReference") return [slot, checkedIngress(input)] as const;
+            if (field.type.kind === "ingressAuthorityReference")
+                return [slot, checkedIngress(input, true)] as const;
             if (field.type.kind === "egressAuthorityReference") {
                 if (
                     !input ||

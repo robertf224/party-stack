@@ -1056,7 +1056,7 @@ it.effect.each([false, true])(
             const api = fromProperty(access, {
                 objectType: "Account",
                 primaryKey: "alice",
-                property: "access",
+                path: ["access"],
             });
             const workspace = compose({ id: "workspace", imports: { access, shipping: shippingApp(api) } });
             const runtime = yield* Platform;

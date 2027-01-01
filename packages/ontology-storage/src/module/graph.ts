@@ -3,7 +3,8 @@ import {
     type ActionSource,
     fixedEgress,
     declaredEgress,
-    egressMethods,
+    resolveFieldType,
+    httpMethods,
     egress,
     exportedOntology,
     immutableDefinition,
@@ -73,6 +74,7 @@ const surface = Schema.Struct({
 });
 const httpInput = Schema.Union([
     Schema.Literal("url"),
+    Schema.Struct({ path: text }),
     Schema.Struct({ query: text }),
     Schema.Struct({ header: text }),
     Schema.Struct({ body: names }),
@@ -87,7 +89,11 @@ const httpRouter = Schema.Struct({
         text,
         Schema.Union([
             Schema.Struct({ ...endpoint, actionType: text, idempotencyKey: Schema.optionalKey(httpInput) }),
-            Schema.Struct({ ...endpoint, function: text }),
+            Schema.Struct({
+                ...endpoint,
+                function: text,
+                stream: Schema.optionalKey(Schema.Literals(["ndjson", "webSocket"])),
+            }),
         ])
     ),
 });
@@ -163,7 +169,7 @@ const instance = Schema.Struct({
                     })
                 ),
                 pathPrefix: text,
-                methods: Schema.Array(Schema.Literals(egressMethods)),
+                methods: Schema.Array(Schema.Literals(httpMethods)),
                 webSocket: Schema.optional(Schema.Literal(true)),
                 // A preview graph with reference: true depended on separate
                 // function grants. Require a rebuild before changing its authority.
@@ -180,7 +186,7 @@ const instance = Schema.Struct({
                 Schema.Struct({
                     objectType: text,
                     primaryKey: Schema.Union([Schema.String, Schema.Int]),
-                    property: text,
+                    path: Schema.NonEmptyArray(text),
                 })
             ),
             scope: Schema.optional(text),
@@ -583,12 +589,18 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Mismatched ontology ID for " + slot + " at " + id);
             if (edge.source) {
-                const { objectType, primaryKey, property } = edge.source;
+                const {
+                    objectType,
+                    primaryKey,
+                    path: [property, ...rest],
+                } = edge.source;
                 const surface = nodeContract(graph, edge.target).ontology;
                 const object = surface.objectTypes.find((o) => o.name === objectType);
                 const key = object?.properties.find((p) => p.name === object.primaryKey);
                 const field = object?.properties.find((p) => p.name === property);
-                const type = field && resolveType(surface, field.type);
+                const type =
+                    field &&
+                    resolveFieldType(field.type, rest, new Map(surface.types.map((t) => [t.name, t.type])));
                 if (
                     !key ||
                     !type ||

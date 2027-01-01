@@ -2,7 +2,7 @@ import { queryData, readObjects, BackendError } from "@party-stack/ontology-back
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, openHosting, openRegistry, type BoundOntology } from "@party-stack/ontology-host";
 import { mount, serve } from "@party-stack/ontology-server/http";
-import { egressAuthority } from "@party-stack/ontology-spec";
+import { egressAuthority, ingressAuthority } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { coalesce, eq, user, literal, field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
@@ -149,21 +149,24 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
                 [sessionA, "alice"],
                 [sessionB, "bob"],
             ]);
-            const http = serve("https://forms.example", {
-                "/": mount(router, ({ request }) => {
-                    const user = sessions.get(request.headers.get("authorization") ?? "");
-                    return user
-                        ? installed.get({ user })
-                        : Effect.fail(
-                              new BackendError({
-                                  operation: "authenticate",
-                                  kind: "Unauthenticated",
-                                  retryable: false,
-                                  message: "Invalid session.",
-                              })
-                          );
-                }),
-            });
+            const http = yield* serve(
+                ingressAuthority("https://forms.example", { methods: ["POST", "GET"] }),
+                {
+                    "/": mount(router, ({ request }) => {
+                        const user = sessions.get(request.headers.get("authorization") ?? "");
+                        return user
+                            ? installed.get({ user })
+                            : Effect.fail(
+                                  new BackendError({
+                                      operation: "authenticate",
+                                      kind: "Unauthenticated",
+                                      retryable: false,
+                                      message: "Invalid session.",
+                                  })
+                              );
+                    }),
+                }
+            );
             const operator = yield* installed.get({ user: "issuer" });
             const alice = yield* installed.get({ user: "alice" });
             const bob = yield* installed.get({ user: "bob" });

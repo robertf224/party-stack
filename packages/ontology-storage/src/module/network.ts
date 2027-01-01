@@ -1,11 +1,11 @@
 import {
-    egressMethods,
-    type EgressMessage,
+    httpMethods,
+    type WebSocketMessage,
     type EgressRequest,
     type EffectEgressClient,
-    type EffectEgressSocket,
+    type EffectWebSocketChannel,
     type EgressClient,
-    type EgressSocket,
+    type WebSocketChannel,
 } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { Effect, Exit, Schema, Scope } from "effect";
@@ -14,8 +14,9 @@ import { Effect, Exit, Schema, Scope } from "effect";
 // unambiguous with respect to text, including the empty string.
 const frame = Schema.Union([Schema.String, Schema.Struct({ binary: Schema.Uint8ArrayFromBase64 })]);
 const encode = Schema.encodeSync(frame);
-const encodeFrame = (value: EgressMessage) => encode(typeof value === "string" ? value : { binary: value });
-const decodeFrame = (value: typeof frame.Type): EgressMessage =>
+const encodeFrame = (value: WebSocketMessage) =>
+    encode(typeof value === "string" ? value : { binary: value });
+const decodeFrame = (value: typeof frame.Type): WebSocketMessage =>
     typeof value === "string" ? value : value.binary;
 
 const port = Schema.Int;
@@ -37,7 +38,7 @@ export const networkCommand = Schema.Union([
         kind: Schema.Literal("fetch"),
         handle: port,
         path: Schema.String,
-        method: Schema.Literals(egressMethods),
+        method: Schema.Literals(httpMethods),
         headers: Schema.Record(Schema.String, Schema.String),
     }),
 ]);
@@ -56,7 +57,7 @@ export function guestNetwork(
         const handle = await call<number>({ kind: "egress", port, ...locate(ref) });
         return {
             check: () => call<void>({ kind: "check", handle }),
-            webSocket: async (path: string): Promise<EgressSocket> => {
+            webSocket: async (path: string): Promise<WebSocketChannel> => {
                 const socket = await call<number>({ kind: "socket", handle, path });
                 return {
                     send: (data) => call<void>({ kind: "send", socket, data: encodeFrame(data) }),
@@ -100,7 +101,7 @@ export function networkPort<E>(
     const slots = new Map<string, number>();
     // Handles are local to this invocation and never reused. Closing a socket
     // releases its native transport even if the owning stream stays open.
-    const sockets = new Map<number, { peer: EffectEgressSocket<E>; lifetime: Scope.Closeable }>();
+    const sockets = new Map<number, { peer: EffectWebSocketChannel<E>; lifetime: Scope.Closeable }>();
     let nextSocket = 0;
     // Unlike the per-pull callback budget, retained capabilities occupy
     // capacity until their scope closes. Reserve before suspending.

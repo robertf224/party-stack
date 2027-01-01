@@ -27,6 +27,7 @@ import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel, Value } from "./author.js";
 import type { ModuleEnvironment } from "./client.js";
+import type { IngressAuthority, IngressReference } from "./ingress.js";
 import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
 import type { ProvidedInputs } from "./utils/moduleInputs.js";
 import type { OntologyReference, EgressReference } from "./utils/values.js";
@@ -383,7 +384,12 @@ declare const expectedOntology: unique symbol;
 type ExpressionInput = { readonly type: "Expression"; readonly optional?: boolean };
 /** Build-time resource slots bind a provider. Ordinary fields contain their
  * decoded values. A stored handle is never itself an installation grant. */
-type NetworkResource = { readonly resource: "egressAuthorityReference" };
+type NetworkInputs = {
+    egressAuthorityReference: EgressAuthority;
+    ingressAuthorityReference: IngressAuthority;
+    ingressReference: IngressReference;
+};
+type NetworkResource = { readonly resource: keyof NetworkInputs };
 export type ModuleRequirements = Readonly<
     Record<
         string,
@@ -396,7 +402,7 @@ type Resource<T> = T extends ModuleContract
       ? U
       : never;
 type Argument<T> = T extends NetworkResource
-    ? EgressAuthority
+    ? NetworkInputs[T["resource"]]
     : T extends ExpressionInput
       ? T extends { optional: true }
           ? Expression | undefined
@@ -430,7 +436,7 @@ type CheckedInput<T> =
 export type ModuleInputs<I extends ModuleRequirements> = {
     readonly [K in keyof I]: CheckedInput<I[K]>;
 };
-export type ModuleType = TypeDef | { readonly kind: "egressAuthorityReference" };
+export type ModuleType = TypeDef | { readonly kind: keyof NetworkInputs };
 export interface ModuleField extends Omit<FieldDef, "type"> {
     readonly type: ModuleType;
     /** A string target requires only the logical ID. A full declaration pins the schema as well. */
@@ -715,25 +721,37 @@ export type ModuleNode = (
  * Store the selection, never the grant, user, or credential resolved from it. */
 export interface PropertyDependency {
     readonly provider: Exclude<ModuleProvider, ModuleOutput>;
-    readonly source: NonNullable<OntologyReference["source"]>;
+    readonly source: {
+        readonly objectType: string;
+        readonly primaryKey: string | number;
+        readonly path: readonly [string, ...string[]];
+    };
 }
 export type EgressInput = EgressBinding | PropertyDependency;
-type NetworkProperties<T> = string extends keyof T
-    ? string
-    : {
-          [K in keyof T]-?: NonNullable<T[K]> extends EgressReference ? K : never;
-      }[keyof T] &
-          string;
+// Validate only the proposed path. Enumerating all paths becomes expensive
+// for recursive named types and wide contracts.
+type NetworkPath<T, P extends readonly string[]> = string extends keyof T
+    ? P
+    : P extends readonly [infer K extends keyof T & string, ...infer Tail extends string[]]
+      ? Tail extends []
+          ? NonNullable<T[K]> extends EgressReference
+              ? P
+              : never
+          : NonNullable<T[K]> extends object
+            ? readonly [K, ...NetworkPath<NonNullable<T[K]>, Tail>]
+            : never
+      : never;
 type ModelFor<M> = Model<M extends ModuleRelease<infer IR> ? IR : SelectionFor<M>>;
 export function fromProperty<
     const M extends PropertyDependency["provider"],
     const N extends Keys<ModelFor<M>["objectTypes"]>,
+    const P extends readonly [string, ...string[]],
 >(
     provider: M,
     source: {
         readonly objectType: N;
         readonly primaryKey: PrimaryKeyOf<ModelFor<M>, NoInfer<N>> & (string | number);
-        readonly property: NetworkProperties<ModelFor<M>["objectTypes"][NoInfer<N>]["properties"]>;
+        readonly path: P & NetworkPath<ModelFor<M>["objectTypes"][NoInfer<N>]["properties"], P>;
     }
 ): PropertyDependency {
     return immutableDefinition({ provider, source });

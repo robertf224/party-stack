@@ -5,6 +5,8 @@ import {
     proxy,
     egress,
     egressAuthority,
+    ingress,
+    ingressAuthority,
     schema as s,
     provide,
     type EgressInput,
@@ -154,6 +156,51 @@ test("installation policies reference canonical IR without becoming ontology pro
         s.objectType({ primaryKey: "id", properties: { id: s.string(), check: library.imports.manage } });
     }
 });
+test("an ingress import cannot confer delegation or cross the network boundary", () => {
+    const root = ingressAuthority("https://web.example/team", {
+        methods: ["POST", "GET"],
+        webSocket: true,
+        countries: ["CA", "US"],
+    });
+    const editor = ingressAuthority(root, {
+        pathPrefix: "/team/editor",
+        methods: ["GET"],
+        countries: ["US"],
+    });
+    const page = ingress(editor, { webSocket: false });
+    const use = mod({
+        imports: { site: s.ingressReference() },
+        exports: { route: s.ingressReference() },
+        build: ({ site }) => ({ route: site }),
+    });
+    const issuer = mod({
+        imports: { site: s.ingressAuthorityReference() },
+        build: ({ site }) => ({ route: ingress(site) }),
+    });
+    const ir = JSON.parse(JSON.stringify(use.ir));
+    expect(ir.imports[0].type).toEqual({ kind: "ingressReference" });
+    expect(checkModuleInputs(ir, { site: editor }).site).toEqual(ingress(editor));
+    expect(provide(use, { site: editor }).route).not.toHaveProperty("delegation");
+    expect(provide(issuer, { site: editor }).route.countries).toEqual(["US"]);
+    for (const limits of [
+        { pathPrefix: "/team/editorial" },
+        { countries: ["US", "CA"] },
+        { methods: ["POST"] },
+    ] as const)
+        expect(() => ingressAuthority(editor, limits)).toThrow(/parent authority/);
+    // @ts-expect-error A published route can't issue another grant.
+    expect(() => provide(issuer, { site: page })).toThrow(/authority/);
+    // @ts-expect-error An inbound listener is not a destination.
+    expect(() => egressAuthority(page)).toThrow();
+    expect(() => checkModuleInputs(ir, { site: egress("https://web.example") })).toThrow(/ingress/);
+    expect(() => checkModuleInputs(issuer.ir, { site: egressAuthority("https://web.example") })).toThrow(
+        /ingress/
+    );
+    expect(() => ingressAuthority("https://web.example/team", { pathPrefix: "/teammate" })).toThrow();
+    expect(() => ingressAuthority("http://web.example/team")).toThrow(/HTTPS/);
+    expect(() => ingressAuthority("https://web.example", { countries: [] })).toThrow();
+});
+
 test("runtime instance signatures cannot manufacture authority from a use handle", () => {
     expect(() =>
         // @ts-expect-error Only installation inputs can receive an issuer.

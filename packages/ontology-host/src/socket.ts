@@ -1,12 +1,12 @@
 import { Cause, Deferred, Effect, Queue } from "effect";
 import { failure } from "./deployments.js";
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { EffectEgressSocket, EgressMessage } from "@party-stack/ontology-spec";
+import type { EffectWebSocketChannel, WebSocketMessage } from "@party-stack/ontology-spec";
 
-type Socket = EffectEgressSocket<BackendError>;
+type Socket = EffectWebSocketChannel<BackendError>;
 const failed = () => failure("Unavailable", "WebSocket unavailable.");
 const limit = 8 * 1024 * 1024;
-const size = (data: EgressMessage) => (typeof data === "string" ? data.length * 2 : data.byteLength);
+const size = (data: WebSocketMessage) => (typeof data === "string" ? data.length * 2 : data.byteLength);
 
 export function closeNativeSocket(socket: WebSocket) {
     try {
@@ -20,7 +20,7 @@ export function closeNativeSocket(socket: WebSocket) {
  * the provider boundary. Keep both queued frames and retained bytes bounded. */
 export const socketChannel = Effect.fnUntraced(function* (socket: WebSocket, signal: AbortSignal) {
     const opened = yield* Deferred.make<void, BackendError>();
-    const queue = yield* Queue.bounded<EgressMessage, BackendError | null>(64);
+    const queue = yield* Queue.bounded<WebSocketMessage, BackendError | null>(64);
     let bytes = 0;
     let stopped = false;
     let broken = false;
@@ -110,7 +110,7 @@ export function guardSocket(
 ): Socket {
     const close = () => Effect.ignore(socket.close());
     return Object.freeze({
-        send: (message: EgressMessage) =>
+        send: (message: WebSocketMessage) =>
             guard(Effect.suspend(() => socket.send(message))).pipe(Effect.onError(close)),
         receive: () =>
             guard(Effect.void).pipe(

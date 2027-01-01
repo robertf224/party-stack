@@ -109,6 +109,11 @@ export function ontologyReference(target?: OntologyIR) {
     return { ...value<v.OntologyReference>(ir), ir, ...(target && { target }) };
 }
 
+/** Publication is an installation resource. It cannot be granted by
+ * accepting an arbitrary record or a user-supplied callback URL. */
+export const ingressAuthorityReference = () => ({ resource: "ingressAuthorityReference" }) as const;
+export const ingressReference = () => ({ resource: "ingressReference" }) as const;
+
 /** An installation input that can issue grants. This is never a data property. */
 export const egressAuthorityReference = () => ({ resource: "egressAuthorityReference" }) as const;
 

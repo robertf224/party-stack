@@ -1,22 +1,16 @@
-import { backendErrorStatus, type BackendError } from "@party-stack/ontology-backend";
+import { BackendError } from "@party-stack/ontology-backend";
 import { hostingOntology, openHosting } from "@party-stack/ontology-host";
 import { isBoundOntology } from "@party-stack/ontology-host/projection";
 import { router } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { moduleFingerprint } from "@party-stack/ontology-storage/module";
-import { Effect, Schema, type Scope } from "effect";
+import { Effect, Schema, Stream, type Scope } from "effect";
+import { headers, error, type Mount, type IngressContext, type Publication, type Reply } from "./listener.js";
 import type { BoundOntology, Host } from "@party-stack/ontology-host";
 import type { HttpInput, HttpEndpoint, HttpRouter } from "@party-stack/ontology-spec";
 
-const headers = {
-    "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
-    "X-Content-Type-Options": "nosniff",
-};
-const error = (status: number) => new Response(null, { status, headers });
 const json = (value: unknown) => Response.json(value, { headers });
-const respond = (e: BackendError) => error(backendErrorStatus(e));
 const maxBytes = 1024 * 1024;
 const bodyOf = (request: Request) =>
     Effect.tryPromise({
@@ -61,40 +55,41 @@ const readJson = (body: Uint8Array) =>
         catch: () => error(400),
     });
 
-type Result = Effect.Effect<Response, Response | BackendError, Scope.Scope>;
-interface Route {
-    readonly method: NonNullable<HttpEndpoint["method"]>;
-    readonly path: string;
-    readonly run: (request: Request, body: Uint8Array) => Result;
-}
-export interface Mount {
-    readonly endpoints: readonly Route[];
-}
-const isMount = (entry: Mount | Site): entry is Mount =>
-    Object.hasOwn(entry, "endpoints") && Array.isArray(entry.endpoints);
-interface Site {
-    readonly [prefix: string]: Mount | Site;
-}
+type Result = Effect.Effect<Reply, Response | BackendError, Scope.Scope>;
 export interface IngressRequest {
     /** Metadata only. The exact original body is supplied separately for verification. */
     readonly request: Request;
     readonly body: Uint8Array;
+    readonly params: IngressContext["params"];
 }
 type Admit = (input: IngressRequest) => Effect.Effect<BoundOntology, BackendError, Scope.Scope>;
 
 /** Each request gets its own authenticated view. Endpoint descriptions contain
  * no session, host name, credentials or backend pointers. */
-export function mount(router: HttpRouter, open: Admit): Mount {
-    const routes = Object.entries(router.routes);
+export function mount(router: HttpRouter, open: Admit, publication?: Publication): Mount {
     return {
-        endpoints: routes.map(([path, spec]) => ({
+        endpoints: Object.entries(router.routes).map(([path, spec]) => ({
             path,
             method: spec.method ?? "POST",
-            run: (request, body) =>
+            ...(publication !== undefined && { publication }),
+            ...(spec.stream && { stream: spec.stream }),
+            fetch: (request, context) =>
                 Effect.gen(function* () {
-                    const view = yield* open({ request, body });
+                    let body: Uint8Array = new Uint8Array();
+                    if (request.method !== "GET") {
+                        if (!/^application\/json(?:\s*;|$)/iu.test(request.headers.get("content-type") ?? ""))
+                            return error(415);
+                        const payload = yield* bodyOf(request);
+                        if (!payload) return error(413);
+                        body = payload;
+                    } else {
+                        const url = new URL(request.url);
+                        if (new Set(url.searchParams.keys()).size !== url.searchParams.size)
+                            return error(400);
+                    }
+                    const view = yield* open({ request, body, params: context.params });
                     if (!isBoundOntology(view) || view.ir.id !== router.ontology) return error(403);
-                    return yield* dispatch(view, spec, request, body);
+                    return yield* dispatch(view, spec, request, body, context);
                 }),
         })),
     };
@@ -102,7 +97,13 @@ export function mount(router: HttpRouter, open: Admit): Mount {
 
 // Only an operation named at build time can be reached. Codec selection and
 // field access use the caller's projected surface rather than the private IR.
-const dispatch = (view: BoundOntology, spec: HttpEndpoint, request: Request, body: Uint8Array): Result =>
+const dispatch = (
+    view: BoundOntology,
+    spec: HttpEndpoint,
+    request: Request,
+    body: Uint8Array,
+    context: IngressContext
+): Result =>
     Effect.gen(function* () {
         const schemas = compileEffectSchemas(view.ir);
         const action = spec.actionType !== undefined;
@@ -110,11 +111,13 @@ const dispatch = (view: BoundOntology, spec: HttpEndpoint, request: Request, bod
         const params = action ? schemas.actionParameterSchemas : schemas.functionParameterSchemas;
         if (!Object.hasOwn(params, name)) return error(403);
         const fn = !action && view.ir.functions.find((f) => f.name === name);
-        if (fn && resolveType(view.ir, fn.returnType).kind === "stream") return error(409);
+        if (fn && (resolveType(view.ir, fn.returnType).kind === "stream") !== !!spec.stream)
+            return error(409);
         const url = new URL(request.url);
         const payload = body.length ? yield* readJson(body) : undefined;
         const select = (field: HttpInput): unknown => {
             if (field === "url") return request.url;
+            if ("path" in field) return context.params[field.path];
             if ("header" in field) return request.headers.get(field.header) ?? undefined;
             if ("query" in field) {
                 const values = url.searchParams.getAll(field.query);
@@ -143,6 +146,37 @@ const dispatch = (view: BoundOntology, spec: HttpEndpoint, request: Request, bod
         const input = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(Schema.toEncoded(params[name]!)), {
             onExcessProperty: "error",
         })(value).pipe(Effect.mapError(() => error(400)));
+        if (spec.stream) {
+            const schema = schemas.functionReturnSchemas[name];
+            if (!schema) return error(403);
+            if (!view.backend.streamFunction) return error(501);
+            const encode = Schema.encodeEffect(Schema.toCodecJson(Schema.toEncoded(schema)));
+            const frames = view.backend.streamFunction(name, input).pipe(
+                Stream.mapEffect((item) => encode(item)),
+                Stream.map((item) => JSON.stringify(item))
+            );
+            if (spec.stream === "webSocket") {
+                return context.upgrade((socket) =>
+                    Stream.runForEach(frames, (frame) => socket.send(frame)).pipe(
+                        Effect.mapError(
+                            () =>
+                                new BackendError({
+                                    operation: "ingress",
+                                    kind: "Unavailable",
+                                    message: "Stream ended.",
+                                    retryable: false,
+                                })
+                        )
+                    )
+                );
+            }
+            const encoder = new TextEncoder();
+            const body = yield* frames.pipe(
+                Stream.map((frame) => encoder.encode(frame + "\n")),
+                Stream.toReadableStreamEffect({ strategy: { highWaterMark: 0 } })
+            );
+            return new Response(body, { headers: { ...headers, "Content-Type": "application/x-ndjson" } });
+        }
         let result: unknown;
         if (action) {
             const source = spec.idempotencyKey ?? { header: "idempotency-key" };
@@ -176,55 +210,4 @@ const installer = router(hostingOntology, {
  * published release digest. The request supplies the installation credential. */
 export function installations(host: Pick<Host<Request>, "plan" | "deploy">): Mount {
     return mount(installer, ({ request }) => openHosting(host, request));
-}
-
-/** Only explicit mounts are public. Subtrees can be composed and mounted
- * repeatedly without changing the underlying modules. */
-export function serve(origin: string, site: Site) {
-    const base = new URL(origin);
-    if (base.origin !== origin || !["https:", "http:"].includes(base.protocol))
-        throw new TypeError("Expected a public origin.");
-    const paths = new Map<string, Route>();
-    const visit = (entries: Site, prefix: string) => {
-        for (const [key, subtree] of Object.entries(entries)) {
-            if (!/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/u.test(key))
-                throw new TypeError("Invalid mount path.");
-            const root = prefix + (key === "/" ? "" : key);
-            if (isMount(subtree)) {
-                for (const endpoint of subtree.endpoints) {
-                    const path = root + (endpoint.path === "/" ? "" : endpoint.path) || "/";
-                    if (paths.has(path)) throw new TypeError("Duplicate HTTP endpoint " + path + ".");
-                    paths.set(path, endpoint);
-                }
-            } else visit(subtree, root);
-        }
-    };
-    visit(site, "");
-    return (request: Request) =>
-        Effect.scoped(
-            Effect.gen(function* () {
-                const url = new URL(request.url);
-                if (url.origin !== origin || url.hash || url.username || url.password) return error(400);
-                const route = paths.get(url.pathname);
-                if (!route) return error(404);
-                if (route.method !== request.method) return error(405);
-                let bytes: Uint8Array = new Uint8Array();
-                if (route.method !== "GET") {
-                    const source = request.headers.get("origin");
-                    if (source !== null && source !== origin) return error(403);
-                    if (!/^application\/json(?:\s*;|$)/iu.test(request.headers.get("content-type") ?? ""))
-                        return error(415);
-                    const payload = yield* bodyOf(request);
-                    if (!payload) return error(413);
-                    bytes = payload;
-                } else {
-                    if (
-                        request.url.length > 16384 ||
-                        new Set(url.searchParams.keys()).size !== url.searchParams.size
-                    )
-                        return error(400);
-                }
-                return yield* route.run(request, bytes);
-            }).pipe(Effect.catch((e) => Effect.succeed(e instanceof Response ? e : respond(e))))
-        );
 }

@@ -865,7 +865,7 @@ const reports = provide(reader, {
     api: fromProperty(access, {
         objectType: "EgressRequest",
         primaryKey: "alice",
-        property: "access",
+        path: ["access"],
     }),
 });
 const workspace = compose({ id: "reporting", imports: { access, reports } });

@@ -11,7 +11,17 @@ import { MemoryRuntime, Platform, type PlatformEgress } from "@party-stack/runti
 import { Effect, Schema, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
-import { adapter, build, cachedProxy, compose, implementation, projected, provide, proxy } from "./module.js";
+import {
+    adapter,
+    build,
+    fromProperty,
+    cachedProxy,
+    compose,
+    implementation,
+    projected,
+    provide,
+    proxy,
+} from "./module.js";
 
 const origin = "https://directory.example";
 const { connections } = provide(connectModule, {
@@ -240,6 +250,83 @@ for (const kind of ["function", "adapter"] as const)
                     })
                 )
         );
+it.live("an installer can select one nested grant from a Connect account", () =>
+    run(
+        Effect.gen(function* () {
+            const sent: string[] = [];
+            const host = yield* hostWith({
+                version: "1",
+                allow,
+                fetch: (req) =>
+                    Effect.sync(() => {
+                        if (req.url === origin + "/identity") return Response.json({ sub: "alice" });
+                        expect(req.url).toBe(origin + "/api/me");
+                        sent.push(req.headers.get("authorization")!);
+                        return new Response("ok");
+                    }),
+                createWebSocket: () => Effect.die("Unexpected WebSocket"),
+            });
+            const consumer = implementation(app, {
+                functions: {
+                    lookup: {
+                        imports: { api: s.egressReference() },
+                        run: {
+                            javascript: `export async function lookup(_, {env, ontology}){
+                if (Object.keys(env).join(",") !== "api") throw new Error("unexpected grant");
+                const remote = await ontology.egress.open(env.api);
+                return (await remote.fetch("/api/me")).text();
+            }`,
+                        },
+                    },
+                },
+            });
+            const source = { objectType: "ApiKeyConnection", primaryKey: "one" } as const;
+            // @ts-expect-error The account exposes one grant inside its access record.
+            const record = fromProperty(connections, { ...source, path: ["access"] });
+            // @ts-expect-error The connection issuer did not declare this slot.
+            const missing = fromProperty(connections, { ...source, path: ["access", "unknown"] });
+            // @ts-expect-error No code can use an ordinary string property as an HTTP handle.
+            const scalar = fromProperty(connections, { ...source, path: ["id"] });
+            for (const api of [record, missing, scalar])
+                expect(() => build(provide(consumer, { api }))).toThrow(/egress property/);
+            const install = Effect.fnUntraced(function* (primaryKey: string) {
+                const api = fromProperty(connections, {
+                    objectType: "ApiKeyConnection",
+                    primaryKey,
+                    path: ["access", "saved"],
+                });
+                const assembly = compose({
+                    id: "installed",
+                    imports: { connections, lookup: provide(consumer, { api }) },
+                });
+                yield* host.deploy("directory", build(assembly), installer);
+                return yield* host.bind("directory", assembly.ontology);
+            });
+            const before = yield* install("unset");
+            const { connectionId } = yield* enroll(
+                yield* before.get({ user: "alice" }),
+                yield* before.get({ user: "admin" }),
+                "token"
+            );
+            const binding = yield* install(connectionId);
+            const read = Effect.fnUntraced(function* (user: string) {
+                const view = yield* binding.get({ user });
+                return yield* view.backend.executeFunction("lookup", {});
+            });
+            expect(yield* read("alice")).toBe("ok");
+            expect(yield* Effect.isFailure(read("bob"))).toBe(true);
+            const admin = yield* binding.get({ user: "admin" });
+            yield* admin.backend.applyAction({
+                id: "revoke",
+                name: "setApiKeyAccess",
+                parameters: { connection: connectionId, allow: [] },
+            });
+            expect(yield* Effect.isFailure(read("alice"))).toBe(true);
+            expect(sent).toEqual(["Bearer token"]);
+        })
+    )
+);
+
 class Socket extends EventTarget {
     readyState = 1;
     bufferedAmount = 0;

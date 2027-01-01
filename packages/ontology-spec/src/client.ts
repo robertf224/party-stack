@@ -1,6 +1,6 @@
 import type { TypedOntology } from "./author.js";
 import type { ContractIR, ModuleImports, OntologyReferenceTargets, ModuleContract } from "./composition.js";
-import type { EgressMethod } from "./egress.js";
+import type { HttpMethod } from "./egress.js";
 import type { QueryDocument } from "./ir/index.js";
 import type { OntologyDefinition } from "./model.js";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "./query/typed.js";
@@ -48,33 +48,33 @@ export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly st
 };
 
 export interface EgressRequest {
-    readonly method?: EgressMethod;
+    readonly method?: HttpMethod;
     readonly headers?: HeadersInit;
     readonly body?: BodyInit | null;
     readonly signal?: AbortSignal;
 }
 /** Application data only. Authentication, the final URL and close reasons
  * stay inside the provider. A clean close is reported as null. */
-export type EgressMessage = string | Uint8Array;
-export interface EffectEgressSocket<E = unknown> {
-    send(message: EgressMessage): Effect.Effect<void, E>;
-    receive(): Effect.Effect<EgressMessage | null, E>;
+export type WebSocketMessage = string | Uint8Array;
+export interface EffectWebSocketChannel<E = unknown> {
+    send(message: WebSocketMessage): Effect.Effect<void, E>;
+    receive(): Effect.Effect<WebSocketMessage | null, E>;
     close(): Effect.Effect<void, E>;
 }
-export interface EgressSocket {
-    send(message: EgressMessage): Promise<void>;
-    receive(): Promise<EgressMessage | null>;
+export interface WebSocketChannel {
+    send(message: WebSocketMessage): Promise<void>;
+    receive(): Promise<WebSocketMessage | null>;
     close(): Promise<void>;
 }
 export interface EffectEgressClient<E = unknown> {
     /** Revalidate the grant before delivering cached or buffered data. */
     readonly check: Effect.Effect<void, E>;
-    webSocket(path: string): Effect.Effect<EffectEgressSocket<E>, E, Scope.Scope>;
+    webSocket(path: string): Effect.Effect<EffectWebSocketChannel<E>, E, Scope.Scope>;
     fetch(path: string, options?: EgressRequest): Effect.Effect<Response, E>;
 }
 export interface EgressClient {
     check(): Promise<void>;
-    webSocket(path: string): Promise<EgressSocket>;
+    webSocket(path: string): Promise<WebSocketChannel>;
     fetch(path: string, options?: EgressRequest): Promise<Response>;
 }
 

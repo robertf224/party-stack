@@ -20,6 +20,7 @@ export interface PlatformEgress {
     readonly allow: readonly (
         | string
         | {
+              readonly ingress?: never;
               readonly origin: string;
               readonly methods: readonly string[];
               readonly pathPrefix: string;

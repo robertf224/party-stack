@@ -10,6 +10,7 @@ export {
 import { makeAdapterBuilder, type AdapterBuilder } from "@party-stack/ontology-spec";
 import type { BackendAdapter } from "@party-stack/ontology-host";
 export { egressAccessModule } from "./egressAccess.js";
+export { ingressAccessModule, publishedIngress } from "./ingressAccess.js";
 
 /** Inline implementations are extracted by bundleDeployment at build time. */
 export const adapter: AdapterBuilder<BackendAdapter["open"]> = makeAdapterBuilder<BackendAdapter["open"]>();
@@ -33,6 +34,11 @@ export {
     type Module,
     egress,
     egressAuthority,
+    ingress,
+    ingressAuthority,
+    type IngressAuthority,
+    type IngressReference,
+    type IngressLimits,
     type EgressAuthority,
     type EgressInput,
     type ModuleType,
@@ -52,10 +58,10 @@ export {
     type EgressRequest,
     type EgressClient,
     type EffectEgressClient,
-    type EgressMethod,
-    type EgressSocket,
-    type EffectEgressSocket,
-    type EgressMessage,
+    type HttpMethod,
+    type WebSocketChannel,
+    type EffectWebSocketChannel,
+    type WebSocketMessage,
     type EgressReference,
     compose,
     alias,

@@ -13,9 +13,9 @@ import type {
     OntologyIR,
     ParentObject,
     EgressReference,
-    EgressMessage,
+    WebSocketMessage,
     EgressClient,
-    EffectEgressSocket,
+    EffectWebSocketChannel,
     EgressRequest,
     HttpEvent,
     HttpForward,
@@ -44,7 +44,7 @@ export interface OpenedEgress {
     readonly check: Effect.Effect<void, BackendError>;
     readonly webSocket: (
         path: string
-    ) => Effect.Effect<EffectEgressSocket<BackendError>, BackendError, Scope.Scope>;
+    ) => Effect.Effect<EffectWebSocketChannel<BackendError>, BackendError, Scope.Scope>;
     readonly fetch: (path: string, options?: EgressRequest) => Effect.Effect<Response, BackendError>;
 }
 export type OpenEgress = (
@@ -289,7 +289,7 @@ const prepare = (
                                     request(
                                         Effect.map(remote.webSocket(path), (socket) =>
                                             Object.freeze({
-                                                send: (message: EgressMessage) =>
+                                                send: (message: WebSocketMessage) =>
                                                     request(socket.send(message)),
                                                 receive: () => request(socket.receive()),
                                                 close: () => borrow(socket.close()),
@@ -312,7 +312,7 @@ const prepare = (
                                         run(
                                             Effect.map(remote.webSocket(path), (socket) =>
                                                 Object.freeze({
-                                                    send: (message: EgressMessage) =>
+                                                    send: (message: WebSocketMessage) =>
                                                         run(socket.send(message)),
                                                     receive: () => run(socket.receive()),
                                                     close: () => run(socket.close()),

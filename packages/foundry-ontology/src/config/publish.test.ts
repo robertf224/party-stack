@@ -37,7 +37,7 @@ const ir = s.ontology({
         cities: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }),
     },
 });
-const access = { objectType: "Source", primaryKey: source.rid, property: "access" } as const;
+const access = { objectType: "Source", primaryKey: source.rid, path: ["access"] } as const;
 const bound = provide(foundrySources, { https: egressAuthority(source.origin + "/v1") });
 function weather(version?: string, answer = "Clear", api: EgressInput = fromProperty(bound, access)) {
     const app = provide(

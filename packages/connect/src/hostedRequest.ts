@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { egressMethods } from "@party-stack/ontology-spec";
+import { httpMethods } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import type { OpenedEgress } from "@party-stack/ontology-backend/owned";
 
@@ -40,7 +40,7 @@ export const hostedRequest = Effect.fnUntraced(function* (
     body?: BodyInit | null
 ) {
     const path = yield* relativePath(origin, url);
-    const method = egressMethods.find((m) => m === verb);
+    const method = httpMethods.find((m) => m === verb);
     if (!method) return yield* forbidden();
     // The transport sets its own framing. Never propagate ambient trace context.
     for (const name of ["b3", "traceparent", "tracestate", "baggage", "content-length"]) headers.delete(name);

@@ -379,7 +379,7 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
         const assembly = provide(implementation(root), ({ self }) => ({
             directoryApi: authority,
             directory: provide(adapter(remote, { imports: { api: s.egressReference() }, run: "lookup" }), {
-                api: fromProperty(self, { objectType: "Account", primaryKey: "shared", property: "access" }),
+                api: fromProperty(self, { objectType: "Account", primaryKey: "shared", path: ["access"] }),
             }),
         }));
         let reads = 0;

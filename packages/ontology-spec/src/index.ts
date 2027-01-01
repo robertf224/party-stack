@@ -5,6 +5,7 @@ export * from "./records.js";
 export * from "./module.js";
 export * from "./action.js";
 export * from "./router.js";
+export * from "./ingress.js";
 export * from "./invocations.js";
 export * from "./delivery.js";
 export * from "./privateAction.js";
@@ -38,7 +39,7 @@ export {
     type HttpForward,
     type HttpUpgrade,
     type EgressHandler,
-    egressMethods,
+    httpMethods,
     actionEgress,
     declaredEgress,
     fixedEgress,
@@ -48,7 +49,7 @@ export {
     type EgressRequirement,
     type EgressLimits,
     type EgressOptions,
-    type EgressMethod,
+    type HttpMethod,
 } from "./egress.js";
 export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, ParametersOf } from "./model.js";
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
@@ -63,9 +64,9 @@ export type {
     EffectOntologyClient,
     EgressClient,
     EffectEgressClient,
-    EgressSocket,
-    EgressMessage,
-    EffectEgressSocket,
+    WebSocketChannel,
+    WebSocketMessage,
+    EffectWebSocketChannel,
     EgressRequest,
     FunctionOntologyClient,
     EffectFunctionOntologyClient,

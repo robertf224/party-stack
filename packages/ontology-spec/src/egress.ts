@@ -1,3 +1,4 @@
+import { type HttpMethod, type HttpBoundary, type HttpLimits, boundary, permits } from "./httpBoundary.js";
 import { immutableDefinition, type JavaScriptArtifact } from "./module.js";
 import type { StateContext } from "./action.js";
 import type { QueryDocument } from "./ir/index.js";
@@ -36,9 +37,7 @@ export function fixedEgress(uses: FunctionEgress | undefined, actions?: object) 
     return fixed;
 }
 
-export const egressMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type EgressMethod = (typeof egressMethods)[number];
-
+export { httpMethods, type HttpMethod } from "./httpBoundary.js";
 /** A packaged outbound entry point, invoked directly by the issuing
  * transport. Only the content address travels in the release graph. */
 export type EgressHandler = {
@@ -53,47 +52,17 @@ export type EgressHandler = {
     | { readonly javascript: JavaScriptArtifact; readonly export: string }
     | { readonly artifact: string; readonly export: string }
 );
-export interface EgressBinding {
+export interface EgressBinding extends HttpBoundary {
     readonly handler?: EgressHandler;
     /** Additional headers the issuer may send to this approved destination.
      * Downstream callers cannot supply any of these headers to a handler. */
     readonly requestHeaders?: readonly string[];
-    readonly origin: string;
-    readonly methods: readonly EgressMethod[];
-    readonly pathPrefix: string;
-    readonly webSocket?: true;
+    readonly ingress?: never;
 }
-export type EgressLimits = {
-    readonly methods?: readonly EgressMethod[];
-    readonly pathPrefix?: string;
-    readonly webSocket?: boolean;
-};
+export type EgressLimits = HttpLimits;
 export type EgressOptions = EgressLimits & Pick<EgressBinding, "requestHeaders" | "handler">;
 export interface EgressRequirement {
     readonly ir: Extract<import("./ir/index.js").TypeDef, { kind: "egressReference" }>;
-}
-
-function permissions({ methods = ["GET"], pathPrefix = "/", webSocket }: EgressLimits) {
-    if (webSocket !== undefined && typeof webSocket !== "boolean")
-        throw new TypeError("Expected a boolean WebSocket grant.");
-    if (
-        !Array.isArray(methods) ||
-        (!methods.length && !webSocket) ||
-        methods.some((method) => !egressMethods.includes(method)) ||
-        new Set(methods).size !== methods.length
-    )
-        throw new TypeError("Expected distinct HTTP methods.");
-    if (
-        typeof pathPrefix !== "string" ||
-        !/^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/.test(pathPrefix) ||
-        pathPrefix.split("/").some((p) => p === "." || p === "..")
-    )
-        throw new TypeError("Expected an absolute path prefix without dot segments.");
-    return {
-        methods: Object.freeze([...methods].sort()),
-        pathPrefix,
-        ...(webSocket && { webSocket: true as const }),
-    };
 }
 
 function checkedHandler(handler: EgressHandler): EgressHandler {
@@ -142,16 +111,8 @@ function checkedHandler(handler: EgressHandler): EgressHandler {
 /** Bind a concrete HTTPS destination. A handler can sign requests or
  * WebSocket upgrades within the issuer's grant. */
 export function egress(endpoint: string, options: EgressOptions = {}): EgressBinding {
-    const url = new URL(endpoint);
-    if (
-        url.protocol !== "https:" ||
-        (endpoint !== url.origin && endpoint !== url.origin + url.pathname) ||
-        ("origin" in options && options.origin !== url.origin)
-    )
-        throw new TypeError("Expected a canonical HTTPS destination.");
-    const { pathPrefix = url.pathname } = options;
-    if (!withinPrefix(url.pathname, pathPrefix))
-        throw new TypeError("The path prefix exceeds the destination grant.");
+    if ("ingress" in options) throw new TypeError("An ingress binding cannot grant egress.");
+    const grant = boundary(endpoint, options);
     if ("authorization" in options) throw new TypeError("Bind an HTTP handler with the handler option.");
     const { requestHeaders, handler } = options;
     if (
@@ -163,26 +124,13 @@ export function egress(endpoint: string, options: EgressOptions = {}): EgressBin
     )
         throw new TypeError("Expected explicit lowercase application request headers.");
     return Object.freeze({
-        origin: url.origin,
+        ...grant,
         ...(requestHeaders?.length && { requestHeaders: Object.freeze([...new Set(requestHeaders)].sort()) }),
         ...(handler !== undefined && { handler: checkedHandler(handler) }),
-        ...permissions({ ...options, pathPrefix }),
     });
 }
 
-function withinPrefix(prefix: string, path: string) {
-    return path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : prefix + "/");
-}
-
-/** Containment uses complete path segments, including at the platform boundary. */
-export function permitsEgress(grant: EgressBinding, request: EgressBinding) {
-    return (
-        request.origin === grant.origin &&
-        request.methods.every((m) => grant.methods.includes(m)) &&
-        (!request.webSocket || !!grant.webSocket) &&
-        withinPrefix(grant.pathPrefix, request.pathPrefix)
-    );
-}
+export const permitsEgress = (grant: EgressBinding, request: EgressBinding) => permits(grant, request);
 
 /** Only deployments with an explicit issuer can produce stored grants.
  * This is an installation input. A handle obtained from a query has no
@@ -224,7 +172,7 @@ export interface HttpRequest {
         readonly primaryKey: string | number;
     };
     readonly path: string;
-    readonly method: EgressMethod;
+    readonly method: HttpMethod;
     readonly headers: Readonly<Record<string, string>>;
 }
 export interface HttpForward {

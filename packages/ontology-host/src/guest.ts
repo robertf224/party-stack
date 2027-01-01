@@ -14,7 +14,7 @@ import type {
     EgressClient,
     EgressRequest,
     EffectEgressClient,
-    EffectEgressSocket,
+    EffectWebSocketChannel,
     QueryDocument,
     OntologyIR,
 } from "@party-stack/ontology-spec";
@@ -101,7 +101,7 @@ function bridge(body: string, dispatch: Callback) {
                                                 send: (data) => Effect.tryPromise(() => socket.send(data)),
                                                 receive: () => Effect.tryPromise(() => socket.receive()),
                                                 close: () => Effect.tryPromise(() => socket.close()),
-                                            }) satisfies EffectEgressSocket
+                                            }) satisfies EffectWebSocketChannel
                                     )
                                 ),
                             fetch: (path: string, init?: EgressRequest) =>

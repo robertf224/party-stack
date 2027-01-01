@@ -1,6 +1,8 @@
+import { serve } from "@party-stack/ontology-server/http";
+import { ingressAuthority, ingress } from "@party-stack/ontology-spec";
 import { Effect, Deferred, Fiber } from "effect";
 import { expect, it } from "vite-plus/test";
-import { workerWebSocket } from "../src/webSocket.js";
+import { workerIngress, workerWebSocket } from "../src/webSocket.js";
 
 const url = "wss://api.example/stream?name=orders";
 it("the Workers upgrade pins the URL and handshake and releases on interruption", async () => {
@@ -69,6 +71,67 @@ it("declines redirects and closes a peer arriving after cancellation", async () 
                 resolve(new Response(null, { status: 101, webSocket: client }));
                 yield* Deferred.await(closed).pipe(Effect.timeout(1000));
                 expect(client.readyState).toBeGreaterThanOrEqual(2);
+            })
+        )
+    );
+});
+
+it("the Workers listener checks a live publication before accepting and delivering WebSocket frames", async () => {
+    const root = ingressAuthority("https://chat.example/tenant", { methods: [], webSocket: true });
+    const child = ingress(root, { pathPrefix: "/tenant/rooms" });
+    let published = true;
+    const seen: string[] = [];
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const receiving = yield* Deferred.make<void>();
+                const released = yield* Deferred.make<void>();
+                const http = yield* serve(root, {
+                    "/rooms/:id": {
+                        publication: Effect.sync(() => (published ? child : undefined)),
+                        fetch: (request, ctx) =>
+                            request.headers.get("authorization") !== "own"
+                                ? new Response(null, { status: 401 })
+                                : ctx.upgrade((peer) =>
+                                      Effect.gen(function* () {
+                                          yield* Effect.addFinalizer(() =>
+                                              Deferred.succeed(released, undefined)
+                                          );
+                                          const value = yield* peer.receive();
+                                          if (value === null) return;
+                                          seen.push(ctx.params.id!);
+                                          yield* peer.send(value);
+                                          yield* Deferred.succeed(receiving, undefined);
+                                          if ((yield* peer.receive()) !== null) seen.push("revoked");
+                                      })
+                                  ),
+                    },
+                });
+                const call = (token = "own", origin = root.origin) => {
+                    const request = new Request(root.origin + "/tenant/rooms/blue", {
+                        headers: { upgrade: "websocket", authorization: token, origin },
+                    });
+                    return http(request, workerIngress(request));
+                };
+                expect((yield* call("other")).status).toBe(401);
+                expect((yield* call("own", "https://another.example")).status).toBe(403);
+                const response = yield* call();
+                expect(response.status).toBe(101);
+                const client = response.webSocket!;
+                client.binaryType = "arraybuffer";
+                client.accept();
+                const message = new Promise<ArrayBuffer>((resolve) =>
+                    client.addEventListener("message", (e) => resolve(e.data as ArrayBuffer), { once: true })
+                );
+                client.send(new Uint8Array([0, 255, 137]));
+                expect([...new Uint8Array(yield* Effect.promise(() => message))]).toEqual([0, 255, 137]);
+                yield* Deferred.await(receiving);
+                published = false;
+                client.send("cannot deliver");
+                yield* Deferred.await(released);
+                expect(seen).toEqual(["blue"]);
+                expect((yield* call()).status).toBe(403);
+                client.close();
             })
         )
     );

@@ -48,7 +48,7 @@ for review. Publishing or deploying the graph never opens an HTTP route.
 
 ```ts
 import { mount, serve, installations } from "@party-stack/ontology-server/http";
-import { router } from "@party-stack/ontology-spec";
+import { ingressAuthority, router } from "@party-stack/ontology-spec";
 
 const hooks = router(orders, {
     "/paid": {
@@ -59,21 +59,26 @@ const hooks = router(orders, {
     "/quote": { function: "quote" },
 });
 
-const handle = serve("https://shop.example", {
-    "/v1": {
-        "/orders": mount(hooks, ({ request, body }) =>
-            Effect.flatMap(verifyProvider(request, body), (caller) => orderBinding.get(caller))
-        ),
-        "/account": mount(accounts.callbackRouter, ({ request }) =>
-            Effect.flatMap(verifySession(request), (caller) => accountBinding.get(caller))
-        ),
-    },
-    "/admin": installations(host),
-});
+const listener = ingressAuthority("https://shop.example", { methods: ["GET", "POST"] });
+const handle =
+    yield *
+    serve(listener, {
+        "/v1": {
+            "/orders": mount(hooks, ({ request, body }) =>
+                Effect.flatMap(verifyProvider(request, body), (caller) => orderBinding.get(caller))
+            ),
+            "/account": mount(accounts.callbackRouter, ({ request }) =>
+                Effect.flatMap(verifySession(request), (caller) => accountBinding.get(caller))
+            ),
+        },
+        "/admin": installations(host),
+    });
 ```
 
 `handle(request)` returns an Effect that owns the entire request scope.
-Mount paths are exact. A POST accepts up to 1 MiB of JSON matching the
+Mount paths match whole segments. For example, `"/:order"` binds a string
+that a parameter can select with `{ path: "order" }`. Literal routes take
+precedence. A POST accepts up to 1 MiB of JSON matching the
 declared parameters. Authenticate with the headers and the original bytes
 in `body`. For webhooks, verify the provider's signature, freshness and
 delivery identity before opening a view. Omit `parameters` to forward
@@ -82,7 +87,65 @@ parameter (`{ query: "state" }`) or the full URL (`"url"`). GET handlers
 must specify their parameters and GET actions require an explicit
 `idempotencyKey`. Other actions default to the `Idempotency-Key` header.
 Only a fingerprint of the key is used as the action ID. Retries use ordinary
-action receipt semantics. Use the RPC transport for streams and file uploads.
+action receipt semantics. Use the RPC transport for file uploads.
+
+### Streaming and publication
+
+A function returning a stream can use `stream: "ndjson"` or a GET with
+`stream: "webSocket"` and explicit parameters. The listener must also
+grant WebSocket upgrades. For a custom protocol, a trusted server can use
+a `fetch` handler at the same mount point. Its request is a Web `Request`,
+and its second argument contains path parameters and an `upgrade` operation.
+Return a response or an upgrade after authentication. Only the listener
+can accept the upgrade. It holds the caller's scope until the stream ends,
+the client cancels or the listener closes.
+
+```ts
+const site = ingressAuthority("https://shop.example/v1", {
+    methods: ["GET"],
+    countries: ["US"],
+    webSocket: true,
+});
+const handle =
+    yield *
+    serve(site, {
+        "/rooms/:room": {
+            fetch: (request, { params, upgrade }) =>
+                Effect.gen(function* () {
+                    const caller = yield* authenticateRoom(request, params.room);
+                    return upgrade((channel) => serveRoom(caller, channel));
+                }),
+        },
+    });
+// In a Worker, pass the original incoming request to workerIngress.
+return yield * handle(request, workerIngress(request));
+```
+
+`workerIngress` comes from `@party-stack/durable-object-runtime`.
+It creates a `WebSocketPair` after admission and supplies Workers country
+metadata. Other transports can supply `{ country, acceptWebSocket }`.
+A country restriction fails closed without trusted metadata.
+
+Use `ingressAccessModule` from `@party-stack/ontology/module` for reviewed
+publication. Supply a narrowed listening authority and reviewer IDs with
+`provide`. Deploy the resulting `access` ontology. A publisher requests the
+verified release ID. A separate reviewer checks the URL, allowed methods,
+countries, socket permission and release before approving the request.
+
+```ts
+const publication = publishedIngress(publisherView, {
+    site, // The listener scope returned by the administration module
+    request: requestId,
+    release: graph.id,
+});
+const hook = mount(graph.nodes[graph.root]!.router!, authenticateVisitor, publication);
+```
+
+Here `publisherView` opens the access ontology as the publisher. Only the
+server selects the verified release and publisher. Set `publication` on a
+custom handler for the same checks. Revocation blocks new requests and
+later stream frames. Authentication and domain policy still apply to every
+visitor.
 
 Connect exports a GET route at `/callback`. When composing it into a larger
 application, use `router(app.ontology, accounts.callbackRouter.routes)` to check the

@@ -152,7 +152,16 @@ const port = Schema.Struct({
     name,
     displayName: Schema.String,
     description: Schema.optional(Schema.String),
-    type: Schema.Union([TypeDefSchema, Schema.Struct({ kind: Schema.Literal("egressAuthorityReference") })]),
+    type: Schema.Union([
+        TypeDefSchema,
+        Schema.Struct({
+            kind: Schema.Literals([
+                "egressAuthorityReference",
+                "ingressReference",
+                "ingressAuthorityReference",
+            ]),
+        }),
+    ]),
     contract: Schema.optional(name),
     range: Schema.optional(versionRange),
 });
@@ -173,6 +182,22 @@ export const moduleInterfaceSchema = Schema.Struct({
     exports: Schema.optional(Schema.Array(fieldSchema)),
 });
 const decode = Schema.decodeUnknownSync(moduleInterfaceSchema);
+
+// Resource fields are supplied by the installer. They never go through
+// the ordinary object codec as if they were data.
+function isResource(
+    type: ModuleField["type"]
+): type is
+    | Exclude<ModuleField["type"], TypeDef>
+    | Extract<TypeDef, { kind: "egressReference" | "ontologyReference" }> {
+    return (
+        type.kind === "ontologyReference" ||
+        type.kind === "egressReference" ||
+        type.kind === "ingressReference" ||
+        type.kind === "ingressAuthorityReference" ||
+        type.kind === "egressAuthorityReference"
+    );
+}
 
 /** Validate the data part of a module independently of the code that built
  * it. Value fields reuse the ontology codecs, including named types, object
@@ -234,12 +259,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
             )
                 throw new TypeError("Mismatched module interface.");
         } else if (field.output !== undefined) throw new TypeError("An output name requires a module.");
-        if (
-            type.kind === "ontologyReference" ||
-            type.kind === "egressReference" ||
-            type.kind === "egressAuthorityReference"
-        )
-            continue;
+        if (isResource(type)) continue;
         if (
             [...handleTypes(type, types)].some(
                 (t) =>
@@ -271,12 +291,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
                 throw new TypeError("Missing module " + label + " " + name);
             }
             const item = (input as Record<string, unknown>)[name];
-            if (
-                type.kind === "egressReference" ||
-                type.kind === "ontologyReference" ||
-                type.kind === "egressAuthorityReference"
-            )
-                resources.push(resource(field, item));
+            if (isResource(type)) resources.push(resource(field, item));
             else data[name] = item;
         }
         // Read mutable configuration once. Do not snapshot capabilities,
@@ -294,6 +309,8 @@ export function instanceFields(ir: ModuleInterface) {
     const decoded = moduleFields(ir, "imports");
     for (const field of decoded.fields) {
         if (field.module) throw new TypeError("A runtime input must be a value or handle.");
+        if (field.type.kind === "ingressAuthorityReference" || field.type.kind === "ingressReference")
+            throw new TypeError("Only installation can supply listener grants.");
         if (field.type.kind === "egressAuthorityReference")
             throw new TypeError("Only installation can grant egress authority.");
     }

@@ -154,7 +154,7 @@ it.live(
             const selected = {
                 objectType: "EgressRequest",
                 primaryKey: "alice",
-                property: "access",
+                path: ["access"],
             } as const;
             const handler = implementation(reports, {
                 functions: {
@@ -162,7 +162,7 @@ it.live(
                 },
             });
             // @ts-expect-error A boolean is not a network grant.
-            const wrongField = fromProperty(access, { ...selected, property: "approved" });
+            const wrongField = fromProperty(access, { ...selected, path: ["approved"] });
             // @ts-expect-error The key of EgressRequest is a string.
             const wrongKey = fromProperty(access, { ...selected, primaryKey: 4 });
             for (const reports of [wrongField, wrongKey])

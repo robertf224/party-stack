@@ -3,7 +3,7 @@ import {
     implementation,
     provide,
     router,
-    egressMethods,
+    httpMethods,
     type ModuleArguments,
     type ReadonlyDeep,
     type MutableDeep,
@@ -115,7 +115,7 @@ const connectInputs = {
             s.struct({
                 objectType: s.oneOf(["OAuthConnection", "ApiKeyConnection", "ExternalSessionConnection"]),
                 serviceInstance: application.serviceInstance,
-                methods: s.optional(s.list(s.oneOf(egressMethods))),
+                methods: s.optional(s.list(s.oneOf(httpMethods))),
                 pathPrefix: s.optional(s.string()),
                 webSocket: s.optional(s.boolean()),
             })

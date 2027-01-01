@@ -8,9 +8,9 @@ import type {
     ReferenceSnapshot,
 } from "@party-stack/ontology-backend/owned";
 import type {
-    EgressMethod,
-    EgressMessage,
-    EffectEgressSocket,
+    HttpMethod,
+    WebSocketMessage,
+    EffectWebSocketChannel,
     EgressReference,
     EgressRequest,
     OntologyReference,
@@ -58,8 +58,8 @@ function sanitize(error: BackendError): Failure {
 // frames cross this private RPC. A string failure cannot be confused with
 // a text message carrying the same contents.
 interface RemoteSocket {
-    send(message: EgressMessage, read?: Rpc.Stub<Read>): Promise<void | Failure>;
-    receive(read?: Rpc.Stub<Read>): Promise<{ message: EgressMessage | null } | Failure>;
+    send(message: WebSocketMessage, read?: Rpc.Stub<Read>): Promise<void | Failure>;
+    receive(read?: Rpc.Stub<Read>): Promise<{ message: WebSocketMessage | null } | Failure>;
     close(): Promise<void>;
 }
 interface RemoteClient {
@@ -184,7 +184,7 @@ export const serveEgress: (invocation: Invocation) => Effect.Effect<EgressBindin
                             run(
                                 result.success
                                     .fetch(path, {
-                                        method: request.method as EgressMethod,
+                                        method: request.method as HttpMethod,
                                         headers: request.headers,
                                         body: request.body,
                                         signal: request.signal,
@@ -262,7 +262,7 @@ export const receiveEgress = Effect.fnUntraced(function* (view: () => OntologyVi
                         { interruptible: true }
                     );
                     if (typeof channel === "string") return yield* failure(channel);
-                    const socket: EffectEgressSocket<BackendError> = {
+                    const socket: EffectWebSocketChannel<BackendError> = {
                         send: (message) =>
                             Effect.tryPromise({
                                 try: async () => await channel.send(message, read),

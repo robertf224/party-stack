@@ -1,14 +1,14 @@
 import { queryData } from "@party-stack/ontology-backend";
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
 import { outboundHandler, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
-import { egress, egressMethods, permitsEgress } from "@party-stack/ontology-spec";
+import { egress, httpMethods, permitsEgress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { sub, selectField, field, literal, eq } from "@party-stack/ontology-spec/query/ir";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { egressRootKey, failure, identity } from "./deployments.js";
-import { closeNativeSocket, guardSocket, socketChannel } from "./egressSocket.js";
+import { closeNativeSocket, guardSocket, socketChannel } from "./socket.js";
 import type { InstanceRequest } from "./binding.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type {
@@ -26,7 +26,7 @@ import type {
     HttpRequest,
     EgressReference,
     EgressBinding,
-    EgressMethod,
+    HttpMethod,
 } from "@party-stack/ontology-spec";
 import type { ReleaseGraph, ReleaseNode } from "@party-stack/ontology-storage/module";
 import type { PlatformEgress } from "@party-stack/runtime";
@@ -47,13 +47,14 @@ export function platformEgress(network?: PlatformEgress) {
         if (typeof origin !== "string" || new URL(origin).origin !== origin)
             throw new TypeError("Expected a canonical HTTPS origin.");
         if (typeof permission === "string")
-            return { grant: egress(origin, { methods: egressMethods }), delegation: false };
+            return { grant: egress(origin, { methods: httpMethods }), delegation: false };
+        if ("ingress" in permission) throw new TypeError("An ingress grant cannot approve egress.");
         if (!Array.isArray(permission.methods) || typeof permission.pathPrefix !== "string")
             throw new TypeError("Expected an explicit egress boundary.");
         return {
             delegation: permission.delegation === true,
             grant: egress(origin, {
-                methods: permission.methods as readonly EgressMethod[],
+                methods: permission.methods as readonly HttpMethod[],
                 pathPrefix: permission.pathPrefix,
                 webSocket: permission.webSocket,
             }),
@@ -167,14 +168,14 @@ export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
     source: NonNullable<ReleaseNode["imports"][string]["source"]>
 ) {
     const object = view.ir.objectTypes.find((o) => o.name === source.objectType);
-    if (!object || !view.egress || !object.properties.some((p) => p.name === source.property))
+    if (!object || !view.egress || !object.properties.some((p) => p.name === source.path[0]))
         return yield* denied();
     const selected = yield* queryData(view.backend, {
         select: [
             sub("rows", {
                 from: { source: { objectType: object.name }, binding: "owner" },
                 where: eq(field("owner", object.primaryKey), literal(source.primaryKey)),
-                select: [selectField("grant", field("owner", source.property))],
+                select: [selectField("grant", field("owner", ...source.path))],
             }),
         ],
     });
@@ -186,7 +187,7 @@ export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
     if (
         grant.source.objectType !== source.objectType ||
         grant.source.primaryKey !== source.primaryKey ||
-        grant.source.property !== source.property
+        grant.source.property !== source.path[0]
     )
         return yield* denied();
     return yield* view.egress.open(grant);
@@ -302,7 +303,7 @@ export function bindEgress(
                 ? Effect.fail(failure("SessionExpired", "The egress handle expired."))
                 : check
         );
-        const describe = (path: string, method: EgressMethod, headers: Headers): HttpRequest => ({
+        const describe = (path: string, method: HttpMethod, headers: Headers): HttpRequest => ({
             slot,
             source: ref?.source,
             grant: ref?.grant,

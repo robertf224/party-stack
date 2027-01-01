@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { expect } from "vite-plus/test";
 import { failure } from "./deployments.js";
-import { guardSocket, socketChannel } from "./egressSocket.js";
+import { guardSocket, socketChannel } from "./socket.js";
 
 class Peer extends EventTarget {
     readyState = 1;

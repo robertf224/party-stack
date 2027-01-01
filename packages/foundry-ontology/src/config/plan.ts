@@ -52,7 +52,8 @@ function sourceGrant(graph: ReleaseGraph | undefined, root: ReleaseNode | undefi
         !node ||
         !source ||
         source.objectType !== "Source" ||
-        source.property !== "access" ||
+        source.path.length !== 1 ||
+        source.path[0] !== "access" ||
         typeof source.primaryKey !== "string" ||
         impl?.kind !== "adapter" ||
         !("name" in impl) ||

@@ -25,3 +25,5 @@ export type { UpstreamAddress } from "./upstream.js";
 
 export { hostingOntology, openHosting } from "./hosting.js";
 export { registryOntology, openRegistry, type PublicationPolicy } from "./registry.js";
+
+export { socketChannel, guardSocket } from "./socket.js";

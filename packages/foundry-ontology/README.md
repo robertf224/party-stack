@@ -377,7 +377,7 @@ const graph = build(
         api: fromProperty(weather, {
             objectType: "Source",
             primaryKey: weatherSourceRid,
-            property: "access",
+            path: ["access"],
         }),
     })
 );

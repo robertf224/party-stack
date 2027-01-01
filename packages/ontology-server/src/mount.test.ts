@@ -3,7 +3,15 @@ import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import { adapter, implementation, provide, router, schema as s } from "@party-stack/ontology-spec";
+import {
+    adapter,
+    implementation,
+    provide,
+    router,
+    ingressAuthority,
+    ingress,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
 import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -12,6 +20,7 @@ import { expect, test } from "vite-plus/test";
 import { mount, serve, installations } from "./http.js";
 
 const origin = "https://app.example";
+const access = ingressAuthority(origin, { methods: ["GET", "POST", "PATCH"] });
 const credentials = () => {
     const sessions = new Map<string, string>();
     const login = (user: string) => {
@@ -70,7 +79,7 @@ test("HTTP review and activation each authenticate, reject caller identities, an
             const { login, logout, installation } = credentials();
             const host = yield* makeHost({ installation });
             const release = yield* host.publish(graph);
-            const http = serve(origin, { "/control": installations(host) });
+            const http = yield* serve(access, { "/control": installations(host) });
             const target = { name: "example", release };
             const plan = (credential: string) => http(post("/control/plan", target, credential));
             const user = login("admin");
@@ -96,7 +105,7 @@ test("HTTP review and activation each authenticate, reject caller identities, an
             expect(yield* inspect(result)).toMatchObject({ installedBy: "admin", generation: 1 });
             expect((yield* deploy(fresh)).status).toBe(409);
             const local = yield* makeHost<Request>();
-            const closed = serve(origin, { "/": installations(local) });
+            const closed = yield* serve(access, { "/": installations(local) });
             expect((yield* closed(post("/plan", target, fresh))).status).toBe(401);
         })
     ));
@@ -137,7 +146,7 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
                 build(adapter(provider, { javascript: "export default () => {}" }))
             );
             const target = { name: "guest", release, for: { deployment: "first" } };
-            const http = serve(origin, { "/": installations(host) });
+            const http = yield* serve(access, { "/": installations(host) });
             const request = (path: string, input: unknown) => http(post(path, input, token));
             expect(
                 (yield* request("/plan", { ...target, for: { ...target.for, node: "extra" } })).status
@@ -174,7 +183,7 @@ test("a nested webhook keeps the original bytes for verification and invokes onl
                     return yield* binding.get({ user });
                 })
             );
-            const http = serve(origin, { "/api": { "/hooks": inbox } });
+            const http = yield* serve(access, { "/api": { "/hooks": inbox } });
             const path = "/api/hooks/new";
             const data = { id: "id-1", text: "Delivery" };
             const headers = { "idempotency-key": "delivery-id" };
@@ -201,7 +210,7 @@ test("a nested webhook keeps the original bytes for verification and invokes onl
                     objectSubset("Event")
                 )).rows.map((r) => r.value)
             ).toEqual([data]);
-            expect(() => serve(origin, { "/api": { "/hooks": inbox }, "/api/hooks": inbox })).toThrow(
+            expect(() => serve(access, { "/api": { "/hooks": inbox }, "/api/hooks": inbox })).toThrow(
                 /Duplicate/
             );
         })
@@ -227,7 +236,7 @@ test("routers map query, headers, nested JSON and delivery keys to ordinary type
                 },
             });
             const open = () => binding.get({ user: "source" });
-            const http = serve(origin, { "/": mount(routes, open) });
+            const http = yield* serve(access, { "/": mount(routes, open) });
             const hook = (body: unknown) =>
                 http(
                     new Request(origin + "/hook", {
@@ -334,7 +343,7 @@ test("a mounted OAuth callback uses the signed-in owner's ordinary Connect actio
                 credential: post("/", {}, login("admin")),
             });
             const binding = yield* host.bind("account", app.connections.ontology);
-            const http = serve(origin, {
+            const http = yield* serve(access, {
                 "/tools": {
                     "/account": mount(app.callbackRouter, ({ request }) =>
                         Effect.flatMap(identify(request), (user) => binding.get({ user }))
@@ -406,7 +415,7 @@ test("function routes validate against the current bound projection and encode a
                 )
             );
             const binding = yield* host.bind("pricing", functions);
-            const api = serve(origin, {
+            const api = yield* serve(access, {
                 "/": mount(routes, ({ request }) =>
                     Effect.flatMap(identify(request), (user) => binding.get({ user }))
                 ),
@@ -430,5 +439,153 @@ test("function routes validate against the current bound projection and encode a
             expect(() =>
                 router(events, { "/": { actionType: "record", parameters: { unknown: "url" } } })
             ).toThrow(/parameter/);
+        })
+    ));
+
+test("published route parameters, trusted location, and the invoking user are independent", () =>
+    run(
+        Effect.gen(function* () {
+            const root = ingressAuthority(origin + "/tenant", { methods: ["POST"], countries: ["US", "CA"] });
+            const child = ingress(root, { countries: ["US"], pathPrefix: "/tenant/events" });
+            const host = yield* makeHost();
+            const declaration = router(events, {
+                "/:key": {
+                    actionType: "record",
+                    parameters: { id: { path: "key" }, text: { body: ["message"] } },
+                    idempotencyKey: { path: "key" },
+                },
+            });
+            const release = build({ ...implementation(events), router: declaration });
+            yield* host.deploy("test", release);
+            const app = yield* host.bind("test", events);
+            let published = true;
+            let opens = 0;
+            const inbox = mount(
+                declaration,
+                ({ params }) => {
+                    expect(params.key).toBe("new");
+                    opens++;
+                    return app.get({ user: "writer" });
+                },
+                Effect.sync(() => (published ? child : undefined))
+            );
+            const http = yield* serve(root, { "/events": inbox });
+            const request = (id: string) =>
+                post("/tenant/events/" + id, { message: "delivered", id: "wrong" }, "", {
+                    "cf-ipcountry": "US",
+                });
+            expect((yield* http(request("new"))).status).toBe(403);
+            expect((yield* http(request("new"), { country: "CA" })).status).toBe(403);
+            for (const key of ["a%2Fb", "a%5Cb", "a%00b", "a%252fb", "%zz"]) {
+                expect((yield* http(request(key), { country: "US" })).status).toBe(404);
+            }
+            expect(opens).toBe(0);
+            expect((yield* http(request("new"), { country: "US" })).status).toBe(204);
+            const result = yield* readObjects(
+                (yield* app.get({ user: "writer" })).backend,
+                objectSubset("Event")
+            );
+            expect(result.rows.map((row) => row.key)).toEqual(["new"]);
+            published = false;
+            expect((yield* http(request("new"), { country: "US" })).status).toBe(403);
+            expect(opens).toBe(1);
+            expect(() =>
+                router(events, { "/:id": { actionType: "record", idempotencyKey: { path: "unknown" } } })
+            ).toThrow(/input/);
+            expect(() =>
+                router(events, { "/:id": { actionType: "record" }, "/:name": { actionType: "record" } })
+            ).toThrow(/Duplicate/);
+            expect(() =>
+                serve(root, {
+                    "/:a": { fetch: () => new Response() },
+                    "/:b": { fetch: () => new Response() },
+                })
+            ).toThrow(/Duplicate/);
+            expect(() => serve(root, { "/": { publication: access, fetch: () => new Response() } })).toThrow(
+                /exceeds/
+            );
+        })
+    ));
+
+test("a stream projection holds the caller's view until the last frame, cancellation or revocation", () =>
+    run(
+        Effect.gen(function* () {
+            const definition = s.ontology({
+                id: "events.chat",
+                user: s.string(),
+                functions: {
+                    messages: s.functionSignature({
+                        parameters: { room: s.string() },
+                        returnType: s.stream(s.string()),
+                    }),
+                },
+            });
+            const routes = router(definition, {
+                "/history/:id": {
+                    function: "messages",
+                    method: "GET",
+                    parameters: { room: { path: "id" } },
+                    stream: "ndjson",
+                },
+                "/listen/:id": {
+                    function: "messages",
+                    method: "GET",
+                    parameters: { room: { path: "id" } },
+                    stream: "webSocket",
+                },
+            });
+            const host = yield* makeHost({
+                providers: [
+                    functionProvider("messages", {
+                        version: "1",
+                        run: (_, { room }) => Stream.fromIterable([room, "second"]),
+                    }),
+                ],
+            });
+            yield* host.deploy(
+                "chat",
+                build({
+                    ...implementation(definition, {
+                        functions: { messages: { external: "messages", version: "1" } },
+                    }),
+                    router: routes,
+                })
+            );
+            const chat = yield* host.bind("chat", definition);
+            const listener = ingressAuthority(origin, { webSocket: true });
+            let published = true;
+            let closed = 0;
+            const http = yield* serve(listener, {
+                "/": mount(
+                    routes,
+                    () =>
+                        Effect.gen(function* () {
+                            yield* Effect.addFinalizer(() =>
+                                Effect.sync(() => {
+                                    closed++;
+                                })
+                            );
+                            return yield* chat.get({ user: "alice" });
+                        }),
+                    Effect.sync(() => (published ? ingress(listener) : undefined))
+                ),
+            });
+            const request = () => http(new Request(origin + "/history/room"));
+            expect((yield* http(new Request(origin + "/listen/room"))).status).toBe(426);
+            const all = yield* request();
+            expect(all.headers.get("content-type")).toBe("application/x-ndjson");
+            expect(yield* Effect.promise(() => all.text())).toBe('"room"\n"second"\n');
+            expect(closed).toBe(1);
+            const cancelled = yield* request();
+            yield* Effect.promise(() => cancelled.body!.cancel());
+            expect(closed).toBe(2);
+            const reader = (yield* request()).body!.getReader();
+            const first = yield* Effect.promise(() => reader.read());
+            expect(new TextDecoder().decode(first.value)).toBe('"room"\n');
+            expect(closed).toBe(2);
+            published = false;
+            const next = yield* Effect.promise(() => reader.read().catch(() => undefined));
+            expect(next?.value).toBeUndefined();
+            expect(closed).toBe(3);
         })
     ));
