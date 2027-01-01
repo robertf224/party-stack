@@ -48,7 +48,7 @@ function weather(version?: string, answer = "Clear", api: EgressInput = fromProp
                     imports: { api: s.egressReference() },
                     run: {
                         javascript:
-                            'export async function* forecast({city},{env,ontology}){ const client=await ontology.egress.open(env.api); yield city; yield await (await client.fetch("/v1/sky")).text(); }',
+                            'export async function* forecast({city},{ env, egress }){ const client=await egress.open(env.api); yield city; yield await (await client.fetch("/v1/sky")).text(); }',
                     },
                 },
                 cities: {

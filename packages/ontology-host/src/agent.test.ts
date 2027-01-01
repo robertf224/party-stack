@@ -83,9 +83,9 @@ const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding)
             functions: {
                 respond: {
                     imports: { model: s.egressReference() },
-                    run: ({ prompt }, { ontology, env }) =>
+                    run: ({ prompt }, { effect, env }) =>
                         Effect.gen(function* () {
-                            const target = yield* ontology.effect.egress.open(env.model);
+                            const target = yield* effect.egress.open(env.model);
                             const result = yield* target.fetch("/reply", { method: "POST", body: prompt });
                             return yield* Effect.promise(() => result.text());
                         }),

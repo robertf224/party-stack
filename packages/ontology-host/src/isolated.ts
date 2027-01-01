@@ -48,7 +48,7 @@ interface View {
     readonly egress?: {
         readonly open: (ref: EgressReference) => Effect.Effect<Remote, unknown, Scope.Scope>;
     };
-    readonly open: (ref: OntologyReference) => Effect.Effect<View, unknown, Scope.Scope>;
+    readonly open?: (ref: OntologyReference) => Effect.Effect<View, unknown, Scope.Scope>;
     readonly query?: (doc: QueryDocument, options: { inputs?: Values }) => Effect.Effect<unknown, unknown>;
 }
 interface Context {
@@ -152,7 +152,7 @@ const dispatchFor = (
                 : request.port === 0 && Object.hasOwn(env, slot) && !reference
                   ? env[slot]
                   : undefined;
-        if (!isGrant(handle)) return yield* denied();
+        if (!view.open || !isGrant(handle)) return yield* denied();
         if (!("ontology" in handle)) return yield* denied();
         return views.push(yield* retain(view.open(handle))) - 1;
     });
@@ -186,7 +186,15 @@ function workerEntry(executor: Executor, code: Executable) {
         next?: Effect.Effect<WatchCommand>
     ) {
         const input = yield* Effect.try({
-            try: () => wire.encode({ user, session, parentObject, env, ...params }),
+            try: () =>
+                wire.encode({
+                    user,
+                    session,
+                    parentObject,
+                    env,
+                    ...(!client.open && { snapshot: true }),
+                    ...params,
+                }),
             catch: invalid,
         });
         return { input, dispatch: dispatchFor(env, client, yield* Effect.scope, next) };
@@ -281,10 +289,10 @@ function workerEntry(executor: Executor, code: Executable) {
     };
     return {
         adapter,
-        stream: (parameters: Values, api: Context & { ontology: { effect: View } }) =>
-            stream(api.ontology.effect, api, { parameters }),
-        function: (parameters: Values, api: Context & { ontology: { effect: View } }) =>
-            invoke(api.ontology.effect, api, { parameters }),
+        stream: (parameters: Values, api: Context & { effect: View }) =>
+            stream(api.effect, api, { parameters }),
+        function: (parameters: Values, api: Context & { effect: View }) =>
+            invoke(api.effect, api, { parameters }),
     };
 }
 

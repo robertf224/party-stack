@@ -187,8 +187,8 @@ test("a static module export carries its inline implementation but no assembly v
             'import * as s from "@party-stack/ontology/schema";',
             'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
             "const reader=module({imports:{upstream:s.egressReference(),service:s.egressReference(),label:s.string()},build({upstream:service,label}){",
-            "return {reader:provide(implementation(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ontology,env})=>{",
-            'const api=await ontology.egress.open(env.service);return (await api.fetch("/api/status")).text()',
+            "return {reader:provide(implementation(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ egress, env })=>{",
+            'const api=await egress.open(env.service);return (await api.fetch("/api/status")).text()',
             "}}}}),{service})};",
             "}});",
             'const upstream=egress("https://status.example/api",{handler:{run:async r=>{await r.forward({path:"/api/selected"})}}});',
@@ -237,7 +237,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="library-";',
                 'const catalog=s.ontology({id:"catalog",objectTypes:{Book:s.objectType({primaryKey:"title",properties:{title:s.string()}})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
                 'const books=queryBuilder<typeof catalog.Type>().from({b:"Book"});',
-                "export default implementation(catalog,{functions:{label:(_,{ontology})=>Effect.map(ontology.effect.query(books),rows=>prefix+rows.length)}});",
+                "export default implementation(catalog,{functions:{label:(_,{ effect })=>Effect.map(effect.query(books),rows=>prefix+rows.length)}});",
             ].join("\n")
         );
         const entry = resolve(directory, "index.ts");
@@ -251,7 +251,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const status=egress("https://health.example",{pathPrefix:"/status",requestHeaders:["x-label"],handler:{run: async(request,ctx)=>{if(request.kind==="fetch") await request.forward({headers:{"x-label":marker+ctx.user}})}}});',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:s.egressReference()},run:async (_,{env,user,ontology})=>{const lib=await ontology.open(env.library);const api=await ontology.egress.open(env.api);return prefix+user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:s.egressReference()},run:async (_,{ env, user, open, egress })=>{const lib=await open(env.library);const api=await egress.open(env.api);return prefix+user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
                 "export default provide(app,()=>{const local=catalog;return {library:local,api:status}});",
             ].join("\n")
         );

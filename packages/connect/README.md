@@ -107,7 +107,7 @@ await operator.actions.setOAuthAccess({ connection: result.connectionId, allow: 
 ```ts
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 
-const [account] = await ontology.query(
+const [account] = await ctx.query(
     queryBuilder<typeof connections.ontology.Type>()
         .from({ o: "OAuthConnection" })
         .where(({ o }) => equal(o.id, approvedConnectionId))
@@ -115,7 +115,7 @@ const [account] = await ontology.query(
 );
 const grant = account?.access?.submit;
 if (!grant) throw new Error("The form has no approved Salesforce connection.");
-const crm = await ontology.egress.open(grant);
+const crm = await ctx.egress.open(grant);
 const response = await crm.fetch("/services/data/v65.0/sobjects/Lead", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -315,7 +315,7 @@ account fields. A service using only account names can take a projection
 that omits `access`. A function using an approved account opens its grant.
 
 ```ts
-const accounts = await ontology.open(env.accounts);
+const accounts = await ctx.open(ctx.env.accounts);
 const [account] = await accounts.query(myAccounts);
 if (!account?.access?.saved) throw new Error("No approved account");
 const remote = await accounts.egress.open(account.access.saved);

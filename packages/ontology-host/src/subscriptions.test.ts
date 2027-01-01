@@ -909,15 +909,15 @@ const shippingHandlers = provide(
             },
             deliver: {
                 imports: { api: s.egressReference() },
-                run: (_, { ontology, env }) =>
+                run: (_, { effect, env }) =>
                     Effect.gen(function* () {
-                        const api = yield* ontology.effect.egress.open(env.api);
+                        const api = yield* effect.egress.open(env.api);
                         yield* api.fetch("/check");
-                        const [row] = yield* ontology.effect.query(
+                        const [row] = yield* effect.query(
                             queryBuilder<typeof shipping.Type>().from({ src: "Source" })
                         );
                         if (!row) return "revoked";
-                        const selected = yield* ontology.effect.egress.open(row.account);
+                        const selected = yield* effect.egress.open(row.account);
                         yield* selected.fetch("/use");
                         return "sent";
                     }),
@@ -1104,9 +1104,9 @@ it.effect.each(["active", "revoked", "moved", "restored", "unrelated"] as const)
                     inspect: shippingHandlers.functions.inspect.run,
                     deliver: {
                         imports: { api: s.egressReference() },
-                        run: (_, { ontology, env }) =>
+                        run: (_, { effect, env }) =>
                             Effect.gen(function* () {
-                                const remote = yield* ontology.effect.egress.open(env.api);
+                                const remote = yield* effect.egress.open(env.api);
                                 yield* remote.fetch("/check");
                                 return "sent";
                             }).pipe(

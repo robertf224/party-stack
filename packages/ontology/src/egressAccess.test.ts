@@ -199,9 +199,9 @@ it.live(
                     offline: (_, { env }) => Object.keys(env).join(","),
                     download: {
                         imports: { reports: s.egressReference() },
-                        run: async (_, { env, ontology }) => {
+                        run: async (_, { env, egress }) => {
                             expect(Object.keys(env)).toEqual(["reports"]);
-                            const api = await ontology.egress.open(env.reports);
+                            const api = await egress.open(env.reports);
                             return (await api.fetch("/reports/list")).text();
                         },
                     },

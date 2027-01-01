@@ -264,13 +264,9 @@ export type FunctionHandlers<
 /** Reads see the same authorized snapshot as the action. Only the owner
  * validates and applies the returned edits. No storage or network handle crosses
  * the execution boundary. */
-export interface ActionContext<O extends OntologyDefinition> extends HandlerEnvironment<
-    O,
-    Readonly<Record<never, never>>
-> {
-    readonly ontology: Pick<OntologyClient<O>, "query"> & {
-        readonly effect: Pick<EffectOntologyClient<O>, "query">;
-    };
+export interface ActionContext<O extends OntologyDefinition>
+    extends HandlerEnvironment<O, Readonly<Record<never, never>>>, Pick<OntologyClient<O>, "query"> {
+    readonly effect: Pick<EffectOntologyClient<O>, "query">;
 }
 export type ActionEdit<O extends OntologyDefinition> = {
     [T in keyof O["objectTypes"] & string]:

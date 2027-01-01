@@ -126,6 +126,21 @@ const normal = make(
     'export const create=({id,text})=>({edits:[{kind:"create",objectType:"Note",value:{id,text}}],result:id})'
 );
 const apply = { name: "create", parameters: { id: "a", text: "data" }, id: "first" };
+it.effect("a snapshot action only receives the current ontology's query methods", () =>
+    Effect.gen(function* () {
+        const runtime = yield* server();
+        const inspector = make(`export function create(_, ctx) {
+            const fields = [...Object.keys(ctx), ...Object.keys(ctx.effect).map(k => "effect." + k)];
+            return {edits:[],result:fields.sort().join(",")};
+        }`);
+        const installed = yield* deploy(inspector, { loadJavaScript: loadTrustedJavaScript }).pipe(
+            Effect.provideService(Runtime, runtime)
+        );
+        const result = yield* (yield* installed.open).applyAction(apply);
+        expect(result.result).toBe("effect,effect.query,env,parentObject,query,session,user");
+    })
+);
+
 it.effect("private handlers use the action receipt and insert-only create, including on retries", () =>
     Effect.gen(function* () {
         const runtime = yield* server();
@@ -193,12 +208,12 @@ test("action identities cover artifacts, exports and handler names", async () =>
 test("typed actions receive a read-only local view and return typed object edits", () => {
     const app = implementation(ir, {
         actionTypes: {
-            create: async ({ id, text }, { ontology }) => {
+            create: async ({ id, text }, ctx) => {
                 expectTypeOf(text).toEqualTypeOf<string>();
-                const notes = await ontology.query(query);
+                const notes = await ctx.query(query);
                 expectTypeOf(notes).toEqualTypeOf<{ id: string; text: string }[]>();
                 // @ts-expect-error a transaction cannot perform egress
-                ontology.egress.open({});
+                ctx.egress.open({});
                 return { edits: [{ kind: "create", objectType: "Note", value: { id, text } }], result: id };
             },
         },

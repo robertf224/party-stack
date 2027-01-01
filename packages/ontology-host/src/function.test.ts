@@ -95,25 +95,27 @@ it.live(
             const module = makeImplementation(workspace, {
                 imports,
                 functions: {
-                    summary: async (_, { user, session, env, ontology }) => {
+                    summary: async (_, ctx) => {
+                        const { user, session } = ctx;
+                        expect("ontology" in ctx).toBe(false);
                         if (false) {
                             // @ts-expect-error The row, not the version constraint, grants an instance.
-                            void env.notes;
+                            void ctx.env.notes;
                             // @ts-expect-error No mutations on a function's borrowed snapshot.
-                            void ontology.actions;
+                            void ctx.actions;
                             // @ts-expect-error The original principal's private fields are absent.
                             void session.extra;
                             // @ts-expect-error Identity is separate from session claims.
                             void session.user;
                         }
-                        escaped = ontology;
-                        const [doc] = await ontology.query(docQuery);
+                        escaped = ctx;
+                        const [doc] = await ctx.query(docQuery);
                         if (!doc) return user + "-empty";
                         stored = doc.notes;
-                        const target = await ontology.open(doc.notes);
-                        const pinned = await ontology.open(env.pinned);
+                        const target = await ctx.open(doc.notes);
+                        const pinned = await ctx.open(ctx.env.pinned);
                         try {
-                            await ontology.open({ ...env.pinned });
+                            await ctx.open({ ...ctx.env.pinned });
                         } catch {
                             rejected = true;
                         }
@@ -125,11 +127,11 @@ it.live(
                             (await pinned.query(notesQuery)).length,
                         ].join("-");
                     },
-                    count: (_, { ontology }) =>
+                    count: (_, { effect }) =>
                         Effect.gen(function* () {
-                            const rows = yield* ontology.effect.query(docQuery);
+                            const rows = yield* effect.query(docQuery);
                             granted.push(rows.length);
-                            const view = yield* ontology.effect.open(rows[0]!.notes);
+                            const view = yield* effect.open(rows[0]!.notes);
                             return (yield* view.query(notesQuery)).length;
                         }),
                 },

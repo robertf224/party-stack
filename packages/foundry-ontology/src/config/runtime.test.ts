@@ -27,13 +27,14 @@ function sources(url = src.origin) {
 test("a grant is invocation-local, bound to the approved source and has no ambient network access", async () => {
     const { module, send } = sources();
     const out = await invoke(
-        async (_, { ontology, env, user, session, parentObject }) => {
+        async (_, ctx) => {
+            const { user, session, parentObject } = ctx;
             expect(user).toBeUndefined();
             expect(parentObject).toBeNull();
             expect(session).toEqual({});
-            expect("context" in ontology).toBe(false);
-            await expect(ontology.egress.open({ ...env.feed })).rejects.toThrow("approved HTTPS source");
-            const client = await ontology.egress.open(env.feed!);
+            expect("context" in ctx).toBe(false);
+            await expect(ctx.egress.open({ ...ctx.env.feed })).rejects.toThrow("approved HTTPS source");
+            const client = await ctx.egress.open(ctx.env.feed!);
             for (const path of ["/v10", "/v1/../private", "//offsite.example", "/v1/%2Fattack"]) {
                 await expect(client.fetch(path)).rejects.toThrow("approved HTTPS source");
             }
@@ -66,8 +67,8 @@ test("a grant is invocation-local, bound to the approved source and has no ambie
 test("deny changed sources, redirects and private SDK errors", async () => {
     const run = (api: ReturnType<typeof sources>["module"]) =>
         invoke(
-            async (_, { ontology, env }) => {
-                const client = await ontology.egress.open(env.feed!);
+            async (_, { env, egress }) => {
+                const client = await egress.open(env.feed!);
                 return client.fetch("/v1/sky");
             },
             {},
@@ -90,9 +91,9 @@ test("the bridge owns the Effect and Stream scopes, including early consumer can
     const { module, send } = sources();
     const closed = vi.fn();
     const value = await invoke(
-        (_, { env, ontology }) =>
+        (_, { env, effect }) =>
             Effect.gen(function* () {
-                const client = yield* ontology.effect.egress.open(env.feed!);
+                const client = yield* effect.egress.open(env.feed!);
                 const request = yield* client.fetch("/v1");
                 return yield* Effect.promise(() => request.text());
             }),

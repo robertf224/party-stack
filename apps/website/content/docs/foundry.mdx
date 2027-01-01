@@ -141,12 +141,47 @@ version to pin the publication, or let the target increment the patch number whe
 the implementation changes. To adopt a matching existing function, explicitly
 set its function ID to its Foundry RID.
 
-For a fixed HTTPS destination, declare
-`imports: { api: egress("https://directory.example/people") }` on the function
-and configure `deploy.sources.api` with `{ rid, origin: "https://directory.example" }`.
-The source must match the approved origin of the import.
-A handler opens `ontology.egress.open(env.api)` and calls `fetch("/people")`
-on the resulting client. Configure the corresponding REST source with exactly
+For a fixed HTTPS destination, the function declares an egress input.
+The installation selects a specific Data Connection by RID. Only the functions
+that use this input receive the native source import.
+
+```ts
+import { foundrySources } from "@party-stack/foundry-ontology/config";
+import { egressAuthority, fromProperty, implementation, provide } from "@party-stack/ontology/module";
+import * as s from "@party-stack/ontology/schema";
+
+const directory = s.ontology({
+    id: "Directory",
+    functions: {
+        people: s.functionSignature({ parameters: {}, returnType: s.string() }),
+    },
+});
+const reader = implementation(directory, {
+    functions: {
+        people: {
+            imports: { api: s.egressReference() },
+            run: async (_, ctx) => {
+                const api = await ctx.egress.open(ctx.env.api);
+                return (await api.fetch("/people")).text();
+            },
+        },
+    },
+});
+
+const sources = provide(foundrySources, {
+    https: egressAuthority("https://directory.example/people"),
+});
+export default provide(reader, {
+    api: fromProperty(sources, {
+        objectType: "Source",
+        primaryKey: directorySourceRid,
+        path: ["access"],
+    }),
+});
+```
+
+Set `directorySourceRid` to the RID of an existing REST source. The boundary
+permits GET under `/people` at the specified origin. Configureon the resulting client. Configure that source with exactly
 one HTTPS domain, [code imports, exports and network egress](https://www.palantir.com/docs/foundry/functions/api-calls).
 Deployment checks these settings and only binds the selected sources. Foundry
 enforces network policy. The shared client enforces paths, methods and headers.

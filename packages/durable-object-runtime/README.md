@@ -269,10 +269,10 @@ Worker owns the destination, credentials and request limits.
 ```ts
 // Inside the object's module function
 if (mode === "fixed") {
-    const directory = await ontology.egress.open(env.directory);
+    const directory = await ctx.egress.open(ctx.env.directory);
     return (await directory.fetch("/api/profile", { method: "POST", body: "hello" })).text();
 }
-const inventory = await ontology.open(env.inventory);
+const inventory = await ctx.open(ctx.env.inventory);
 const [account] = await inventory.query(accounts);
 if (!account) return "No account";
 const client = await inventory.egress.open(account.egress);

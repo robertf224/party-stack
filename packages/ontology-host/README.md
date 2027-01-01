@@ -416,8 +416,8 @@ const publishing = implementation(
     {
         imports: { catalog: { ontology: library, range: "^1.0.0" } },
         functions: {
-            entryIds: async (_, { ontology, env }) => {
-                const library = await ontology.open(env.catalog);
+            entryIds: async (_, ctx) => {
+                const library = await ctx.open(ctx.env.catalog);
                 return (await library.query(entries)).map((row) => row.id);
             },
         },
@@ -426,14 +426,21 @@ const publishing = implementation(
 export default provide(publishing, { catalog: { ...app, version: "1.1.0" } });
 ```
 
-A function can also return an Effect and use `ontology.effect.query` and
-`ontology.effect.open`. Each read uses a fresh authorized snapshot. Read related
+A function can also return an Effect and use `ctx.effect.query` and
+`ctx.effect.open`. Each read uses a fresh authorized snapshot. Read related
 roots together in a single query document when they need to agree. No transaction
 stays open across network waits or streaming. Imports use their own storage and
 policy. The client, including any open children, expires when the handler exits. A grant to aggregate over
 extra rows gives no additional rights to open references on those rows.
 Low-level provider code can use `providerEnvironment` from
 `@party-stack/ontology-host/projection` inside an active provider operation.
+
+The second argument, `ctx`, is the current authorized view. Call `ctx.query`
+to read it. A child from `await ctx.open(ctx.env.catalog)` has its own `query`,
+`open` and `egress.open`. Open each grant on the view that supplied it.
+A snapshot action only receives the local query methods and returns edits.
+An effect action can use `ctx.transaction` and `ctx.egress.open`. An adapter
+constructs the backend, so its view can open dependencies but cannot query itself.
 
 A handler receives `user`, `session`, `parentObject` and `env`. Only declared
 session fields are visible. Under `runAs`, an action uses the service account
@@ -584,8 +591,8 @@ const reader = module({
                     functions: {
                         status: {
                             imports: { service: s.egressReference() },
-                            run: async (_, { ontology, env }) => {
-                                const http = await ontology.egress.open(env.service);
+                            run: async (_, ctx) => {
+                                const http = await ctx.egress.open(ctx.env.service);
                                 return (await http.fetch("/api/status")).text();
                             },
                         },
@@ -805,8 +812,8 @@ const service = implementation(Profile, {
     functions: {
         read: {
             imports,
-            run: async ({ path }, { env, ontology }) => {
-                const client = await ontology.egress.open(env.api);
+            run: async ({ path }, ctx) => {
+                const client = await ctx.egress.open(ctx.env.api);
                 return (await client.fetch(path)).text();
             },
         },
@@ -985,14 +992,14 @@ const definition = implementation(ontology, {
 Open a saved handle through the ontology that supplied it.
 
 ```ts
-const inventory = await ontology.open(env.inventory);
+const inventory = await ctx.open(ctx.env.inventory);
 const [row] = await inventory.query(myAccounts);
 if (!row) return "No account";
 const account = await inventory.egress.open(row.access);
 return (await account.fetch("/api/me")).text();
 ```
 
-Use `ontology.effect.egress.open` in Effect handlers. The
+Use `ctx.effect.egress.open` in Effect handlers. The
 [Connect example](../ontology/src/connectEgress.test.ts) scopes credentials
 to the same tenant as the inventory. The host verifies the readable source
 property on open and dispatch, including through compositions and caches.
@@ -1012,7 +1019,7 @@ the supplied handshake without redirects or ambient credentials.
 The handler receives a message channel.
 
 ```ts
-const events = await ontology.egress.open(env.events);
+const events = await ctx.egress.open(ctx.env.events);
 const socket = await events.webSocket("/activity");
 try {
     await socket.send("subscribe");
@@ -1214,7 +1221,7 @@ const app = provide(workspaceModule, ({ self }) => ({
 }));
 ```
 
-Handlers open declared imports with `await ontology.open(env.document)`.
+Handlers open declared imports with `await ctx.open(ctx.env.document)`.
 No parent import is implicit. To give a child ordinary workspace access,
 declare a workspace import and supply `workspace: self`. For a narrower API
 use `projected(self, fields)`. The handler's `parentObject` metadata contains
@@ -1223,7 +1230,7 @@ grants no access on its own. A handler that needs only the current title
 can query the whole import without constructing a primary key filter.
 
 ```ts
-const documents = await ontology.open(env.document);
+const documents = await ctx.open(ctx.env.document);
 const [current] = await documents.query(queryBuilder<typeof document.Type>().from({ d: "Document" }));
 return current?.title;
 ```

@@ -337,8 +337,8 @@ it.live("a handler queries its one document without knowing the referring key", 
         const handlers = implementation(settings.ontology, {
             ...settings,
             functions: {
-                describe: async (_, { ontology, env, parentObject }) => {
-                    const docs = await ontology.open(env.document);
+                describe: async (_, { open, env, parentObject }) => {
+                    const docs = await open(env.document);
                     const [doc, extra] = await docs.query(
                         queryBuilder<typeof document.Type>().from({ d: "Document" })
                     );

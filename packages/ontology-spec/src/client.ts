@@ -12,8 +12,8 @@ type Inputs<Q> = [QueryInputs<Q>] extends [never] ? [] : [options: { readonly in
 type Values = Record<string, unknown>;
 type Caller<O extends OntologyDefinition> = Readonly<NonNullable<O["context"]>>;
 
-/** The read operations common to a query function and a replica. A function
- * borrows the current read transaction. It cannot enqueue or commit actions. */
+/** Read operations shared by functions and replicas. A function borrows
+ * an authorized view for the invocation. Each query reads a snapshot. */
 export interface OntologyClient<O extends OntologyDefinition = OntologyDefinition> {
     readonly effect: EffectOntologyClient<O>;
     query<const Q extends Selection>(query: Q, ...args: Inputs<Q>): Promise<QueryResult<Q>>;
@@ -112,10 +112,11 @@ export interface HandlerEnvironment<O extends OntologyDefinition, Env> {
     readonly parentObject: ParentObject | null;
     readonly env: Env;
 }
+/** The handler starts in the current ontology. open(ref) returns a view
+ * with the same operations, scoped to the referenced ontology. */
 export interface FunctionContext<
     IR extends TypedOntology,
     I extends ModuleImports = {},
     E extends readonly string[] = [],
-> extends HandlerEnvironment<IR["Type"], ModuleEnvironment<I, IR, E>> {
-    readonly ontology: FunctionOntologyClient<IR["Type"]>;
-}
+>
+    extends HandlerEnvironment<IR["Type"], ModuleEnvironment<I, IR, E>>, FunctionOntologyClient<IR["Type"]> {}

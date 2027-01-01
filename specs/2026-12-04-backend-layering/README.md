@@ -437,9 +437,9 @@ lowercased tokens can provide candidates even though the IR has no operator for 
 Recheck those candidates using the original expression before counting or limiting matches.
 
 The [backend contract](../../packages/ontology-backend/src/index.ts) has one finite
-operation. `backend.query(document, { inputs })` returns a projection.
-`backend.query(objectSubset("Issue"))` asks for complete objects with keys, coverage and
-any coordinated cursor. The second form is for replication. Projected columns never prove
+operation. `backend.execute(document, { inputs })` returns `{ data, coverage? }`.
+`readObjects(backend, objectSubset("Issue"))` uses that operation with `coverage: true`
+for complete objects, ordered keys and any coordinated cursor. Projected columns never prove
 offline coverage. `backend.watch(document)` registers invalidations.
 `backend.liveQuery(document)` provides maintained results when the provider can
 compute them directly. It can handle a different set of documents from either finite
@@ -475,8 +475,9 @@ const backend = makeOntologyBackend({
   produce the same structural key. A provider that can only execute the first pattern must
   inspect the value on each call or choose a key that distinguishes them. Value-dependent
   translations such as the choice of a prefix bound run on each request.
-- Providers that implement physical access can supply `scan(subset, columns)` and optionally
-  `group(aggregate)` to the evaluator. The backend and the wire expose neither operation.
+- Providers implement `execute` for documents they can handle. A keyed object reader
+  can use `objectExecutor` to implement the object projections needed by the evaluator.
+  An aggregate implementation can use `aggregateRead` and `aggregateResult`.
   Selected columns include keys and inputs for local rechecks. The planner can drop projection,
   ordering and the window, then the filter. It reapplies residual operations before limiting.
   Remote grouping requires native support to avoid unbounded downloads.
@@ -567,8 +568,8 @@ One `LiveQuery` RPC carries both kinds of maintained query.
   `DeliverySubscription` supplies frames and acknowledgments. Each bound root
   must select a whole row. The receiver installs the union keyed by type and
   primary key. A title or count cannot populate this cache. The two
-  `acknowledgeDelivery` channels preserve the distinction between a committed
-  position and a session position across reconnects.
+  `liveQuery.acknowledge` channels distinguish committed positions from
+  speculative session positions when an acknowledgement arrives after reconnect.
 
 `replica.liveQuery` yields deltas. `ontology.liveQuery` materializes results for
 listeners. `readFrom` chooses the data source. `waitFor` sets the minimum evidence

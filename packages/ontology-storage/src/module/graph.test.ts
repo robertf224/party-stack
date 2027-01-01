@@ -473,11 +473,11 @@ test("only a handler that imports an outbound grant receives it, with policy bou
                     functions: {
                         find: {
                             imports: { lookup: s.egressReference() },
-                            run: async ({ name }, { env, ontology }) => {
+                            run: async ({ name }, { env, egress }) => {
                                 expectTypeOf<keyof typeof env>().toEqualTypeOf<"lookup">();
                                 // @ts-expect-error Cannot open an undeclared sibling grant.
-                                await ontology.egress.open(env.other);
-                                const http = await ontology.egress.open(env.lookup);
+                                await egress.open(env.other);
+                                const http = await egress.open(env.lookup);
                                 return (await http.fetch("/api/search?name=" + name)).text();
                             },
                         },

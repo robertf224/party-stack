@@ -77,14 +77,14 @@ function invocation(grants: Grants, api: SourceApi | undefined) {
             }))
         );
     const session = Object.freeze({});
-    const ontology = {
+    const view = {
         query: unavailable,
         open: unavailable,
         egress: { open },
         effect: { query: unavailable, open: unavailable, egress: { open: asEffect } },
     };
     return {
-        args: { env, user: undefined, session, parentObject: null, ontology },
+        args: { env, user: undefined, session, parentObject: null, ...view },
         close: () => controller.abort(),
     };
 }

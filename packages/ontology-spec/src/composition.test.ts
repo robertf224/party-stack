@@ -187,15 +187,15 @@ it("only a function's own fixed egress names enter its typed environment", () =>
             functions: {
                 clock: {
                     imports: { time: s.egressReference() },
-                    run: async (_, { env, ontology }) => {
+                    run: async (_, { env, egress }) => {
                         expectTypeOf<keyof typeof env>().toEqualTypeOf<"time" | "home">();
-                        const remote = await ontology.egress.open(env.time);
+                        const remote = await egress.open(env.time);
                         return (await remote.fetch("/now")).text();
                     },
                 },
-                offline: (_, { env, ontology }) => {
+                offline: (_, { env, egress }) => {
                     expectTypeOf<keyof typeof env>().toEqualTypeOf<"home">();
-                    expectTypeOf(ontology.egress.open).toBeFunction();
+                    expectTypeOf(egress.open).toBeFunction();
                     return "offline";
                 },
             },

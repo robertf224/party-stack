@@ -281,10 +281,10 @@ Install one `egressAccessModule` per tenant and destination. The platform must
 already allow the destination. The supplied reviewers are authenticated user IDs.
 
 ```ts
-import { build, egress, egressAccessModule, provide } from "@party-stack/ontology/module";
+import { build, egressAuthority, egressAccessModule, provide } from "@party-stack/ontology/module";
 
 const { access } = provide(egressAccessModule, {
-    destination: egress("https://reports.example/reports", { methods: ["GET"] }),
+    destination: egressAuthority("https://reports.example/reports"),
     reviewers: ["reviewer"],
 });
 const release = build(access);
@@ -298,8 +298,9 @@ property and can use that handle. A reviewer cannot approve their own request.
 A new approval requires a new request. Updating the reviewer list changes the
 ontology policy, so include a migration when updating an existing deployment.
 
-Keep the grant on its source object. When a customer adapter needs it, supply the
-handle as an instance input. The host rechecks the original user's access to the
+Keep the grant on its source object. An installer can [bind an account by key](../ontology-host/README.md#selecting-a-reviewed-account)
+with `fromProperty`. When the account depends on a user's choice, supply the
+selected handle as an instance input. The host rechecks the original user's access to the
 source. This module grants use within one tenant and has no delegation action.
 
 Build-time generators live under `@party-stack/ontology-spec/generate`. The

@@ -78,24 +78,23 @@ export const handler = provide(
         functions: {
             request: {
                 imports: { directory: s.egressReference() },
-                run: async ({ mode, path }, { ontology, env }) => {
+                run: async ({ mode, path }, { env, query: read, open, egress }) => {
                     if (mode === "disabled") {
-                        const client = await ontology.egress.open(env.directory);
+                        const client = await egress.open(env.directory);
                         await client.webSocket(path);
                         return "unexpected";
                     }
                     if (mode === "fixed") {
-                        const client = await ontology.egress.open(env.directory);
+                        const client = await egress.open(env.directory);
                         return (await client.fetch(path, { method: "POST", body: "hello" })).text();
                     }
                     if (mode === "copy") {
-                        const client = await ontology.egress.open({ ...env.directory });
+                        const client = await egress.open({ ...env.directory });
                         return (await client.fetch(path)).text();
                     }
                     if (mode === "import" || mode === "child" || mode === "watch") {
-                        const ref =
-                            mode === "child" ? (await ontology.query(query))[0]!.vault : env.inventory;
-                        const view = await ontology.open(ref);
+                        const ref = mode === "child" ? (await read(query))[0]!.vault : env.inventory;
+                        const view = await open(ref);
                         const [account] = await view.query(external);
                         if (!account) return "missing";
                         const client = await view.egress.open(account.egress);
@@ -106,9 +105,9 @@ export const handler = provide(
                         }
                         return (await client.fetch(path)).text();
                     }
-                    const [account] = await ontology.query(query);
+                    const [account] = await read(query);
                     if (!account) return "missing";
-                    const remote = await ontology.egress.open(account.egress);
+                    const remote = await egress.open(account.egress);
                     if (mode === "socket") {
                         const channel = await remote.webSocket(path);
                         await channel.send("Unavailable");

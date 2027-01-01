@@ -71,9 +71,9 @@ const imports = { connect: contract };
 const handlers = implementation(app, {
     imports,
     functions: {
-        lookup: async (_, { ontology, env }) => {
-            const connect = await ontology.open(env.connect);
-            const visible = "mirror" in env ? await ontology.open(env.mirror as typeof env.connect) : connect;
+        lookup: async (_, { open, env }) => {
+            const connect = await open(env.connect);
+            const visible = "mirror" in env ? await open(env.mirror as typeof env.connect) : connect;
             const [account] = await visible.query(rows);
             if (!account?.access?.saved) return "no access";
             const directory = await connect.egress.open(account.access.saved).catch((error: unknown) => {
@@ -271,9 +271,9 @@ it.live("an installer can select one nested grant from a Connect account", () =>
                     lookup: {
                         imports: { api: s.egressReference() },
                         run: {
-                            javascript: `export async function lookup(_, {env, ontology}){
+                            javascript: `export async function lookup(_, { env, egress }){
                 if (Object.keys(env).join(",") !== "api") throw new Error("unexpected grant");
-                const remote = await ontology.egress.open(env.api);
+                const remote = await egress.open(env.api);
                 return (await remote.fetch("/api/me")).text();
             }`,
                         },

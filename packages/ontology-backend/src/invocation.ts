@@ -233,7 +233,7 @@ const prepare = (
     parameters: Values,
     handler: ModuleHandler,
     token: object,
-    parent?: ParentObject | null
+    snapshot?: { readonly parentObject: ParentObject | null }
 ) =>
     Effect.gen(function* () {
         const invocation = yield* CurrentInvocation;
@@ -347,7 +347,7 @@ const prepare = (
                 open: (ref: OntologyReference) => run(child(ref)),
             });
         };
-        const ontology = client(
+        const view = client(
             ir,
             (document, options) =>
                 lock.withPermits(1)(
@@ -367,8 +367,10 @@ const prepare = (
                 handler(parameters, {
                     ...handlerIdentity(context),
                     env,
-                    ontology,
-                    parentObject: invocation?.parentObject ?? parent ?? null,
+                    parentObject: invocation?.parentObject ?? snapshot?.parentObject ?? null,
+                    // Snapshot actions receive only the local query operation, even
+                    // when a JavaScript handler bypasses TypeScript's narrower type.
+                    ...(snapshot ? { query: view.query, effect: { query: view.effect.query } } : view),
                 }),
             catch: classify,
         });
@@ -380,12 +382,12 @@ export const executeModuleFunction = (
     read: InvocationRead,
     parameters: Values,
     handler: ModuleHandler,
-    parent?: ParentObject | null
+    snapshot?: { readonly parentObject: ParentObject | null }
 ) => {
     const token = {};
     return Effect.scoped(
         Effect.gen(function* () {
-            const value = yield* prepare(manifest, read, parameters, handler, token, parent);
+            const value = yield* prepare(manifest, read, parameters, handler, token, snapshot);
             if (Effect.isEffect(value))
                 return yield* Effect.mapError(
                     value as Effect.Effect<unknown, unknown, Scope.Scope>,

@@ -162,29 +162,29 @@ const fixture = () => {
             functions: {
                 direct: {
                     imports: { api: s.egressReference() },
-                    run: async (_, { env, ontology }) => {
+                    run: async (_, { open, egress, env }) => {
                         if (false) {
                             // @ts-expect-error A row grant never appears in env.
                             void env.saved;
                             // @ts-expect-error An egress grant cannot be opened as an ontology.
-                            await ontology.open(env.api);
+                            await open(env.api);
                         }
                         try {
-                            await ontology.egress.open({ ...env.api });
+                            await egress.open({ ...env.api });
                         } catch {
                             copied = true;
                         }
-                        leaked = await ontology.egress.open(env.api);
+                        leaked = await egress.open(env.api);
                         return (await leaked.fetch("/now")).text();
                     },
                 },
-                viaRecord: (_, { ontology, env }) =>
+                viaRecord: (_, { effect, env }) =>
                     Effect.gen(function* () {
                         // @ts-expect-error The other function owns the fixed grant.
                         if (env.api !== undefined) throw new Error("Unexpected fixed capability.");
-                        const [row] = yield* ontology.effect.query(read);
+                        const [row] = yield* effect.query(read);
                         if (!row) return "no row";
-                        const remote = yield* ontology.effect.egress.open(row.egress);
+                        const remote = yield* effect.egress.open(row.egress);
                         const res = yield* remote.fetch("/api/info?name=Ann%20A");
                         return yield* Effect.promise(() => res.text());
                     }),
@@ -677,8 +677,8 @@ it.live("a function follows the public reference path through a composition and 
         const handlers = makeImplementation(settings.ontology, {
             ...settings,
             functions: {
-                lookup: async (_, { ontology, env }) => {
-                    const documents = await ontology.open(env.library);
+                lookup: async (_, { open, env }) => {
+                    const documents = await open(env.library);
                     const [doc] = await documents.query(
                         queryBuilder<typeof library.Type>().from({ c: "Connection" })
                     );

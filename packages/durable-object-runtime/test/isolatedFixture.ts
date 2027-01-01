@@ -69,10 +69,12 @@ const api = provide(
     implementation(app, {
         imports: { directory },
         actionTypes: {
-            remember: ({ id }, { ontology, user }) =>
+            remember: ({ id }, ctx) =>
                 Effect.gen(function* () {
-                    const existing = yield* ontology.effect.query(notes);
-                    const label = user + "-" + add(existing.length, 1);
+                    if ("egress" in ctx || "open" in ctx || "egress" in ctx.effect || "open" in ctx.effect)
+                        throw new Error("Unexpected capability on a snapshot action");
+                    const existing = yield* ctx.effect.query(notes);
+                    const label = ctx.user + "-" + add(existing.length, 1);
                     return {
                         edits: [
                             { kind: "create" as const, objectType: "Note" as const, value: { id, label } },
@@ -86,8 +88,8 @@ const api = provide(
             counts: () => Stream.make(1, 2, 3),
             answer: {
                 imports: { model: s.egressReference() },
-                run: async function* (_, { ontology, env, user }) {
-                    const remote = await ontology.egress.open(env.model);
+                run: async function* (_, { egress, env, user }) {
+                    const remote = await egress.open(env.model);
                     const response = await remote.fetch("/api/stream");
                     const reader = response.body!.getReader();
                     const decoder = new TextDecoder();
@@ -102,8 +104,8 @@ const api = provide(
                     }
                 },
             },
-            lookup: async (_, { ontology, env, user }) => {
-                const remote = await ontology.open(env.directory);
+            lookup: async (_, { open, env, user }) => {
+                const remote = await open(env.directory);
                 const [record] = await remote.query(profile);
                 return user + " saw " + record?.id;
             },

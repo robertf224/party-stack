@@ -45,8 +45,11 @@ interface EffectView extends Api {
 }
 
 function bridge(body: string, dispatch: Callback) {
-    const { env, user, session, parentObject, ontology, operation, parameters } = wire.decode(body) as {
+    const { env, user, session, parentObject, ontology, operation, parameters, snapshot } = wire.decode(
+        body
+    ) as {
         env: Values;
+        snapshot?: true;
         user?: string | number;
         session: Values;
         parentObject: unknown;
@@ -121,7 +124,9 @@ function bridge(body: string, dispatch: Callback) {
     return {
         parameters,
         operation,
-        fn: { ...base, ontology: { ...root, effect: asEffect(root) } },
+        fn: snapshot
+            ? { ...base, query: root.query, effect: { query: root.effect.query } }
+            : { ...base, ...root, effect: asEffect(root) },
         next: Effect.tryPromise(() => call<WatchCommand>({ kind: "nextWatch" })),
         adapter: { ...base, definition: ontology, open: asEffect(root).open, egress: root.effect.egress },
     };

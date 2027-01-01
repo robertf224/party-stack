@@ -63,9 +63,9 @@ it.live(
                     functions: {
                         answer: {
                             imports: { model: s.egressReference() },
-                            run: async function* (_, { ontology, env }) {
+                            run: async function* (_, { egress, env }) {
                                 entered++;
-                                const model = await ontology.egress.open(env.model);
+                                const model = await egress.open(env.model);
                                 try {
                                     yield await (await model.fetch("/first")).text();
                                     yield "already computed";
@@ -75,9 +75,9 @@ it.live(
                                 }
                             },
                         },
-                        read: (_, { ontology }) =>
+                        read: (_, { effect }) =>
                             Stream.fromIterable([1, 2]).pipe(
-                                Stream.mapEffect(() => ontology.effect.query(query)),
+                                Stream.mapEffect(() => effect.query(query)),
                                 Stream.map((rows) => rows[0]?.id ?? ""),
                                 Stream.ensuring(
                                     Effect.sync(() => {

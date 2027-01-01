@@ -45,13 +45,9 @@ export function moduleAction(
         const parameters = yield* expressions.resolve;
         const grants = expressions.grants;
         grants?.read(action.parameters, parameters);
-        const output = yield* executeModuleFunction(
-            local,
-            (body) => body(tx),
-            parameters,
-            run,
-            (yield* CurrentInvocation)?.parentObject
-        ).pipe(
+        const output = yield* executeModuleFunction(local, (body) => body(tx), parameters, run, {
+            parentObject: (yield* CurrentInvocation)?.parentObject ?? null,
+        }).pipe(
             Effect.provideService(CurrentInvocation, undefined),
             Effect.flatMap((value) =>
                 Effect.try({ try: () => wire.decode(wire.encode(value)), catch: () => invalid() })

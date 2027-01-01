@@ -13,8 +13,8 @@ export default implementation(profile, {
     functions: {
         read: {
             imports: { api: s.egressReference() },
-            run: async ({ path }, { env, ontology }) => {
-                const client = await ontology.egress.open(env.api);
+            run: async ({ path }, { env, egress }) => {
+                const client = await egress.open(env.api);
                 return (await client.fetch(path)).text();
             },
         },

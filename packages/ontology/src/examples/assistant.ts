@@ -97,20 +97,20 @@ export default provide(
             }),
         },
         functions: {
-            lookup: async ({ topic }, { ontology }) => {
+            lookup: async ({ topic }, { query }) => {
                 const selected = queryBuilder<typeof chat.Type>()
                     .from({ a: "Article" })
                     .where(({ a }) => equals(a.id, topic))
                     .select(({ a }) => ({ text: a.text }));
-                const [article] = await ontology.query(selected);
+                const [article] = await query(selected);
                 return article?.text ?? "";
             },
             respond: {
                 imports: { model: s.egressReference() },
-                run: async function* (args, { env, ontology }) {
+                run: async function* (args, { env, egress }) {
                     // The model endpoint accepts a question and optional context
                     // as JSON, and streams UTF-8 text.
-                    const model = await ontology.egress.open(env.model);
+                    const model = await egress.open(env.model);
                     const response = await model.fetch("/reply", {
                         method: "POST",
                         body: JSON.stringify(args),
