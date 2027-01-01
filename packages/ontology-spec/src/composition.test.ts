@@ -3,6 +3,7 @@ import { board } from "./generate/parityFixture.js";
 import { createOntology } from "./program.js";
 import { coalesce, exprIr } from "./query/typed.js";
 import { hasDynamicReferences, referenceTargets } from "./utils/index.js";
+import { egressAuthority } from "./index.js";
 import {
     implementation,
     moduleSlots,
@@ -46,7 +47,7 @@ it("retains outstanding imports through nested and partial provision", () => {
         ["score", "editor"],
     ]);
     const editor = implementation(s.ontology({ id: "editor" }));
-    const directory = egress("https://public.example");
+    const directory = egressAuthority("https://public.example");
     // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
     // @ts-expect-error A declared ontology cannot be provided with an egress.
@@ -229,7 +230,11 @@ it("infers the public surface of a disjoint composition without copying action i
     expect(projects.actionTypes[0]!.program!.edits.length).toBe(1);
     expect(app.ontology).toEqual(compose({ id: "app", imports: { events, projects } }).ontology);
     expect(() => compose({ id: "bad", imports: { a: projects, b: projects } })).toThrow(/Ambiguous/);
-    expect(() => compose({ id: "bad", imports: { home } })).toThrow(/context/);
+    const tenant = s.ontology({ id: "tenant", context: { type: s.struct({ tenant: s.string() }) } });
+    expect(compose({ id: "both", imports: { home, tenant } }).ontology.context).toEqual(home.context);
+    expect(() => compose({ id: "bad", imports: { home, events } })).toThrow(/context/);
+    const other = s.ontology({ id: "other", context: { type: s.struct({ tenant: s.integer() }) } });
+    expect(() => compose({ id: "bad", imports: { home, other } })).toThrow(/context/);
     expect(() => compose({ id: "bad", imports: {} })).toThrow(/import/);
 });
 

@@ -4,9 +4,10 @@ import {
     moduleReference,
     proxy,
     egress,
+    egressAuthority,
     schema as s,
     provide,
-    type EgressBinding,
+    type EgressInput,
     type Expression,
     type ModuleInterface,
 } from "@party-stack/ontology-spec";
@@ -56,7 +57,7 @@ const definition = mod({
     build({ directory, model, enabled, retries, administrator, label }) {
         expectTypeOf(administrator).toEqualTypeOf<{ group: number; role: "author" | "viewer" }>();
         expectTypeOf(label).toEqualTypeOf<string | undefined>();
-        expectTypeOf(model).toEqualTypeOf<EgressBinding>();
+        expectTypeOf(model).toEqualTypeOf<EgressInput>();
         return { accounts: directory, selected: administrator, preview: enabled && retries > 0, chat: model };
     },
 });
@@ -153,6 +154,13 @@ test("installation policies reference canonical IR without becoming ontology pro
         s.objectType({ primaryKey: "id", properties: { id: s.string(), check: library.imports.manage } });
     }
 });
+test("runtime instance signatures cannot manufacture authority from a use handle", () => {
+    expect(() =>
+        // @ts-expect-error Only installation inputs can receive an issuer.
+        mod({ imports: { api: s.egressAuthorityReference() }, exports: { directory: accounts } })
+    ).toThrow(/installation/);
+});
+
 test("reject incompatible values, resources and forged installation descriptors", () => {
     const copy = JSON.parse(JSON.stringify(definition.ir)) as ModuleInterface;
     for (const patch of [
@@ -269,7 +277,7 @@ test("a registry can inspect and install a published implementation with no acce
     expect(shape.imports.map(({ name, type }) => [name, type.kind])).toEqual([
         ["clock", "egressReference"],
         ["directory", "ontologyReference"],
-        ["profile", "egressReference"],
+        ["profile", "egressAuthorityReference"],
         ["remote", "egressReference"],
         ["room", "ontologyReference"],
     ]);
@@ -280,10 +288,13 @@ test("a registry can inspect and install a published implementation with no acce
         ...bindings,
         directory,
         room: implementation(s.ontology({ id: "room" })),
-        profile: egress("https://people.example"),
+        profile: egressAuthority("https://people.example"),
     };
     const plain = JSON.parse(JSON.stringify(shape)) as ModuleInterface;
     expect(checkModuleInputs(plain, providers).directory).toBe(directory);
+    expect(() =>
+        checkModuleInputs(plain, { ...providers, profile: egress("https://people.example") })
+    ).toThrow(/authority/);
     const incompatible = { ...providers, directory: implementation(accounts, { version: "2.0.0" }) };
     expect(() => checkModuleInputs(plain, incompatible)).toThrow(/version/);
     expect(() => build(provide(implementation({ release }), incompatible))).toThrow(/version/);

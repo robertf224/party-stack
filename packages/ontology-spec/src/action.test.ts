@@ -25,7 +25,7 @@ test("JavaScript action modes infer the contract and expose only their phase's i
                     run: async ({ ticket }, ctx) => {
                         expectTypeOf(ticket).toEqualTypeOf<string>();
                         // @ts-expect-error an atomic action cannot send HTTP before commit
-                        await ctx.env.alerts.fetch("/");
+                        await (await ctx.egress.open(ctx.env.alerts)).fetch("/");
                         // @ts-expect-error waiting would span a commit
                         await ctx.waitFor(async () => true, { timeoutMs: 10 });
                         await ctx.transaction(async (tx) => {
@@ -42,12 +42,14 @@ test("JavaScript action modes infer the contract and expose only their phase's i
                         ctx.afterCommit(ticket);
                         return true;
                     },
-                    afterCommit: async (data, { env, transaction }) => {
+                    afterCommit: async (data, { env, transaction, egress }) => {
                         // @ts-expect-error post-commit cleanup cannot change stored state
                         await transaction((tx) => tx.delete("Ticket", "id"));
-                        await env.alerts.fetch("/sent", { method: "POST", body: String(data) });
+                        await (
+                            await egress.open(env.alerts)
+                        ).fetch("/sent", { method: "POST", body: String(data) });
                         // @ts-expect-error no such declared service
-                        await env.other.fetch("/");
+                        await (await egress.open(env.other)).fetch("/");
                     },
                 },
                 post: {
@@ -55,13 +57,17 @@ test("JavaScript action modes infer the contract and expose only their phase's i
                     imports: { api: s.egressReference() },
                     run: async ({ ticket }, ctx) => {
                         // @ts-expect-error another handler's grant is never implicit
-                        await ctx.env.alerts.fetch("/");
+                        await (await ctx.egress.open(ctx.env.alerts)).fetch("/");
                         // @ts-expect-error no commit hook for effects
                         ctx.afterCommit("done");
                         await ctx.waitFor(async (tx) => !!(await tx.get("Ticket", ticket)), {
                             timeoutMs: 10,
                         });
-                        return (await ctx.env.api.fetch("/ticket", { method: "POST", body: ticket })).text();
+                        return (
+                            await (
+                                await ctx.egress.open(ctx.env.api)
+                            ).fetch("/ticket", { method: "POST", body: ticket })
+                        ).text();
                     },
                 },
                 edit: ({ ticket }) => ({ edits: [{ kind: "delete", objectType: "Ticket", key: ticket }] }),

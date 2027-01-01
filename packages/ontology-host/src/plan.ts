@@ -64,6 +64,7 @@ export interface PlannedModule {
                 readonly node: string;
                 readonly via: "reference" | "import" | "lexical";
                 readonly module?: ReleaseNode["imports"][string]["module"];
+                readonly source?: ReleaseNode["imports"][string]["source"];
                 readonly output?: string | undefined;
             }
         >
@@ -169,6 +170,7 @@ export function describePlan(
                     name,
                     {
                         node: link.target,
+                        ...(link.source && { source: link.source }),
                         ...(link.module && { module: link.module, output: link.output }),
                         via: link.scope
                             ? ("lexical" as const)

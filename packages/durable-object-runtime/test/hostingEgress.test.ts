@@ -2,6 +2,7 @@ import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backe
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { CurrentInvocation } from "@party-stack/ontology-host/projection";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     schema as s,
     adapter,
@@ -20,7 +21,7 @@ import { api, imports, inventory, release, vault, audit } from "./egressFixture.
 import type { HostedEgress } from "./hosted.js";
 
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
-const saved = egress("https://profiles.example", { pathPrefix: "/api", webSocket: true });
+const saved = egressAuthority("https://profiles.example", { pathPrefix: "/api", webSocket: true });
 const directory = egress("https://profiles.example", { pathPrefix: "/api", methods: ["POST"] });
 const module = provide(
     provide(

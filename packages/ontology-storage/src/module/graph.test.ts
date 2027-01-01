@@ -1,7 +1,7 @@
 import {
     adapter,
     egress,
-    type EgressBinding,
+    type EgressInput,
     implementation,
     exportedOntology,
     provide,
@@ -416,7 +416,7 @@ test("assembly checks egress and ontology requirements before constructing expor
     const importer = module({
         imports: { network: s.egressReference(), directory: api },
         build({ network, directory }) {
-            expectTypeOf(network).toEqualTypeOf<EgressBinding>();
+            expectTypeOf(network).toEqualTypeOf<EgressInput>();
             built++;
             return {
                 directory,

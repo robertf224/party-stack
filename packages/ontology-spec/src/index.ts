@@ -30,6 +30,8 @@ export * from "./composition.js";
 export { componentSchema } from "./combine.js";
 export {
     egress,
+    egressAuthority,
+    type EgressAuthority,
     type HttpExchange,
     type HttpEvent,
     type HttpRequest,

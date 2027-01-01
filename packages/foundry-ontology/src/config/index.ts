@@ -15,7 +15,7 @@ import type { ReleaseGraph } from "@party-stack/ontology-storage/module";
 export { draftFoundryObjectPolicy, type FoundryObjectPolicyPlan } from "./objectPolicies.js";
 export type { FoundryAutomationPlan } from "./automations.js";
 export { draftFoundryMonitor } from "../automate/monitor.js";
-export type { FoundryDeployment, FoundrySource } from "./plan.js";
+export { foundrySources, type FoundryDeployment, type FoundrySource } from "./plan.js";
 
 const DEFAULT_FOUNDRY_SCOPES = [
     "api:use-ontologies-read",

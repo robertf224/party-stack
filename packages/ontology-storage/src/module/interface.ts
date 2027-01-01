@@ -51,6 +51,7 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
     function fields(ports: ModuleRequirements) {
         return Object.entries(ports).map(([name, field]): ModuleField => {
             const base = { name, displayName: name };
+            if ("resource" in field) return { ...base, type: { kind: field.resource } };
             if ("type" in field) {
                 // Installation policies use the existing Expression IR. Only the
                 // reachable declarations enter the installer's portable schema.
@@ -107,9 +108,10 @@ export function releaseInterface(input: ModuleRelease): ModuleInterface {
     const { manifest } = release;
     const { ontology } = manifest;
     if (!ontology.id) throw new TypeError("Publishing a contract requires an ontology ID.");
-    const { slots, egress, targets } = moduleSlots({ release });
+    const { slots, egress, properties, targets } = moduleSlots({ release });
     const imports = [...slots].sort().map((name): ModuleField => {
         const base = { name, displayName: name };
+        if (properties.has(name)) return { ...base, type: { kind: "egressAuthorityReference" } };
         if (egress.has(name)) return { ...base, type: Type.egressReference(name) };
         const entry = Object.hasOwn(manifest.imports ?? {}, name) ? manifest.imports![name] : undefined;
         const id = entry?.type?.value.ontology ?? entry?.object?.id ?? (targets.has(name) ? name : undefined);
@@ -150,7 +152,7 @@ const port = Schema.Struct({
     name,
     displayName: Schema.String,
     description: Schema.optional(Schema.String),
-    type: TypeDefSchema,
+    type: Schema.Union([TypeDefSchema, Schema.Struct({ kind: Schema.Literal("egressAuthorityReference") })]),
     contract: Schema.optional(name),
     range: Schema.optional(versionRange),
 });
@@ -206,7 +208,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         if (kind !== "string" && kind !== "integer") throw new TypeError("Invalid module object key.");
     }
     const types = new Map(scope.types.map((t) => [t.name, t.type]));
-    const values: ModuleField[] = [];
+    const values: (ModuleField & { type: TypeDef })[] = [];
     for (const field of fields) {
         if (names.has(field.name)) throw new TypeError("Duplicate module field " + field.name);
         names.add(field.name);
@@ -232,7 +234,12 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
             )
                 throw new TypeError("Mismatched module interface.");
         } else if (field.output !== undefined) throw new TypeError("An output name requires a module.");
-        if (type.kind === "ontologyReference" || type.kind === "egressReference") continue;
+        if (
+            type.kind === "ontologyReference" ||
+            type.kind === "egressReference" ||
+            type.kind === "egressAuthorityReference"
+        )
+            continue;
         if (
             [...handleTypes(type, types)].some(
                 (t) =>
@@ -242,7 +249,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
             )
         )
             throw new TypeError("Declare each capability as its own module field.");
-        values.push(field);
+        values.push({ ...field, type });
     }
     const verify = Schema.decodeUnknownOption(Schema.toType(compileEffectStruct(scope, values)), {
         onExcessProperty: "error",
@@ -264,7 +271,11 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
                 throw new TypeError("Missing module " + label + " " + name);
             }
             const item = (input as Record<string, unknown>)[name];
-            if (type.kind === "egressReference" || type.kind === "ontologyReference")
+            if (
+                type.kind === "egressReference" ||
+                type.kind === "ontologyReference" ||
+                type.kind === "egressAuthorityReference"
+            )
                 resources.push(resource(field, item));
             else data[name] = item;
         }
@@ -275,6 +286,18 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
         return { values, resources };
     };
     return { fields, bind };
+}
+
+/** Instance activation can borrow an issued handle. Only the installer can
+ * supply authority to mint grants. Apply the same check to serialized graphs. */
+export function instanceFields(ir: ModuleInterface) {
+    const decoded = moduleFields(ir, "imports");
+    for (const field of decoded.fields) {
+        if (field.module) throw new TypeError("A runtime input must be a value or handle.");
+        if (field.type.kind === "egressAuthorityReference")
+            throw new TypeError("Only installation can grant egress authority.");
+    }
+    return decoded;
 }
 
 /** Runtime modules have one typed input environment and one or more
@@ -304,8 +327,7 @@ export function moduleOutputs(ir: ModuleInterface) {
         });
     }
     if (!outputs.size) throw new TypeError("A runtime module must export at least one ontology.");
-    if (moduleFields(ir, "imports").fields.some((f) => f.module))
-        throw new TypeError("A runtime input must be a value or handle.");
+    instanceFields(ir);
     return outputs;
 }
 

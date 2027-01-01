@@ -3,6 +3,7 @@ import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     adapter,
     moduleReference,
@@ -212,7 +213,7 @@ it("Connect logs in and signs requests in an isolated worker with only the insta
                         ...p,
                         egress: {
                             version: "1",
-                            allow: ["https://id.example"],
+                            allow: [egressAuthority("https://id.example", { methods: ["GET", "POST"] })],
                             fetch: (req: Request) =>
                                 Effect.gen(function* () {
                                     const { pathname } = new URL(req.url);
@@ -414,7 +415,7 @@ it("a separately installed connector discovers a definition through a scoped gra
                 Platform.layer(MemoryRuntime.layer, {
                     egress: {
                         version: "1",
-                        allow: ["https://remote.example"],
+                        allow: [egressAuthority("https://remote.example")],
                         fetch: (req) =>
                             Effect.sync(() => {
                                 const path = new URL(req.url).pathname;
@@ -468,7 +469,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
         }),
     });
     const graph = build(
-        provide(implementation(app), { profile, network: egress("https://remote.example/users") })
+        provide(implementation(app), { profile, network: egressAuthority("https://remote.example/users") })
     );
     await Effect.runPromise(
         Effect.gen(function* () {
@@ -520,7 +521,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
                 Platform.layer(MemoryRuntime.layer, {
                     egress: {
                         version: "1",
-                        allow: ["https://remote.example"],
+                        allow: [egressAuthority("https://remote.example")],
                         fetch: (req) =>
                             Effect.sync(() => {
                                 calls.push(req.url);

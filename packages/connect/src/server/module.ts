@@ -1,3 +1,4 @@
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     implementation,
     provide,
@@ -459,7 +460,7 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
                 throw new TypeError("Missing protocol for egress " + name + ".");
             return [
                 name,
-                egress(instance.instanceUrl, {
+                egressAuthority(instance.instanceUrl, {
                     methods: grant.methods,
                     pathPrefix: grant.pathPrefix,
                     webSocket: grant.webSocket,

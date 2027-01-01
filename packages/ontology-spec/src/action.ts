@@ -1,7 +1,7 @@
-import type { EgressMethod } from "./egress.js";
+import type { FunctionOntologyClient } from "./client.js";
 import type { Expression } from "./ir/index.js";
 import type { ObjectOf, OntologyDefinition, PrimaryKeyOf } from "./model.js";
-import type { Encrypted } from "./utils/values.js";
+import type { EgressReference, Encrypted } from "./utils/values.js";
 
 export type RowKey = string | number;
 export type RowScalar =
@@ -78,21 +78,9 @@ export interface StateContext<
         encrypt<T>(value: T): Promise<Encrypted<T>>;
         decrypt<T>(handle: Encrypted<T>): Promise<T>;
     };
-    readonly env: Readonly<
-        Record<
-            Slot,
-            {
-                fetch(
-                    path: string,
-                    init?: {
-                        method?: EgressMethod;
-                        headers?: HeadersInit;
-                        body?: string;
-                    }
-                ): Promise<Response>;
-            }
-        >
-    >;
+    /** Fixed imports and policy-visible object properties use the same client. */
+    readonly env: { readonly [K in Slot]: EgressReference<K> };
+    readonly egress: FunctionOntologyClient<O>["egress"];
 }
 export interface StateActionContext<
     O extends OntologyDefinition = OntologyDefinition,

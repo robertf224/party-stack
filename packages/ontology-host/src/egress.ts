@@ -1,7 +1,9 @@
+import { queryData } from "@party-stack/ontology-backend";
 import { egressRequest, egressResponse, egressUrl } from "@party-stack/ontology-backend/egress";
 import { outboundHandler, type FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import { egress, egressMethods, permitsEgress } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
+import { sub, selectField, field, literal, eq } from "@party-stack/ontology-spec/query/ir";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
 import { nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
@@ -12,6 +14,7 @@ import type { BackendError } from "@party-stack/ontology-backend";
 import type {
     HttpDispatch,
     OpenEgress,
+    OntologyView,
     OpenedEgress,
     ReferenceSnapshot,
 } from "@party-stack/ontology-backend/owned";
@@ -43,22 +46,29 @@ export function platformEgress(network?: PlatformEgress) {
         const origin = typeof permission === "string" ? permission : permission.origin;
         if (typeof origin !== "string" || new URL(origin).origin !== origin)
             throw new TypeError("Expected a canonical HTTPS origin.");
-        if (typeof permission === "string") return egress(origin, { methods: egressMethods });
+        if (typeof permission === "string")
+            return { grant: egress(origin, { methods: egressMethods }), delegation: false };
         if (!Array.isArray(permission.methods) || typeof permission.pathPrefix !== "string")
             throw new TypeError("Expected an explicit egress boundary.");
-        return egress(origin, {
-            methods: permission.methods as readonly EgressMethod[],
-            pathPrefix: permission.pathPrefix,
-            webSocket: permission.webSocket,
-        });
+        return {
+            delegation: permission.delegation === true,
+            grant: egress(origin, {
+                methods: permission.methods as readonly EgressMethod[],
+                pathPrefix: permission.pathPrefix,
+                webSocket: permission.webSocket,
+            }),
+        };
     });
     const createWebSocket = network?.createWebSocket?.bind(network);
     const fetch: NonNullable<PlatformEgress["fetch"]> =
         network?.fetch?.bind(network) ?? ((request) => Effect.tryPromise(() => globalThis.fetch(request)));
     return {
         version: network?.version ?? "https/1",
-        permits: (edge: EgressBinding) =>
-            (!edge.webSocket || !!createWebSocket) && grants.some((grant) => permitsEgress(grant, edge)),
+        permits: (edge: EgressBinding & { readonly reference?: "policy" }) =>
+            (!edge.webSocket || !!createWebSocket) &&
+            grants.some(
+                ({ grant, delegation }) => (!edge.reference || delegation) && permitsEgress(grant, edge)
+            ),
         fetch,
         createWebSocket,
     };
@@ -149,6 +159,39 @@ export type EgressCheck = (
     snapshot?: ReferenceSnapshot
 ) => Effect.Effect<void, BackendError>;
 
+/** Only the selector is part of the release. Resolve the current grant
+ * under the caller on the same public surface used by an ordinary query.
+ * In particular, a selected provider never becomes a general ontology import. */
+export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
+    view: OntologyView,
+    source: NonNullable<ReleaseNode["imports"][string]["source"]>
+) {
+    const object = view.ir.objectTypes.find((o) => o.name === source.objectType);
+    if (!object || !view.egress || !object.properties.some((p) => p.name === source.property))
+        return yield* denied();
+    const selected = yield* queryData(view.backend, {
+        select: [
+            sub("rows", {
+                from: { source: { objectType: object.name }, binding: "owner" },
+                where: eq(field("owner", object.primaryKey), literal(source.primaryKey)),
+                select: [selectField("grant", field("owner", source.property))],
+            }),
+        ],
+    });
+    const rows = selected.rows;
+    if (!Array.isArray(rows) || rows.length !== 1) return yield* denied();
+    const grant = yield* Schema.decodeUnknownEffect(SourcedEgressReference)(rows[0]?.grant).pipe(
+        Effect.mapError(denied)
+    );
+    if (
+        grant.source.objectType !== source.objectType ||
+        grant.source.primaryKey !== source.primaryKey ||
+        grant.source.property !== source.property
+    )
+        return yield* denied();
+    return yield* view.egress.open(grant);
+});
+
 /** A wake carries no connection to the opening caller. Its authority is
  * checked by the hosted projection and the issuer's policy. */
 export function backgroundEgress(
@@ -156,11 +199,12 @@ export function backgroundEgress(
     node: ReleaseNode,
     deployment: InstanceRequest["deployment"],
     network: Transport,
-    admit: Admission
+    admit: Admission,
+    selections: Readonly<Record<string, (user: string | number) => ReturnType<OpenEgress>>>
 ) {
-    if (!node.egress) return;
-    return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) =>
-        bindEgress(
+    if (!node.egress && !Object.keys(selections).length) return;
+    return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) => {
+        const egress = bindEgress(
             nodeId,
             node,
             deployment,
@@ -171,6 +215,11 @@ export function backgroundEgress(
             verify,
             () => Effect.fail(denied())
         );
+        const selected = Object.fromEntries(
+            Object.entries(selections).map(([slot, resolve]) => [slot, resolve(user)])
+        );
+        return { ...egress, fixed: Object.freeze({ ...egress.fixed, ...selected }) };
+    };
 }
 
 /** Pin the destinations an unfinished call could reach. Unrelated ambient
@@ -181,13 +230,15 @@ export function functionDestinations(
     manifest: ReleaseManifest,
     deployment: InstanceRequest["deployment"]
 ) {
-    if (!node.egress) return;
-    const edges = Object.entries(node.egress).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const edges = Object.entries(node.egress ?? {});
+    const properties = Object.entries(node.imports).filter(([, edge]) => edge.source);
+    if (!edges.length && !properties.length) return;
     const result: Record<string, string> = Object.create(null);
     for (const [name, fn] of Object.entries(manifest.implementation?.functions ?? {})) {
-        const targets = edges.flatMap(([slot, edge]) =>
-            edge.reference || fn.egress?.includes(slot) ? [[slot, edge, deployment.egress]] : []
-        );
+        const targets = [...edges, ...properties]
+            .filter(([slot, edge]) => edge.reference || fn.egress?.includes(slot))
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([slot, edge]) => [slot, edge, deployment.egress]);
         if (targets.length) result[name] = identity(targets);
     }
     return result;

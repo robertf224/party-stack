@@ -24,6 +24,8 @@ export interface PlatformEgress {
               readonly methods: readonly string[];
               readonly pathPrefix: string;
               readonly webSocket?: boolean;
+              /** Permit reviewed deployments to issue scoped grants to other code. */
+              readonly delegation?: true;
           }
     )[];
     /** Required for custom transports. Change this when transport semantics change. */
@@ -112,6 +114,9 @@ export class Platform extends Context.Service<
                                               methods: Object.freeze([...permission.methods]),
                                               pathPrefix: permission.pathPrefix,
                                               webSocket: permission.webSocket,
+                                              ...(permission.delegation === true && {
+                                                  delegation: true as const,
+                                              }),
                                           })
                                 )
                             ),

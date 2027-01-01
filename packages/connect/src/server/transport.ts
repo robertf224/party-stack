@@ -34,7 +34,7 @@ export function serviceTransport(
             init: { headers?: HeadersInit; method?: "GET" | "POST"; body?: string }
         ) => {
             if (!url.href.startsWith(prefix + "/") || !api.env[slot]) throw invalid();
-            return api.env[slot].fetch(url.pathname + url.search, init);
+            return (await api.egress.open(api.env[slot])).fetch(url.pathname + url.search, init);
         };
         const fetch: typeof globalThis.fetch = async (input, init) => {
             const request = new Request(input, init);

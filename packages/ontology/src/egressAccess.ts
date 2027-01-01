@@ -7,7 +7,7 @@ import { module } from "@party-stack/ontology-storage/module";
  * themselves. Reviewers can see and decide requests without receiving the
  * grant. Revocation removes the request so another approval needs a new one. */
 export const egressAccessModule = module({
-    imports: { reviewers: s.list(s.string()), destination: s.egressReference() },
+    imports: { reviewers: s.list(s.string()), destination: s.egressAuthorityReference() },
     build({ reviewers, destination }) {
         if (!reviewers.length) throw new TypeError("Provide at least one egress reviewer.");
         const reviewer = q.inArray(q.user(), q.literal(reviewers));

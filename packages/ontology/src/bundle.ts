@@ -32,7 +32,7 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["implementation", "owned", "provide"].includes(node.getExpression().getText())
+            ["implementation", "owned", "provide", "fromProperty"].includes(node.getExpression().getText())
         )
             node = node.getArguments()[node.getExpression().getText() === "implementation" ? 1 : 0];
         else if (
@@ -242,7 +242,7 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                     continue;
                 }
             }
-            if (["implementation", "owned", "provide"].includes(callee))
+            if (["implementation", "owned", "provide", "fromProperty"].includes(callee))
                 node = args[callee === "implementation" ? 1 : 0];
             else break;
         } else if (
@@ -563,6 +563,14 @@ const packageNode = Effect.fnUntraced(function* (
                         },
                     };
                 } else bindings[slot] = provider;
+                continue;
+            }
+            if ("provider" in provider) {
+                const target = provider.provider;
+                bindings[slot] =
+                    "lexical" in target || "manifest" in target
+                        ? provider
+                        : { ...provider, provider: yield* packageNode(entry, target, [...route, slot]) };
                 continue;
             }
             if ("lexical" in provider || "manifest" in provider || "signature" in provider) {

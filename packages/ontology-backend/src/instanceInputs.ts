@@ -39,6 +39,7 @@ function compile(declaration: ModuleInterface) {
     const version = moduleFingerprint(declaration);
     function parse(input: unknown) {
         const { values, resources: handles } = bind(input, ({ name, type }, value) => {
+            if (type.kind !== "ontologyReference" && type.kind !== "egressReference") throw invalid();
             const ref =
                 type.kind === "ontologyReference"
                     ? Schema.decodeUnknownSync(SourcedOntologyReference)(value)

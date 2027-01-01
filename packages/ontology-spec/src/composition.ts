@@ -1,6 +1,12 @@
 export { moduleReference } from "./author.js";
 import { combineImplementations } from "./combine.js";
-import { declaredEgress, fixedEgress, type EgressBinding, type EgressRequirement } from "./egress.js";
+import {
+    declaredEgress,
+    fixedEgress,
+    type EgressBinding,
+    type EgressAuthority,
+    type EgressRequirement,
+} from "./egress.js";
 import {
     linkTypeId,
     validate,
@@ -21,7 +27,7 @@ import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel, Value } from "./author.js";
 import type { ModuleEnvironment } from "./client.js";
-import type { OntologyDefinition } from "./model.js";
+import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
 import type { ProvidedInputs } from "./utils/moduleInputs.js";
 import type { OntologyReference, EgressReference } from "./utils/values.js";
 
@@ -377,27 +383,33 @@ declare const expectedOntology: unique symbol;
 type ExpressionInput = { readonly type: "Expression"; readonly optional?: boolean };
 /** Build-time resource slots bind a provider. Ordinary fields contain their
  * decoded values. A stored handle is never itself an installation grant. */
+type NetworkResource = { readonly resource: "egressAuthorityReference" };
 export type ModuleRequirements = Readonly<
-    Record<string, ModuleContract | EgressRequirement | Value | ModuleOutput | ExpressionInput>
+    Record<
+        string,
+        ModuleContract | EgressRequirement | Value | ModuleOutput | ExpressionInput | NetworkResource
+    >
 >;
 type Resource<T> = T extends ModuleContract
     ? ContractIR<T>
     : T extends { target: infer U extends OntologyIR }
       ? U
       : never;
-type Argument<T> = T extends ExpressionInput
-    ? T extends { optional: true }
-        ? Expression | undefined
-        : Expression
-    : T extends ModuleOutput
-      ? ModuleProvider
-      : T extends { ir: { kind: "egressReference" } }
-        ? EgressBinding
-        : T extends ModuleContract | { ir: { kind: "ontologyReference" } }
-          ? ModuleProvider
-          : T extends Value
-            ? T["Type"]
-            : never;
+type Argument<T> = T extends NetworkResource
+    ? EgressAuthority
+    : T extends ExpressionInput
+      ? T extends { optional: true }
+          ? Expression | undefined
+          : Expression
+      : T extends ModuleOutput
+        ? ModuleProvider
+        : T extends { ir: { kind: "egressReference" } }
+          ? EgressInput
+          : T extends ModuleContract | { ir: { kind: "ontologyReference" } }
+            ? ModuleProvider
+            : T extends Value
+              ? T["Type"]
+              : never;
 export type ModuleArguments<I extends ModuleRequirements> = ProvidedInputs<{
     [K in keyof I]: Argument<I[K]>;
 }>;
@@ -418,7 +430,9 @@ type CheckedInput<T> =
 export type ModuleInputs<I extends ModuleRequirements> = {
     readonly [K in keyof I]: CheckedInput<I[K]>;
 };
-export interface ModuleField extends FieldDef {
+export type ModuleType = TypeDef | { readonly kind: "egressAuthorityReference" };
+export interface ModuleField extends Omit<FieldDef, "type"> {
+    readonly type: ModuleType;
     /** A string target requires only the logical ID. A full declaration pins the schema as well. */
     readonly contract?: string;
     readonly range?: string;
@@ -584,8 +598,8 @@ function combinedOntology(
     const sources = slots.map((slot) => {
         const contract = imports[slot]!;
         const ir = "ontology" in contract ? contract.ontology : contract;
-        if (ir.context || ir.policy?.actions?.some((rule) => rule.bind?.length))
-            throw new TypeError("Specify the composed ontology for context or action bindings on " + slot);
+        if (ir.policy?.actions?.some((rule) => rule.bind?.length))
+            throw new TypeError("Specify the composed ontology for action bindings on " + slot);
         const api = exportedOntology(ir);
         return Object.hasOwn(aliases, slot) ? aliasSurface(api, aliases[slot]!) : api;
     });
@@ -599,6 +613,9 @@ function combinedOntology(
         return items;
     }
     const byName = (item: { name: string }) => item.name;
+    const context = sources[0]!.context;
+    if (sources.some((source) => JSON.stringify(source.context) !== JSON.stringify(context)))
+        throw new TypeError("Specify the composed ontology for different session contexts.");
     const users = sources.flatMap(({ user }) => (user ? [user] : []));
     const user =
         users.find(
@@ -619,6 +636,7 @@ function combinedOntology(
     return exportedOntology({
         id,
         ...(user && { user }),
+        ...(context && { context }),
         types: unique(
             sources.flatMap((ir) => ir.types),
             byName
@@ -693,7 +711,34 @@ export type ModuleNode = (
         /** Captured dependencies of views. These are never in a handler's imports. */
         readonly locals?: Readonly<Record<string, ModuleNode | ModuleRelease>>;
     };
-export type ModuleBinding = ModuleProvider | EgressBinding;
+/** An installation can defer a handler dependency to a public property.
+ * Store the selection, never the grant, user, or credential resolved from it. */
+export interface PropertyDependency {
+    readonly provider: Exclude<ModuleProvider, ModuleOutput>;
+    readonly source: NonNullable<OntologyReference["source"]>;
+}
+export type EgressInput = EgressBinding | PropertyDependency;
+type NetworkProperties<T> = string extends keyof T
+    ? string
+    : {
+          [K in keyof T]-?: NonNullable<T[K]> extends EgressReference ? K : never;
+      }[keyof T] &
+          string;
+type ModelFor<M> = Model<M extends ModuleRelease<infer IR> ? IR : SelectionFor<M>>;
+export function fromProperty<
+    const M extends PropertyDependency["provider"],
+    const N extends Keys<ModelFor<M>["objectTypes"]>,
+>(
+    provider: M,
+    source: {
+        readonly objectType: N;
+        readonly primaryKey: PrimaryKeyOf<ModelFor<M>, NoInfer<N>> & (string | number);
+        readonly property: NetworkProperties<ModelFor<M>["objectTypes"][NoInfer<N>]["properties"]>;
+    }
+): PropertyDependency {
+    return immutableDefinition({ provider, source });
+}
+export type ModuleBinding = ModuleProvider | EgressInput;
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
 
 /** Only a named export can supply the ID of an otherwise anonymous adapter. */
@@ -818,11 +863,11 @@ type PropertyBinding<M, K> = M extends { readonly ontology: infer O }
     ? string extends EgressReferenceTargets<O>
         ? ModuleBinding
         : K extends EgressReferenceTargets<O>
-          ? EgressBinding
+          ? EgressAuthority
           : ModuleProvider
     : ModuleBinding;
 type BindingFor<M, K> = K extends EgressParameters<M> | FixedSlots<M>
-    ? EgressBinding
+    ? EgressInput
     : M extends { readonly imports: infer I }
       ? K extends keyof I
           ? ModuleProvider
@@ -853,11 +898,17 @@ type CheckedBindings<M, B> = B & {
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("origin" in value || "lexical" in value || "signature" in value);
+        !("origin" in value || "provider" in value || "lexical" in value || "signature" in value);
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
         if (fixed(value) && !targets.has(name) && !names.has(value)) names.set(value, name);
+    }
+    // A property dependency uses the same instance as a sibling import.
+    for (const name of Object.keys(supplied).sort()) {
+        const value = supplied[name]!;
+        if ("provider" in value && fixed(value.provider) && !names.has(value.provider))
+            names.set(value.provider, name);
     }
     // Two projected exports can share an underlying instance even when the
     // underlying authority is private. A plain binding map and two different
@@ -884,6 +935,12 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
         localNames.set(source, name);
     }
     const visit = (value: ModuleBinding, owner: ModuleNode, name: string): ModuleBinding => {
+        if ("provider" in value) {
+            const provider = visit(value.provider, owner, name);
+            if ("provider" in provider || "origin" in provider || "signature" in provider)
+                throw new TypeError("Expected an ontology property provider.");
+            return provider === value.provider ? value : { ...value, provider };
+        }
         if (!fixed(value)) return value;
         const slot = names.get(value);
         const local = localNames.get(value);
@@ -971,11 +1028,16 @@ export function provide(
         );
     const configured = remaining ? { ...module, parameters: remaining } : module;
     if (remaining && !Object.keys(remaining).length) Reflect.deleteProperty(configured, "parameters");
-    const { slots, egress } = moduleSlots(configured);
+    const { slots, egress, properties } = moduleSlots(configured);
     for (const slot of Object.keys(bindings)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
-        if (egress.has(slot) !== "origin" in bindings[slot]!)
+        const binding = bindings[slot]!;
+        if ("provider" in binding && properties.has(slot))
+            throw new TypeError("A selected grant cannot issue new grants.");
+        if (egress.has(slot) !== ("origin" in binding || "provider" in binding))
             throw new TypeError("Wrong binding kind for " + slot + ".");
+        if (properties.has(slot) !== ("delegation" in binding && binding.delegation === true))
+            throw new TypeError("An issuing property requires egressAuthority at " + slot + ".");
         if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
     }
     return immutableDefinition({
@@ -1103,7 +1165,8 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (!supplied) paths.push([...path, slot]);
-            else if (!("origin" in supplied)) visit(supplied, [...path, slot]);
+            else if (!("origin" in supplied))
+                visit("provider" in supplied ? supplied.provider : supplied, [...path, slot]);
         }
         active.delete(node);
     }

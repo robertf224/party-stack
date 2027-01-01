@@ -4,10 +4,10 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 export { guestEgress, guestAction } from "@party-stack/ontology-storage/module";
+import { guestNetwork, type GuestSend } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Scope, Stream, Schema } from "effect";
+import { Effect, Scope, Stream } from "effect";
 import { backendFor, discover, type AdapterResult } from "./adapterResult.js";
-import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";
 import { guestWatches, type WatchCommand } from "./watchGroup.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type {
@@ -15,20 +15,18 @@ import type {
     EgressRequest,
     EffectEgressClient,
     EffectEgressSocket,
-    EgressSocket,
     QueryDocument,
     OntologyIR,
 } from "@party-stack/ontology-spec";
 
 type Values = Record<string, unknown>;
-type Callback = (message: string, upload?: ReadableStream<Uint8Array>) => Promise<string | Response>;
+type Callback = GuestSend;
 type Run = (...args: never[]) => unknown;
 const wire = Table.make<unknown>({ name: "ontology-worker" });
 const finish = (value: unknown) =>
     Effect.isEffect(value)
         ? (value as Effect.Effect<unknown, unknown, Scope.Scope>)
         : Effect.promise(async () => value);
-const incoming = Schema.decodeUnknownSync(frame);
 type Query = (q: unknown, opts?: { inputs?: Values }) => Promise<unknown>;
 type Api = {
     query: (...args: Parameters<Query>) => Effect.Effect<unknown, unknown>;
@@ -61,8 +59,9 @@ function bridge(body: string, dispatch: Callback) {
             | { kind: "action"; invocation: Parameters<OntologyBackendService["applyAction"]>[0] }
             | { kind: "function"; name: string; parameters: Values };
     };
-    const call = async <A>(value: Values) => {
-        const result = await dispatch(wire.encode(value));
+    const call = async <A>(value: Values, upload?: ReadableStream<Uint8Array>) => {
+        const result = await dispatch(wire.encode(value), upload);
+        if (value.kind === "fetch" && typeof result !== "string") return result as A;
         if (typeof result !== "string") throw new Error("Unexpected response.");
         return wire.decode(result) as A;
     };
@@ -81,39 +80,7 @@ function bridge(body: string, dispatch: Callback) {
         };
         const open = async (ref: unknown): Promise<GuestView> =>
             view(await call<number>({ kind: "open", port, ...locate(ref) }));
-        const connect = async (ref: unknown): Promise<EgressClient> => {
-            const handle = await call<number>({ kind: "egress", port, ...locate(ref) });
-            return {
-                check: () => call<void>({ kind: "check", handle }),
-                webSocket: async (path: string): Promise<EgressSocket> => {
-                    const socket = await call<number>({ kind: "socket", handle, path });
-                    return {
-                        send: (data) => call<void>({ kind: "send", socket, data: encodeFrame(data) }),
-                        receive: async () => {
-                            const data = await call<unknown>({ kind: "receive", socket });
-                            return data === null ? null : decodeFrame(incoming(data));
-                        },
-                        close: () => call<void>({ kind: "close", socket }),
-                    };
-                },
-                fetch: async (path: string, init?: EgressRequest) => {
-                    if (init?.signal?.aborted) throw new Error("Aborted.");
-                    const payload = new Response(init?.body, { headers: init?.headers });
-                    const response = await dispatch(
-                        wire.encode({
-                            kind: "fetch",
-                            handle,
-                            path,
-                            method: init?.method ?? "GET",
-                            headers: Object.fromEntries(payload.headers),
-                        }),
-                        payload.body ?? undefined
-                    );
-                    if (typeof response === "string") throw new Error("Expected an HTTP response.");
-                    return response;
-                },
-            };
-        };
+        const connect = guestNetwork(call, port, locate);
         const effect = {
             query: (q: unknown, options?: { inputs?: Values }) => Effect.tryPromise(() => query(q, options)),
             egress: {

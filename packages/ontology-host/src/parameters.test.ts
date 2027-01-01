@@ -1,10 +1,11 @@
 import { it } from "@effect/vitest";
 import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     adapter,
+    fromProperty,
     cachedProxy,
-    egress,
     implementation,
     provide,
     proxy,
@@ -90,7 +91,7 @@ const graph = (mode: string, dynamic = false, pathPrefix = "/people") => {
             build(
                 provide(implementation(catalog), {
                     directory: target,
-                    directoryApi: egress(origin, { methods: ["GET"], pathPrefix }),
+                    directoryApi: egressAuthority(origin, { methods: ["GET"], pathPrefix }),
                 })
             )
         )
@@ -180,7 +181,7 @@ for (const dynamic of [false, true])
                         Effect.provideService(Platform, {
                             ...(yield* Platform),
                             egress: {
-                                allow: [origin],
+                                allow: [egressAuthority(origin)],
                                 version: "1",
                                 fetch: (req) =>
                                     Effect.sync(() => {
@@ -278,7 +279,7 @@ it.live("a replacement destination blocks a captured input before a cache can an
         expect(opens).toBe(1);
     }).pipe(
         Effect.scoped,
-        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { allow: [origin] } }))
+        Effect.provide(Platform.layer(MemoryRuntime.layer, { egress: { allow: [egressAuthority(origin)] } }))
     )
 );
 
@@ -294,7 +295,11 @@ it.live("a fresh host reopens the original inputs from storage, without retainin
         );
         const retained = Platform.of({
             acquire: (key) => Scope.provide(platform.acquire(key), disk),
-            egress: { allow: [origin], version: "1", fetch: () => Effect.succeed(new Response("ok")) },
+            egress: {
+                allow: [egressAuthority(origin)],
+                version: "1",
+                fetch: () => Effect.succeed(new Response("ok")),
+            },
         });
         const start = Effect.gen(function* () {
             const host = yield* authenticatedHost({
@@ -338,5 +343,91 @@ it.live("a fresh host reopens the original inputs from storage, without retainin
         expect(rows).toEqual(saved);
         const ref = (rows as { data: OntologyReference }[])[0]!.data;
         expect((yield* alice.open(ref)).ir.id).toBe("directory");
+    }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+);
+
+it.live("a property-bound adapter rechecks its original grant even on cache hits", () =>
+    Effect.gen(function* () {
+        const root = s.ontology({
+            id: "root",
+            user: s.string(),
+            objectTypes: {
+                Account: s.objectType({ primaryKey: "id", properties: account }),
+                Source: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), data: s.ontologyReference(remote) },
+                }),
+            },
+            actionTypes: ({ createObject, objectReference }) => ({
+                connect: s.actionType({
+                    parameters: { id: s.string() },
+                    program: ({ id }) => [
+                        createObject("Account", { id, access: deriveEgress("directoryApi") }),
+                    ],
+                }),
+                link: s.actionType({
+                    parameters: {},
+                    program: () => [createObject("Source", { id: "s", data: createOntology(remote) })],
+                }),
+                remove: s.actionType({
+                    parameters: { id: objectReference("Account") },
+                    program: ({ id }) => [deleteObject(id)],
+                }),
+            }),
+        });
+        const authority = egressAuthority(origin);
+        const assembly = provide(implementation(root), ({ self }) => ({
+            directoryApi: authority,
+            directory: provide(adapter(remote, { imports: { api: s.egressReference() }, run: "lookup" }), {
+                api: fromProperty(self, { objectType: "Account", primaryKey: "shared", property: "access" }),
+            }),
+        }));
+        let reads = 0;
+        const host = yield* authenticatedHost({
+            providers: [
+                adapterProvider("lookup", {
+                    version: "1",
+                    open: ({ definition, egress, env }) =>
+                        Effect.gen(function* () {
+                            yield* egress.open(env.api as EgressReference);
+                            return makeOntologyBackend({
+                                ir: definition,
+                                name: "lookup",
+                                sourceId: "memory",
+                                action: () => undefined,
+                                executeFunction: () => Effect.die("unexpected"),
+                                execute: objectExecutor(() =>
+                                    Effect.sync(() => {
+                                        reads++;
+                                        return {
+                                            complete: true,
+                                            rows: [{ key: "x", value: { id: "x", name: "cached" } }],
+                                        };
+                                    })
+                                ),
+                            });
+                        }),
+                }),
+            ],
+        }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: { allow: [authority] } })));
+        yield* host.deploy("test", decodeGraph(encodeGraph(build(assembly))), installer);
+        const view = yield* (yield* host.bind("test", root)).get({ user: "alice" });
+        const grant = { id: "g", name: "connect", parameters: { id: "shared" } };
+        yield* view.backend.applyAction(grant);
+        yield* view.backend.applyAction({ id: "l", name: "link", parameters: {} });
+        const ref = ((yield* queryData(view.backend, selection)).rows as { data: OntologyReference }[])[0]!
+            .data;
+        const cached = yield* view.open(ref);
+        const load = readObjects(cached.backend, objectSubset("Person"));
+        expect((yield* load).rows[0]?.key).toBe("x");
+        expect(reads).toBe(1);
+        yield* view.backend.applyAction({ id: "r", name: "remove", parameters: { id: "shared" } });
+        expect(yield* Effect.isFailure(load)).toBe(true);
+        yield* view.backend.applyAction({ ...grant, id: "new" });
+        expect(yield* Effect.isFailure(load)).toBe(true);
+        expect(reads).toBe(1);
+        expect(
+            (yield* readObjects((yield* view.open(ref)).backend, objectSubset("Person"))).rows[0]?.key
+        ).toBe("x");
     }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );

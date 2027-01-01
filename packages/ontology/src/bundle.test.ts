@@ -359,7 +359,7 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
                 'const app = s.ontology({id:"support",objectTypes:{Ticket:s.objectType({primaryKey:"id",properties:{id:s.string()}})},actionTypes:{save:s.actionType(args),send:s.actionType(args)}});',
                 'const receiver=egress("https://alerts.example",{methods:["POST"]});',
                 'const prefix="/cleanup/";',
-                'const after = async(data,{env})=>{await env.sink.fetch(prefix+data,{method:"POST"})};',
+                'const after = async(data,{env,egress})=>{await (await egress.open(env.sink)).fetch(prefix+data,{method:"POST"})};',
                 "export default provide(implementation(app,{actionTypes:{",
                 'save:{mode:"atomic",imports:{sink:s.egressReference()},run:async({ticket},ctx)=>{',
                 'if(Object.keys(ctx.env).length)throw Error("unexpected grant during a transaction");',
@@ -369,7 +369,7 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
                 'if(ctx.env.sink)throw Error("another handler granted egress");',
                 'const saved=await ctx.transaction(tx=>tx.get("Ticket",ticket));',
                 'if(!saved)return "no ticket";',
-                'return (await ctx.env.api.fetch("/alert/"+saved.id,{method:"POST"})).text()}}}}),{api:receiver,sink:receiver});',
+                'return (await (await ctx.egress.open(ctx.env.api)).fetch("/alert/"+saved.id,{method:"POST"})).text()}}}}),{api:receiver,sink:receiver});',
             ].join("\n")
         );
         const graph = await Effect.runPromise(bundleDeployment(path));

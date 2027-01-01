@@ -16,6 +16,7 @@ import { OntologyIRSchema, QueryDocumentSchema } from "@party-stack/ontology-spe
 import {
     referenceTargets,
     egressTargets,
+    resolveType,
     moduleInput,
     moduleReferenceType,
 } from "@party-stack/ontology-spec/utils";
@@ -31,7 +32,7 @@ import {
 import { fingerprint } from "./identity.js";
 import {
     describeModule,
-    moduleFields,
+    instanceFields,
     moduleInterfaceSchema,
     moduleOutputs,
     openContractId,
@@ -175,6 +176,13 @@ const instance = Schema.Struct({
         text,
         Schema.Struct({
             target: text,
+            source: Schema.optionalKey(
+                Schema.Struct({
+                    objectType: text,
+                    primaryKey: Schema.Union([Schema.String, Schema.Int]),
+                    property: text,
+                })
+            ),
             scope: Schema.optional(text),
             contract: text,
             version: Schema.optional(versionRange),
@@ -380,8 +388,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 !node.parameters.imports.length
             )
                 throw new TypeError("Instance inputs require an ontology reference.");
-            for (const { name, module } of moduleFields(node.parameters, "imports").fields) {
-                if (module) throw new TypeError("A runtime input must be a value or handle.");
+            for (const { name } of instanceFields(node.parameters).fields) {
                 if (Object.hasOwn(node.imports, name) || Object.hasOwn(node.egress ?? {}, name))
                     throw new TypeError("Ambiguous instance input " + name + ".");
             }
@@ -486,14 +493,26 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             )
                 throw new TypeError("Invalid egress binding " + slot + ".");
         }
-        if (egressProperties.size || destinations.size)
-            throw new TypeError("Missing egress binding at " + id);
         for (const [slot, edge] of Object.entries(node.imports)) {
+            if (
+                edge.source &&
+                ((impl.kind !== "owned" && impl.kind !== "adapter") ||
+                    edge.version !== undefined ||
+                    edge.reference ||
+                    edge.module ||
+                    edge.target === id ||
+                    requirements.has(slot) ||
+                    expected.has(slot) ||
+                    egressProperties.has(slot) ||
+                    (manifest && !destinations.delete(slot)))
+            )
+                throw new TypeError("Unexpected property dependency " + slot);
             const ref = expected.delete(slot);
             if (ref !== !!edge.reference) throw new TypeError("Incorrect access to import " + slot);
             const requirement = requirements.get(slot);
             if (
                 manifest &&
+                !edge.source &&
                 ((!ref && !requirement) ||
                     (requirement && requirement.contract !== edge.contract) ||
                     requirement?.version !== edge.version)
@@ -563,10 +582,29 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 nodeContract(graph, edge.target).ontology.id !== requirement.type.value.ontology
             )
                 throw new TypeError("Mismatched ontology ID for " + slot + " at " + id);
+            if (edge.source) {
+                const { objectType, primaryKey, property } = edge.source;
+                const surface = nodeContract(graph, edge.target).ontology;
+                const object = surface.objectTypes.find((o) => o.name === objectType);
+                const key = object?.properties.find((p) => p.name === object.primaryKey);
+                const field = object?.properties.find((p) => p.name === property);
+                const type = field && resolveType(surface, field.type);
+                if (
+                    !key ||
+                    !type ||
+                    (resolveType(surface, key.type).kind === "integer") !==
+                        (typeof primaryKey === "number") ||
+                    (type.kind === "optional" ? resolveType(surface, type.value.type) : type).kind !==
+                        "egressReference"
+                )
+                    throw new TypeError("Expected a public egress property for " + slot);
+            }
             const version = graph.nodes[edge.target]!.version;
             if (!satisfiesModuleVersion(version, edge.version))
                 throw new TypeError("Unsatisfied version " + edge.version + " for " + slot + " at " + id);
         }
+        if (egressProperties.size || destinations.size)
+            throw new TypeError("Missing egress binding at " + id);
         if (expected.size || requirements.size) throw new TypeError("Missing module import at " + id);
         if (impl.kind === "composed") {
             const inputs = Object.entries(node.imports).map(([name, edge]) => {
@@ -793,25 +831,40 @@ export function build(
             });
             implementation = owned(bundle, storage, history);
         }
-        const egressBindings = [...egress].sort().map((slot) => {
-            const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
-            if (!binding || !("origin" in binding))
-                throw new TypeError("Missing egress binding " + slot + ".");
-            const { handler, ...destination } = binding;
-            const reference = properties.has(slot) ? { reference: "policy" as const } : {};
-            if (!handler) return [slot, { ...destination, ...reference }] as const;
-            if (!("javascript" in handler))
-                throw new TypeError("Bundle inline egress handlers with bundleDeployment.");
-            const { javascript, ...options } = handler;
-            const artifact = contentId(javascript);
-            if (!bundle || !Object.hasOwn(bundle.artifacts, artifact)) drivers.set(artifact, javascript);
-            return [slot, { ...destination, ...reference, handler: { ...options, artifact } }] as const;
-        });
-        const edges = [...slots]
-            .filter((slot) => !egress.has(slot))
+        const propertySlots = new Set(
+            [...egress].filter((slot) => {
+                const value = bindings && Object.hasOwn(bindings, slot) && bindings[slot];
+                return value && "provider" in value;
+            })
+        );
+        const egressBindings = [...egress]
+            .filter((slot) => !propertySlots.has(slot))
             .sort()
             .map((slot) => {
-                const child = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
+                const binding = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
+                if (!binding || !("origin" in binding))
+                    throw new TypeError("Missing egress binding " + slot + ".");
+                const { handler, delegation, ...destination } = binding as typeof binding & {
+                    delegation?: true;
+                };
+                if (properties.has(slot) !== (delegation === true))
+                    throw new TypeError("Expected explicit authority for issuing property " + slot);
+                const reference = properties.has(slot) ? { reference: "policy" as const } : {};
+                if (!handler) return [slot, { ...destination, ...reference }] as const;
+                if (!("javascript" in handler))
+                    throw new TypeError("Bundle inline egress handlers with bundleDeployment.");
+                const { javascript, ...options } = handler;
+                const artifact = contentId(javascript);
+                if (!bundle || !Object.hasOwn(bundle.artifacts, artifact)) drivers.set(artifact, javascript);
+                return [slot, { ...destination, ...reference, handler: { ...options, artifact } }] as const;
+            });
+        const edges = [...slots]
+            .filter((slot) => !egress.has(slot) || propertySlots.has(slot))
+            .sort()
+            .map((slot) => {
+                const input = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
+                const selection = input && "provider" in input ? input : undefined;
+                const child = input && "provider" in input ? input.provider : input;
                 if (!child || "origin" in child)
                     throw new TypeError("Missing module import " + [...current, slot].join("."));
                 const ref = targets.has(slot);
@@ -883,6 +936,7 @@ export function build(
                     {
                         target,
                         ...(scope && { scope: JSON.stringify(scope) }),
+                        ...(selection && { source: selection.source }),
                         contract,
                         ...(range !== undefined && { version: range }),
                         ...(ref && { reference: true as const }),
@@ -957,6 +1011,9 @@ export interface ModuleLock {
                 readonly resolution?: string;
                 readonly egress?: ReleaseNode["egress"];
                 readonly router?: ReleaseNode["router"];
+                readonly properties?: Readonly<
+                    Record<string, NonNullable<ReleaseNode["imports"][string]["source"]>>
+                >;
                 readonly imports: Readonly<Record<string, string>>;
                 readonly modules?: Readonly<
                     Record<string, { readonly output: string; readonly signature: ModuleInterface }>
@@ -976,6 +1033,9 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                 .map((id) => {
                     const node = graph.nodes[id]!;
                     const ontology = nodeOntology(graph, node).id;
+                    const properties = Object.entries(node.imports).flatMap(([slot, edge]) =>
+                        edge.source ? [[slot, edge.source] as const] : []
+                    );
                     const modules = Object.entries(node.imports).flatMap(([slot, edge]) =>
                         edge.module ? [[slot, { output: edge.output!, signature: edge.module }] as const] : []
                     );
@@ -990,6 +1050,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                             ...(node.egress && { egress: node.egress }),
                             ...(node.router && { router: node.router }),
                             ...(modules.length && { modules: Object.fromEntries(modules) }),
+                            ...(properties.length && { properties: Object.fromEntries(properties) }),
                             imports: Object.fromEntries(
                                 Object.entries(node.imports)
                                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1086,7 +1147,7 @@ function collectInputs(graph: ReleaseGraph, root: string | ReleaseNode["imports"
         types: [...types.values()],
         objectKeys: Object.fromEntries(keys),
     };
-    moduleFields(spec, "imports");
+    instanceFields(spec);
     return { inputs: spec, modules };
 }
 

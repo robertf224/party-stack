@@ -2,6 +2,7 @@ import { queryData, readObjects, BackendError } from "@party-stack/ontology-back
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, openHosting, openRegistry, type BoundOntology } from "@party-stack/ontology-host";
 import { mount, serve } from "@party-stack/ontology-server/http";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { coalesce, eq, user, literal, field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
@@ -282,7 +283,15 @@ it("a separately installed Salesforce adapter uses personal and shared Connect g
             Effect.scoped,
             Effect.provide(
                 Platform.layer(MemoryRuntime.layer, {
-                    egress: { version: "1", allow: ["https://forms.example.my.salesforce.com"], fetch },
+                    egress: {
+                        version: "1",
+                        allow: [
+                            egressAuthority("https://forms.example.my.salesforce.com", {
+                                methods: ["GET", "POST"],
+                            }),
+                        ],
+                        fetch,
+                    },
                     executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
                 })
             )

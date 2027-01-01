@@ -1,19 +1,21 @@
-import {
-    egressMethods,
-    type ActionBinding,
-    type EgressHandler,
-    type ReleaseManifest,
-} from "@party-stack/ontology-spec";
+import { type ActionBinding, type EgressHandler, type ReleaseManifest } from "@party-stack/ontology-spec";
 import { handlerIdentity, handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
-import { QuerySchema } from "@party-stack/ontology-storage";
-import { moduleFingerprint, stateOwner, type OperationInput } from "@party-stack/ontology-storage/module";
+import { QuerySchema, withObjectSources } from "@party-stack/ontology-storage";
+import {
+    networkCommand,
+    networkPort,
+    type GuestSend,
+    moduleFingerprint,
+    stateOwner,
+    type OperationInput,
+} from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { applyEdits, transactionEdits } from "./actionEdits.js";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
-import { CurrentInvocation, type HttpDispatch } from "./invocation.js";
+import { bindInvocation, CurrentInvocation, type HttpDispatch } from "./invocation.js";
 import {
     CurrentUser,
     CurrentExecutionContext,
@@ -60,14 +62,7 @@ const message = Schema.Union([
     }),
     Schema.Struct({ kind: Schema.Literal("encrypt"), value: Schema.Unknown }),
     Schema.Struct({ kind: Schema.Literal("decrypt"), handle: EncryptedValueSchema }),
-    Schema.Struct({
-        kind: Schema.Literal("fetch"),
-        slot: Schema.NonEmptyString,
-        path: Schema.String,
-        method: Schema.Literals(egressMethods),
-        headers: Schema.Record(Schema.String, Schema.String),
-        body: Schema.optional(Schema.String),
-    }),
+    networkCommand,
 ]);
 const output = Schema.Union([
     Schema.Struct({ value: Schema.Unknown, cleanup: Schema.optional(Schema.Unknown) }),
@@ -113,7 +108,7 @@ const encode = (value: unknown) => Effect.try({ try: () => wire.encode(value), c
 /** Packaged actions and outbound handlers share scoped transactions, private
  * encrypted values and fixed imports. Only actions consume action parameters
  * or produce action results. The transport lends a request directly. */
-type ActionEntry = (body: string, send: (body: string) => Promise<string | Response>) => unknown;
+type ActionEntry = (body: string, send: GuestSend) => unknown;
 type Call =
     | { phase: "effect" | "atomic" | "cleanup"; request: ActionRequest }
     | { phase: "egress"; http: HttpDispatch; caller?: string | number };
@@ -206,7 +201,13 @@ function operation(
             o.properties.flatMap((p) => {
                 const kinds = new Set(Array.from(handleTypes(p.type, named), (h) => h.kind));
                 return kinds.size
-                    ? [{ name: p.name, encrypted: kinds.size === 1 && kinds.has("encrypted") }]
+                    ? [
+                          {
+                              name: p.name,
+                              network: kinds.has("egressReference"),
+                              encrypted: kinds.size === 1 && kinds.has("encrypted"),
+                          },
+                      ]
                     : [];
             }),
         ])
@@ -290,16 +291,22 @@ function operation(
                 });
             }
         };
+        const locate = (name: string, row: Fields) =>
+            phase === "effect" &&
+            binding.runAs === undefined &&
+            handles.get(name)?.some((field) => field.network)
+                ? withObjectSources({ ir, objectType: objects.get(name)!, object: row })
+                : row;
         const select = Effect.fnUntraced(function* (view: OwnedReadTransaction, req: typeof read.Type) {
             if (!objects.has(req.type)) return yield* denied();
             if ("key" in req) {
                 const row = yield* view.get(req.type, req.key);
                 remember(req.type, row);
-                return row;
+                return row && locate(req.type, row);
             }
             const rows = yield* view.loadSubset(req.type, req.query);
             for (const row of rows) remember(req.type, row.value);
-            return rows.map((r) => r.value);
+            return rows.map((r) => locate(req.type, r.value));
         });
         const changed = Effect.fnUntraced(function* (view: OwnedReadTransaction, reads: typeof readSet.Type) {
             for (const check of reads) {
@@ -311,16 +318,50 @@ function operation(
         const http = call.phase === "egress" ? call.http : undefined;
         const issued = phase === "atomic" ? [] : (binding.egress ?? []);
         const scope = yield* Effect.scope;
+        const bound = yield* bindInvocation(invocation, undefined);
+        const network = networkPort<BackendError>(scope, denied, ({ port, slot, reference }) => {
+            if (port !== 0) return Effect.fail(denied());
+            if (slot !== undefined) {
+                const fixed = Object.hasOwn(bound.env, slot) && bound.env[slot];
+                return fixed && "egress" in fixed && issued.includes(slot)
+                    ? bound.egress.open(fixed)
+                    : Effect.fail(denied());
+            }
+            // A service implementation cannot borrow the caller's policy or
+            // recursively invoke a signing handler via its own grant.
+            if (
+                phase !== "effect" ||
+                binding.runAs !== undefined ||
+                !reference ||
+                !objects.has(reference.source.objectType)
+            )
+                return Effect.fail(denied());
+            return bound.egress.open(reference);
+        });
         yield* inspect(() => Effect.void);
         const submitted =
             call.phase === "cleanup" || call.phase === "egress" || !inputs
                 ? new Map<string, unknown>()
                 : yield* inputs(storage.encryptedValuesFor, caller, call.request.parameters);
         const dispatch = Effect.fnUntraced(function* (
-            input: string
+            input: string,
+            upload?: ReadableStream<Uint8Array>
         ): Effect.fn.Return<string | Response, BackendError> {
             const command = yield* decode(message, input);
             const send = (value: unknown) => encode({ value });
+            if (upload && command.kind !== "fetch") return yield* denied();
+            if (
+                command.kind === "egress" ||
+                "socket" in command ||
+                ("handle" in command && command.kind !== "decrypt")
+            ) {
+                if (atomic) return yield* denied();
+                yield* inspect(() => Effect.void);
+                const value = yield* network
+                    .dispatch(command, upload)
+                    .pipe(Scope.provide(scope), Effect.provideService(CurrentUser, user));
+                return value instanceof Response ? value : yield* send(value);
+            }
             switch (command.kind) {
                 case "now":
                     return yield* send(yield* Clock.currentTimeMillis);
@@ -393,28 +434,6 @@ function operation(
                         return yield* send(yield* http.upgrade(command.options));
                     return yield* denied();
                 }
-                case "fetch": {
-                    const slot = command.slot;
-                    if (
-                        atomic ||
-                        !issued.includes(slot) ||
-                        !invocation?.egress ||
-                        !Object.hasOwn(invocation.egress, slot)
-                    )
-                        return yield* denied();
-                    yield* inspect(() => Effect.void);
-                    const client = yield* invocation.egress[slot]!.pipe(
-                        Scope.provide(scope),
-                        Effect.provideService(CurrentUser, user)
-                    );
-                    return yield* client
-                        .fetch(command.path, {
-                            method: command.method,
-                            headers: command.headers,
-                            body: command.body,
-                        })
-                        .pipe(Effect.provideService(CurrentUser, user));
-                }
                 case "commit": {
                     if (phase === "cleanup" && command.writes.length) return yield* denied();
                     const commit = Effect.fnUntraced(function* (tx: OwnedStorageTransaction) {
@@ -429,8 +448,19 @@ function operation(
                             verify: Effect.fnUntraced(function* (type, values, previous) {
                                 // New capabilities must come from their issuers. A regular
                                 // update can keep or clear existing grants on the same row.
+                                const original = previous && locate(type.name, previous);
                                 for (const field of handles.get(type.name) ?? []) {
                                     const value = values[field.name];
+                                    if (
+                                        previous &&
+                                        original &&
+                                        original !== previous &&
+                                        value !== undefined &&
+                                        moduleFingerprint(value) === moduleFingerprint(original[field.name])
+                                    ) {
+                                        values[field.name] = previous[field.name];
+                                        continue;
+                                    }
                                     if (
                                         value === undefined ||
                                         moduleFingerprint(value) === moduleFingerprint(previous?.[field.name])
@@ -471,25 +501,25 @@ function operation(
                   }),
         } satisfies OperationInput);
         const execute = Effect.runPromiseWith(yield* Effect.context<never>());
-        const gate = Semaphore.makeUnsafe(1);
+        // One transaction has one ordered command stream. Separate effect
+        // calls can progress concurrently, including socket sends during a read.
+        const gate = atomic ? Semaphore.makeUnsafe(1).withPermits(1) : undefined;
         const controller = new AbortController();
         let failed: BackendError | undefined;
-        const send = (input: string) =>
-            execute(
-                gate
-                    .withPermits(1)(
-                        Effect.suspend(() =>
-                            controller.signal.aborted ? Effect.fail(denied()) : dispatch(input)
-                        )
-                    )
-                    .pipe(
-                        Effect.catch((err) => {
-                            if (atomic) failed = err;
-                            return encode({ error: err.kind });
-                        })
-                    ),
+        const send: GuestSend = (input, upload) => {
+            const run = Effect.suspend(() =>
+                controller.signal.aborted ? Effect.fail(denied()) : dispatch(input, upload)
+            );
+            return execute(
+                (gate ? gate(run) : run).pipe(
+                    Effect.catch((err) => {
+                        if (atomic) failed = err;
+                        return encode({ error: err.kind });
+                    })
+                ),
                 { signal: controller.signal }
             );
+        };
         const result = yield* Effect.gen(function* () {
             const entry = phase === "cleanup" ? afterCommit : run;
             if (!entry) return yield* failure();

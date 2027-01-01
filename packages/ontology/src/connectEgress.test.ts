@@ -3,7 +3,7 @@ import { connectModule } from "@party-stack/connect/server";
 import { objectExecutor, queryData, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
-import { schema as s } from "@party-stack/ontology-spec";
+import { egressAuthority, schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
@@ -151,7 +151,7 @@ const enroll = Effect.fnUntraced(function* (alice: BoundOntology, admin: BoundOn
         }),
     };
 });
-const allow = [{ origin, methods: ["GET", "POST"], pathPrefix: "/", webSocket: true }];
+const allow = [egressAuthority(origin, { methods: ["GET", "POST"], webSocket: true })];
 const run = <A, E>(task: Effect.Effect<A, E, Platform | import("effect").Scope.Scope>) =>
     task.pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)));
 for (const kind of ["function", "adapter"] as const)

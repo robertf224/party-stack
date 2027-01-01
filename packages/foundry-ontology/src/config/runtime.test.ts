@@ -27,8 +27,11 @@ function sources(url = src.origin) {
 test("a grant is invocation-local, bound to the approved source and has no ambient network access", async () => {
     const { module, send } = sources();
     const out = await invoke(
-        async (_, { ontology, env, context }) => {
-            expect(ontology.context).toBe(context);
+        async (_, { ontology, env, user, session, parentObject }) => {
+            expect(user).toBeUndefined();
+            expect(parentObject).toBeNull();
+            expect(session).toEqual({});
+            expect("context" in ontology).toBe(false);
             await expect(ontology.egress.open({ ...env.feed })).rejects.toThrow("approved HTTPS source");
             const client = await ontology.egress.open(env.feed!);
             for (const path of ["/v10", "/v1/../private", "//offsite.example", "/v1/%2Fattack"]) {

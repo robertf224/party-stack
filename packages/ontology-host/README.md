@@ -502,7 +502,8 @@ export default provide(
                 mode: "effect",
                 imports: { alerts: s.egressReference() },
                 run: async ({ id }, ctx) => {
-                    const response = await ctx.env.alerts.fetch("/notify", { method: "POST", body: id });
+                    const alerts = await ctx.egress.open(ctx.env.alerts);
+                    const response = await alerts.fetch("/notify", { method: "POST", body: id });
                     return response.ok;
                 },
             },
@@ -841,9 +842,50 @@ with no timeout for a silent active watch. Closing the last scope releases the
 worker and the socket. Other requests run in fresh isolates. Each HTTP upload
 and response uses a byte stream capped by the executor's `maxBytes` limit.
 
+### Selecting a reviewed account
+
+An installer can supply a function, action or adapter slot from a property.
+The program receives the same `env.api` in both the fixed and selected cases.
+
+```ts
+import {
+    compose,
+    egressAccessModule,
+    egressAuthority,
+    fromProperty,
+    provide,
+} from "@party-stack/ontology/module";
+
+const boundary = egressAuthority("https://data.example/reports");
+const { access } = provide(egressAccessModule, {
+    reviewers: ["reviewer"],
+    destination: boundary,
+});
+const reports = provide(reader, {
+    api: fromProperty(access, {
+        objectType: "EgressRequest",
+        primaryKey: "alice",
+        property: "access",
+    }),
+});
+const workspace = compose({ id: "reporting", imports: { access, reports } });
+```
+
+The platform must separately include the boundary or a larger issuing
+authority in `egress.allow`. A URL or `egress(url)` grants direct use only.
+An installer can pass `egressAuthority(boundary, { pathPrefix: "/reports/public" })`
+to narrow a parent. Only installation inputs can request `s.egressAuthorityReference()`.
+The account and its approval live in the shared directory. Alice applies
+`request` and a reviewer applies `approve({ recipient: "alice" })`. The
+reviewer sees the decision but cannot open the result. The plan and lockfile
+contain the selector. A handler opens the property under its caller's policy.
+Background work uses the subscription owner without borrowing a session.
+Revoking and approving again issues a fresh grant. A cached adapter using
+the old grant must reopen.
+
 A property such as `access: s.egressReference("saved")` declares an egress
 slot on each `Connection`. Bind it on the module that owns the property, for example
-`provide(inventory, { saved: egress(origin + "/api") })`.
+`provide(inventory, { saved: egressAuthority(origin + "/api") })`.
 The installer can review `plan.nodes[i].egress.saved.issuedBy` to see
 which action programs can approve that slot. For example, an application
 can limit this action to its administrators through the action policy.
@@ -861,7 +903,7 @@ const approve = s.actionType({
 The platform approves the maximum network access. The installer binds a
 specific destination within it. An approval creates a fresh identity for that
 binding and owning property. An adapter can capture the resulting reference
-and restrict how it uses it through its import. Opening the reference still
+as an import. Opening the reference still
 requires permission to read the source property, including on subsequent
 requests and socket traffic. Changing credentials can leave this grant intact.
 Clearing the property and reissuing access, deleting and recreating the row,
@@ -873,7 +915,7 @@ To customize forwarding, put a handler on the destination. The issuer owns the
 handler. Importing or narrowing the grant preserves that handler.
 
 ```ts
-const saved = egress(origin + "/api", {
+const saved = egressAuthority(origin + "/api", {
     methods: ["GET", "POST"],
     requestHeaders: ["x-api-key"],
     handler: {

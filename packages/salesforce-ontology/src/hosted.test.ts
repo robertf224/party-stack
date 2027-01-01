@@ -3,6 +3,7 @@ import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     provide,
     Type,
@@ -120,7 +121,7 @@ test("a shared external client app signs actual Salesforce adapter queries and s
     let expireRead = true,
         expireWrite = false;
     const network = {
-        allow: [instanceUrl],
+        allow: [egressAuthority(instanceUrl, { methods: ["GET", "POST"] })],
         version: "test",
         fetch: (request: Request) =>
             Effect.promise(async () => {

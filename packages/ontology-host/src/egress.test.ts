@@ -5,6 +5,7 @@ import {
     type OntologyBackendService,
     makeOntologyBackend,
 } from "@party-stack/ontology-backend";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     implementation as makeImplementation,
     owned,
@@ -85,7 +86,7 @@ const module = provide(
     { api: clockImport.api }
 );
 const bounds = { pathPrefix: "/api", methods: ["GET", "POST"] } as const;
-const provideEgress = { saved: destination("https://api.example", bounds) };
+const provideEgress = { saved: egressAuthority("https://api.example", bounds) };
 const graph = build(provide(module, provideEgress));
 const deployment = decodeGraph(encodeGraph(graph));
 const create = { name: "add", id: "new", parameters: { id: "one" } };
@@ -133,11 +134,11 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() => verifyGraph(legacy)).toThrow(/policy/);
     const pinned = lockfile(graph);
     expect(pinned.packages[graph.root]?.egress?.saved).toEqual({
-        ...provideEgress.saved,
+        ...destination(provideEgress.saved.origin, provideEgress.saved),
         reference: "policy",
     });
     expect(() =>
-        build(provide(module, { ...provideEgress, saved: destination("https://api.example") }), {
+        build(provide(module, { ...provideEgress, saved: egressAuthority("https://api.example") }), {
             lock: pinned,
         })
     ).toThrow();
@@ -192,7 +193,7 @@ const fixture = () => {
             });
         });
     const network: PlatformEgress = {
-        allow: ["https://time.example", "https://api.example"],
+        allow: ["https://time.example", egressAuthority("https://api.example", { methods: bounds.methods })],
         version: "1",
         fetch,
     };
@@ -488,7 +489,7 @@ it.live(
             yield* host.deploy("docs", other);
             yield* (yield* (yield* current()).egress!.open(ref)).check;
             const replacement = build(
-                provide(module, { saved: destination("https://api.example/api/read") })
+                provide(module, { saved: egressAuthority("https://api.example/api/read") })
             );
             yield* host.deploy("docs", replacement);
             expect(yield* Effect.isFailure((yield* current()).egress!.open(ref))).toBe(true);
@@ -501,22 +502,28 @@ it.live(
 it.live("declaring another route can narrow a driver grant but cannot widen it", () =>
     Effect.gen(function* () {
         const f = fixture();
-        const limits = { origin: "https://api.example", pathPrefix: "/api", methods: ["GET"] as const };
+        const limits = {
+            delegation: true as const,
+            origin: "https://api.example",
+            pathPrefix: "/api",
+            methods: ["GET"] as const,
+        };
         const host = yield* f.host({}, { ...f.network, allow: ["https://time.example", limits] });
         limits.pathPrefix = "/";
-        const plan = (saved: ReturnType<typeof destination>) =>
+        const plan = (saved: ReturnType<typeof egressAuthority>) =>
             host.plan("docs", build(provide(module, { ...provideEgress, saved })));
         for (const target of [
-            destination("https://api.example", { pathPrefix: "/api2" }),
-            destination("https://api.example", { pathPrefix: "/api-private" }),
-            destination("https://api.example", { pathPrefix: "/api", methods: ["GET", "POST"] }),
-            destination("https://api.example"),
+            egressAuthority("https://api.example", { pathPrefix: "/api2" }),
+            egressAuthority("https://api.example", { pathPrefix: "/api-private" }),
+            egressAuthority("https://api.example", { pathPrefix: "/api", methods: ["GET", "POST"] }),
+            egressAuthority("https://api.example"),
         ])
             expect(yield* Effect.isFailure(plan(target))).toBe(true);
         for (const pathPrefix of ["/api", "/api/contacts"]) {
-            const result = yield* plan(destination("https://api.example", { pathPrefix }));
+            const result = yield* plan(egressAuthority("https://api.example", { pathPrefix }));
             expect(result.nodes[0]?.egress?.saved).toEqual({
-                ...limits,
+                origin: limits.origin,
+                methods: limits.methods,
                 pathPrefix,
                 reference: "policy",
                 issuedBy: ["add"],
@@ -547,7 +554,12 @@ it.live(
                         { deployments },
                         {
                             ...f.network,
-                            allow: ["https://time.example", change.origin ?? "https://api.example"],
+                            allow: [
+                                "https://time.example",
+                                egressAuthority(change.origin ?? "https://api.example", {
+                                    methods: bounds.methods,
+                                }),
+                            ],
                             version: change.version ?? f.network.version,
                         }
                     );
@@ -569,7 +581,7 @@ it.live(
                     const changePolicy = build(
                         provide(module, {
                             ...provideEgress,
-                            saved: destination("https://api.example", { pathPrefix: "/other" }),
+                            saved: egressAuthority("https://api.example", { pathPrefix: "/other" }),
                         })
                     );
                     yield* host.deploy("docs", changePolicy);
@@ -783,7 +795,7 @@ it.live(
                 ontology: ir,
                 bindings: {
                     ...module.bindings,
-                    saved: destination("https://api.example", {
+                    saved: egressAuthority("https://api.example", {
                         ...bounds,
                         webSocket: true,
                         requestHeaders: ["authorization"],
@@ -863,7 +875,7 @@ it.live(
                         ...network,
                         allow: [
                             ...network.allow,
-                            { origin: "https://api.example", ...bounds, webSocket: true },
+                            { origin: "https://api.example", ...bounds, webSocket: true, delegation: true },
                         ],
                         createWebSocket: (url, init) =>
                             Effect.sync(() => {
@@ -994,7 +1006,7 @@ it.live("a packaged URL requires platform approval and exposes only the approved
     Effect.gen(function* () {
         const f = fixture();
         const endpoint = "https://time.example";
-        const approved = [endpoint, "https://api.example"];
+        const approved = [endpoint, provideEgress.saved];
         const sent: Request[] = [];
         const { bindings: _bindings, ...library } = module;
         const fromPackage = makeImplementation({ release: buildModule(library) });

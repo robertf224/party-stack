@@ -10,6 +10,9 @@ import {
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
 import {
+    egressAuthority,
+    compose,
+    fromProperty,
     onEnter,
     egress,
     provide,
@@ -41,7 +44,7 @@ import {
 import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
-import { Effect, Stream } from "effect";
+import { Effect, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { authenticatedHost, session } from "./installation.fixture.js";
@@ -870,29 +873,31 @@ const shippingGraph = (
     target = "https://delivery.example",
     debug = "https://delivery.example",
     pathPrefix = "/"
+) => build(shippingApp(egress(target, { pathPrefix }), debug));
+const shippingApp = (
+    api: ReturnType<typeof fromProperty> | ReturnType<typeof egress>,
+    debug = "https://delivery.example"
 ) =>
-    build(
+    provide(
         provide(
-            provide(
-                implementation(shipping, {
-                    functions: {
-                        deliver: {
-                            imports: { api: s.egressReference() },
-                            run: { javascript: "deliver" },
-                        },
-                        inspect: { imports: { debug: s.egressReference() }, run: { javascript: "inspect" } },
+            implementation(shipping, {
+                functions: {
+                    deliver: {
+                        imports: { api: s.egressReference() },
+                        run: { javascript: "deliver" },
                     },
-                    actionTypes: {
-                        send: workflow(({ sleep, call }) => {
-                            sleep(100);
-                            call("deliver", {});
-                        }),
-                    },
-                }),
-                { api: egress(target, { pathPrefix }), debug: egress(debug) }
-            ),
-            { contacts: egress("https://contacts.example") }
-        )
+                    inspect: { imports: { debug: s.egressReference() }, run: { javascript: "inspect" } },
+                },
+                actionTypes: {
+                    send: workflow(({ sleep, call }) => {
+                        sleep(100);
+                        call("deliver", {});
+                    }),
+                },
+            }),
+            { api, debug: egress(debug) }
+        ),
+        { contacts: egressAuthority("https://contacts.example") }
     );
 const shippingHandlers = provide(
     implementation(shipping, {
@@ -935,7 +940,7 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                         allow: [
                             "https://delivery.example",
                             "https://elsewhere.example",
-                            "https://contacts.example",
+                            egressAuthority("https://contacts.example"),
                         ],
                         fetch: (req: Request) =>
                             Effect.gen(function* () {
@@ -1001,6 +1006,135 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
                     ...(mode !== "revoked" ? [["https://contacts.example/use", "alice"]] : []),
                 ]);
             }
+        }).pipe(Effect.scoped, Effect.provide(platform))
+);
+
+it.effect.each([false, true])(
+    "a property dependency reopens as the workflow owner after a restart (revoked=%s)",
+    (revoked, { expect }) =>
+        Effect.gen(function* () {
+            const directory = s.ontology({
+                id: "accounts",
+                user: s.string(),
+                context: { type: s.struct({ invitation: s.optional(s.string()) }) },
+                objectTypes: {
+                    Account: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), access: s.egressReference("access") },
+                    }),
+                },
+                actionTypes: ({ createObject, objectReference }) => ({
+                    authorize: s.actionType({
+                        parameters: { id: s.string() },
+                        program: ({ id }) => [
+                            createObject("Account", { id, access: deriveEgress("access") }),
+                        ],
+                    }),
+                    remove: s.actionType({
+                        parameters: { account: objectReference("Account") },
+                        program: ({ account }) => [deleteObject(account)],
+                    }),
+                }),
+                policy: {
+                    objects: {
+                        select: [
+                            sub("accounts", {
+                                from: { source: { objectType: "Account" }, binding: "a" },
+                                where: is(field("a", "id"), user()),
+                                select: ["id", "access"].map((k) => selectField(k, field("a", k))),
+                            }),
+                        ],
+                    },
+                    actions: ["authorize", "remove"].map((actionType) => ({
+                        actionType,
+                        check: literal(true),
+                    })),
+                },
+            });
+            const destination = egressAuthority("https://delivery.example");
+            const access = provide(implementation(directory), { access: destination });
+            const api = fromProperty(access, {
+                objectType: "Account",
+                primaryKey: "alice",
+                property: "access",
+            });
+            const workspace = compose({ id: "workspace", imports: { access, shipping: shippingApp(api) } });
+            const runtime = yield* Platform;
+            const disk = yield* Effect.scope;
+            const deployments = makeDeployments(
+                (yield* runtime.acquire({ owner: "shipping", namespace: "catalog" })).tables
+            );
+            const calls: unknown[] = [];
+            const outcomes: boolean[] = [];
+            const retained = Platform.of({
+                acquire: (key) => Scope.provide(runtime.acquire(key), disk),
+                egress: {
+                    version: "test",
+                    allow: [destination, egressAuthority("https://contacts.example")],
+                    fetch: (req) =>
+                        Effect.gen(function* () {
+                            calls.push([req.url, yield* CurrentUser]);
+                            return new Response("OK");
+                        }),
+                },
+            });
+            const handlers = implementation(shipping, {
+                functions: {
+                    ...shippingHandlers.functions,
+                    deliver: {
+                        imports: { api: s.egressReference() },
+                        run: (_, { ontology, env }) =>
+                            Effect.gen(function* () {
+                                const remote = yield* ontology.effect.egress.open(env.api);
+                                yield* remote.fetch("/check");
+                                return "sent";
+                            }).pipe(
+                                Effect.onExit((exit) =>
+                                    Effect.sync(() => {
+                                        outcomes.push(exit._tag === "Success");
+                                    })
+                                )
+                            ),
+                    },
+                },
+            });
+            const boot = Effect.fnUntraced(function* (install: boolean) {
+                const host = yield* makeHost({
+                    deployments,
+                    loadJavaScript: () => Effect.succeed(handlers.functions),
+                }).pipe(Effect.provideService(Platform, retained));
+                if (install) yield* host.deploy("workspace", build(workspace));
+                const binding = yield* host.bind("workspace", workspace.ontology);
+                yield* binding.get({ user: "visitor", invitation: "private" });
+                return (yield* binding.get({ user: "alice" })).backend;
+            });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const client = yield* boot(true);
+                    yield* client.applyAction({
+                        id: "authorize",
+                        name: "authorize",
+                        parameters: { id: "alice" },
+                    });
+                    yield* client.applyAction({ id: "send", name: "send", parameters: {} });
+                    yield* TestClock.adjust(0);
+                })
+            );
+            const resumed = yield* boot(false);
+            if (revoked)
+                yield* resumed.applyAction({
+                    id: "remove",
+                    name: "remove",
+                    parameters: { account: "alice" },
+                });
+            yield* TestClock.adjust(100);
+            expect(
+                yield* settled(
+                    Effect.sync(() => outcomes),
+                    (xs) => xs.length > 0
+                )
+            ).toEqual([!revoked]);
+            expect(calls).toEqual(revoked ? [] : [["https://delivery.example/check", "alice"]]);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
 

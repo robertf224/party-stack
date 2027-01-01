@@ -9,19 +9,18 @@ import {
 import { runHandlerQuery } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { egressMethods } from "@party-stack/ontology-spec";
+import { QueryDocumentSchema, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import {
-    QueryDocumentSchema,
-    SourcedEgressReference,
-    SourcedOntologyReference,
-} from "@party-stack/ontology-spec/effect";
-import { wasmLibrary } from "@party-stack/ontology-storage/module";
+    wasmLibrary,
+    networkCommand,
+    networkPort,
+    type GuestSend,
+} from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { ExecutionError, type Executor, type Executable } from "@party-stack/runtime";
-import { Effect, Schema, Scope, Stream, Exit } from "effect";
+import { Effect, Schema, Scope, Stream } from "effect";
 import { checkedDefinition } from "./adapterResult.js";
 import { failure, identity } from "./deployments.js";
-import { frame, encodeFrame, decodeFrame } from "./socketFrame.js";
 import { watchGroup, type WatchCommand } from "./watchGroup.js";
 import type { AdapterRequest, BackendAdapter, OntologyView } from "./binding.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -29,7 +28,6 @@ import type { FunctionResolvers } from "@party-stack/ontology-backend/owned";
 import type {
     EgressReference,
     EffectEgressClient,
-    EffectEgressSocket,
     OntologyReference,
     QueryDocument,
     ParentObject,
@@ -69,11 +67,7 @@ const activation = Schema.Struct({
 });
 const message = Schema.Union([
     Schema.Struct({ kind: Schema.Literal("nextWatch") }),
-    Schema.Struct({ kind: Schema.Literal("check"), handle: port }),
-    Schema.Struct({ kind: Schema.Literal("socket"), handle: port, path: Schema.String }),
-    Schema.Struct({ kind: Schema.Literal("send"), socket: port, data: frame }),
-    Schema.Struct({ kind: Schema.Literal("receive"), socket: port }),
-    Schema.Struct({ kind: Schema.Literal("close"), socket: port }),
+    networkCommand,
     Schema.Struct({
         kind: Schema.Literal("open"),
         port,
@@ -81,23 +75,10 @@ const message = Schema.Union([
         reference: Schema.optional(SourcedOntologyReference),
     }),
     Schema.Struct({
-        kind: Schema.Literal("egress"),
-        port,
-        slot: Schema.optional(Schema.String),
-        reference: Schema.optional(SourcedEgressReference),
-    }),
-    Schema.Struct({
         kind: Schema.Literal("query"),
         port,
         document: QueryDocumentSchema,
         inputs: Schema.optional(fields),
-    }),
-    Schema.Struct({
-        kind: Schema.Literal("fetch"),
-        handle: port,
-        path: Schema.String,
-        method: Schema.Literals(egressMethods),
-        headers: Schema.Record(Schema.String, Schema.String),
     }),
 ]);
 const denied = () => new ExecutionError({ reason: "Denied" });
@@ -143,29 +124,12 @@ const dispatchFor = (
     next?: Effect.Effect<WatchCommand>
 ) => {
     const views: View[] = [root];
-    const remotes: Remote[] = [];
-    // A long-lived adapter can reopen the same import for each logical watch.
-    // Reuse only installation slots. Dynamic references carry their own grant.
-    const slots = new Map<string, number>();
-    // Handles are local to this invocation and never reused. Closing a socket
-    // releases its native transport even if the owning stream stays open.
-    const sockets = new Map<number, { peer: EffectEgressSocket; lifetime: Scope.Closeable }>();
-    let nextSocket = 0;
-    // Unlike the per-pull callback budget, retained capabilities occupy
-    // capacity until their scope closes. Reserve before suspending.
-    let handles = 0;
-    const retain = <A, E, R>(open: Effect.Effect<A, E, R>) =>
-        Effect.suspend<A, E | ExecutionError, R>(() => {
-            if (handles >= 64) return Effect.fail(denied());
-            handles++;
-            return open.pipe(
-                Effect.onError(() =>
-                    Effect.sync(() => {
-                        handles--;
-                    })
-                )
-            );
-        });
+    const { dispatch, retain } = networkPort<unknown>(scope, denied, ({ port, slot, reference }) => {
+        const view = views[port];
+        const handle = slot === undefined ? reference : Object.hasOwn(env, slot) ? env[slot] : undefined;
+        if (!view?.egress || !isGrant(handle) || !("egress" in handle)) return Effect.fail(denied());
+        return view.egress.open(handle);
+    });
     const execute = Effect.fnUntraced(function* (input: string, body?: ReadableStream<Uint8Array>) {
         const request = yield* Effect.try({
             try: () => Schema.decodeUnknownSync(message)(wire.decode(input)),
@@ -173,44 +137,8 @@ const dispatchFor = (
         });
         if (body && request.kind !== "fetch") return yield* denied();
         if (request.kind === "nextWatch") return yield* next ?? Effect.fail(denied());
-        if (request.kind === "socket") {
-            const remote = remotes[request.handle];
-            if (!remote) return yield* denied();
-            const lifetime = yield* Scope.fork(scope);
-            const peer = yield* retain(remote.webSocket(request.path)).pipe(
-                Scope.provide(lifetime),
-                Effect.onError(() => Scope.close(lifetime, Exit.void))
-            );
-            const id = nextSocket++;
-            sockets.set(id, { peer, lifetime });
-            return id;
-        }
-        if ("socket" in request) {
-            const opened = sockets.get(request.socket);
-            if (request.kind === "close") {
-                if (opened) {
-                    sockets.delete(request.socket);
-                    handles--;
-                    yield* Scope.close(opened.lifetime, Exit.void);
-                }
-                return;
-            }
-            if (!opened) return yield* denied();
-            if (request.kind === "send") return yield* opened.peer.send(decodeFrame(request.data));
-            const data = yield* opened.peer.receive();
-            return data === null ? null : encodeFrame(data);
-        }
-        if (request.kind === "check") {
-            const remote = remotes[request.handle];
-            if (!remote) return yield* denied();
-            return yield* remote.check;
-        }
-        if (request.kind === "fetch") {
-            const remote = remotes[request.handle];
-            if (!remote) return yield* denied();
-            const { method, headers, path } = request;
-            return yield* remote.fetch(path, { method, headers, body });
-        }
+        if (request.kind === "egress" || "socket" in request || "handle" in request)
+            return yield* dispatch(request, body);
         const view = views[request.port];
         if (!view) return yield* denied();
         if (request.kind === "query") {
@@ -225,20 +153,8 @@ const dispatchFor = (
                   ? env[slot]
                   : undefined;
         if (!isGrant(handle)) return yield* denied();
-        if (request.kind === "open") {
-            if (!("ontology" in handle)) return yield* denied();
-            return views.push(yield* retain(view.open(handle))) - 1;
-        }
-        if (!("egress" in handle) || !view.egress) return yield* denied();
-        const known = slot === undefined ? undefined : slots.get(slot);
-        if (known !== undefined) {
-            yield* remotes[known]!.check;
-            return known;
-        }
-        const remote = yield* retain(view.egress.open(handle));
-        const index = remotes.push(remote) - 1;
-        if (slot !== undefined) slots.set(slot, index);
-        return index;
+        if (!("ontology" in handle)) return yield* denied();
+        return views.push(yield* retain(view.open(handle))) - 1;
     });
     return (input: string, body?: ReadableStream<Uint8Array>) =>
         execute(input, body).pipe(
@@ -424,10 +340,10 @@ export const isolatedJavaScript = (executor: Executor): NonNullable<FunctionReso
                 if (stateful)
                     return [
                         name,
-                        (input: string, send: (body: string) => Promise<string | Response>) =>
+                        (input: string, send: GuestSend) =>
                             executor
-                                .invoke(code, "partyInvoke", input, (body) =>
-                                    Effect.tryPromise({ try: () => send(body), catch: denied })
+                                .invoke(code, "partyInvoke", input, (body, upload) =>
+                                    Effect.tryPromise({ try: () => send(body, upload), catch: denied })
                                 )
                                 .pipe(Effect.mapError(executionFailure)),
                     ];

@@ -324,7 +324,7 @@ type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"]
           readonly imports?: G & Grants;
           readonly run: (
               parameters: O["actionTypes"][K]["parameters"],
-              ctx: Omit<StateActionContext<O>, "env" | "waitFor">
+              ctx: Omit<StateActionContext<O>, "env" | "egress" | "waitFor">
           ) => FunctionResult<O["actionTypes"][K]["returnType"]>;
           /** Receives the value passed to ctx.afterCommit only after a successful commit. */
           readonly afterCommit?: (

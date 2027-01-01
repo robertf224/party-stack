@@ -12,6 +12,7 @@ registerHooks({
     },
 });
 const { loadTrustedJavaScript } = await import("@party-stack/ontology-host/node");
+const { egressAuthority } = await import("@party-stack/ontology-spec");
 const { makeHost } = await import("@party-stack/ontology-host");
 const { objectSubset } = await import("@party-stack/ontology-backend/subset");
 const { objectDocument, readObjects, queryData } = await import("@party-stack/ontology-backend/query");
@@ -64,7 +65,7 @@ const run = Effect.gen(function* () {
             ...p,
             egress: {
                 version: "1",
-                allow: ["https://service.test"],
+                allow: [egressAuthority("https://service.test", { methods: ["GET", "POST"] })],
                 fetch: (request) =>
                     Effect.sync(() => {
                         network.push(request.url);

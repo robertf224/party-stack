@@ -1,5 +1,17 @@
-import { egress, type FunctionDef, type ModuleRelease, type TypeDef } from "@party-stack/ontology-spec";
-import { verifyGraph, verifyRelease, type ReleaseGraph } from "@party-stack/ontology-storage/module";
+import {
+    adapter,
+    schema as s,
+    type FunctionDef,
+    type ModuleRelease,
+    type TypeDef,
+} from "@party-stack/ontology-spec";
+import {
+    contractId,
+    verifyGraph,
+    verifyRelease,
+    type ReleaseGraph,
+    type ReleaseNode,
+} from "@party-stack/ontology-storage/module";
 import { functionDocumentation } from "../streamDeclaration.js";
 import type { Grant } from "./runtime.js";
 
@@ -14,10 +26,60 @@ export interface FoundryDeployment {
     /** Pin an ordinary TypeScript v2 build from this repository for its
      * platform runtime and installed dependencies. Never reuse its source. */
     readonly runtime: { readonly functionRid: string; readonly version: string };
-    /** Bind each release import to a Foundry Data Connection. Several sources
-     * may use the same origin with different credentials. A fixed binding
-     * in an assembled graph must agree with the source's HTTPS origin. */
-    readonly sources?: Readonly<Record<string, FoundrySource>>;
+}
+
+/** A target-supplied directory. A source is addressed by RID, not origin:
+ * two credentials can legitimately serve the same host. The selected field
+ * lowers to the native Functions source import, never a second proxy. */
+const directory = s.ontology({
+    id: "party-stack.foundry.connectivity",
+    objectTypes: {
+        Source: s.objectType({
+            primaryKey: "rid",
+            properties: { rid: s.string(), access: s.egressReference("https") },
+        }),
+    },
+});
+export const foundrySources = adapter(directory, "foundry.connectivity");
+
+function sourceGrant(graph: ReleaseGraph | undefined, root: ReleaseNode | undefined, slot: string): Grant {
+    const edge = root?.imports[slot];
+    const source = edge?.source;
+    const node = edge && graph?.nodes[edge.target];
+    const impl = node?.implementation;
+    const https = node?.egress?.https;
+    if (
+        !node ||
+        !source ||
+        source.objectType !== "Source" ||
+        source.property !== "access" ||
+        typeof source.primaryKey !== "string" ||
+        impl?.kind !== "adapter" ||
+        !("name" in impl) ||
+        impl.name !== foundrySources.adapter ||
+        impl.dynamic ||
+        edge.contract !== contractId(directory) ||
+        node.parameters ||
+        node.exports ||
+        Object.keys(node.imports).length ||
+        node.locals ||
+        node.router ||
+        !https ||
+        Object.keys(node.egress!).length !== 1 ||
+        !https.reference ||
+        https.webSocket ||
+        https.handler ||
+        https.requestHeaders?.length
+    )
+        throw new TypeError(
+            "Provide " + slot + " from a Foundry Source.access property with a fixed HTTPS boundary."
+        );
+    return {
+        rid: identifier(source.primaryKey),
+        origin: https.origin,
+        methods: https.methods,
+        pathPrefix: https.pathPrefix,
+    };
 }
 
 export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -81,13 +143,18 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
         (!root ||
             root.implementation.kind !== "owned" ||
             root.exports ||
-            Object.keys(graph.nodes).length !== 1 ||
             root.implementation.storage ||
             root.implementation.history ||
-            Object.keys(root.imports).length)
+            graph.outputs ||
+            root.parameters ||
+            root.router ||
+            root.locals ||
+            Object.values(root.imports).some((edge) => !edge.source) ||
+            Object.keys(graph.nodes).length !==
+                1 + new Set(Object.values(root.imports).map((edge) => edge.target)).size)
     )
         throw new TypeError(
-            "Foundry function deployment needs one module without storage options or ontology imports."
+            "Foundry function deployment accepts a stateless module and fixed source dependencies only."
         );
     const release =
         graph && root?.implementation.kind === "owned"
@@ -123,29 +190,12 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
             throw new TypeError("Foundry deployment requires bundled JavaScript for " + fn.name + ".");
         const grants: Record<string, Grant> = Object.fromEntries(
             (source.egress ?? []).map((slot) => {
-                const binding =
-                    target.sources && Object.hasOwn(target.sources, slot) ? target.sources[slot] : undefined;
-                if (!binding) throw new TypeError("Missing Foundry source for import " + slot + ".");
-                const edge = root ? root.egress?.[slot] : egress(binding.origin);
-                if (
-                    !edge ||
-                    edge.webSocket ||
-                    ("reference" in edge && edge.reference) ||
-                    edge.handler ||
-                    edge.requestHeaders?.length ||
-                    edge.origin !== binding.origin
-                )
-                    throw new TypeError(
-                        "Expected a fixed HTTPS binding matching the Foundry source for " + slot + "."
-                    );
-                const { origin, rid } = binding;
-                const url = new URL(origin);
-                if (url.protocol !== "https:" || url.origin !== origin)
-                    throw new TypeError("Expected a canonical HTTPS origin.");
+                const grant = sourceGrant(graph, root, slot);
+                const { origin, rid } = grant;
                 if (sources.has(rid) && sources.get(rid)!.origin !== origin)
                     throw new TypeError("A Foundry source must map to one origin.");
-                sources.set(identifier(rid), { rid, origin });
-                return [slot, { ...edge, rid, origin }];
+                sources.set(rid, { rid, origin });
+                return [slot, grant];
             })
         );
         const code = release.artifacts[source.artifact];

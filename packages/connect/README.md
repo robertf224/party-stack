@@ -23,6 +23,12 @@ ACL schema in the core ontology.
 
 Each installation exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
 
+Include `egressAuthority(origin, { methods: ["GET", "POST"] })` from
+`@party-stack/ontology-spec` in `Platform.egress.allow` for a service that
+issues stored account grants. Include only the verbs and paths the installation
+needs. A plain HTTPS origin in the same list allows direct calls such as
+token exchange without permitting issuance.
+
 ### Share a service account and keep personal logins private
 
 Suppose a form accepts a new lead. The visitor submits the form to your application. Only the form service can call the chosen Salesforce endpoint. A team member who signs into Salesforce separately has a personal account with a different grant.

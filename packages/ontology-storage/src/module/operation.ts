@@ -10,6 +10,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { Effect, type Scope } from "effect";
 import { Table } from "../model.js";
+import { guestNetwork, type GuestSend } from "./network.js";
 
 type Fields = Record<string, unknown>;
 
@@ -52,7 +53,7 @@ export type OperationInput = {
 );
 type Handler = (parameters: Fields, ctx: StateActionContext) => unknown;
 type Outbound = (request: HttpExchange, ctx: StateContext) => unknown;
-type Send = (message: string) => Promise<string | Response>;
+
 const wire = Table.make<unknown>({ name: "actionType" });
 export const guestAction = (action: Handler) => guestOperation({ action });
 export const guestEgress = (egress: Outbound) => guestOperation({ egress });
@@ -60,11 +61,12 @@ export const guestEgress = (egress: Outbound) => guestOperation({ egress });
 /** Both entry points use the same transaction protocol. Only the outbound
  * bridge can lend a live request and only the action can schedule cleanup. */
 function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
-    return async (input: string, send: Send) => {
+    return async (input: string, send: GuestSend) => {
         const message = wire.decode(input) as OperationInput;
         const { imports, phase, user, caller } = message;
-        const call = async <A>(command: Fields) => {
-            const reply = await send(wire.encode(command));
+        const call = async <A>(command: Fields, upload?: ReadableStream<Uint8Array>) => {
+            const reply = await send(wire.encode(command), upload);
+            if (command.kind === "fetch" && typeof reply !== "string") return reply as A;
             if (typeof reply !== "string") throw new Error("Invalid operation response.");
             const response = wire.decode(reply) as { value: A } | { error: ActionFailure };
             if ("error" in response) throw new ActionImplementationError(response.error);
@@ -121,6 +123,10 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                         kind: "webSocket",
                         upgrade: (options = {}) => call({ kind: "upgrade", options }),
                     };
+        const env = Object.freeze(
+            Object.fromEntries(imports.map((slot) => [slot, Object.freeze({ egress: slot })]))
+        );
+        const fixed = new Map<unknown, string>(Object.entries(env).map(([key, value]) => [value, key]));
         const api: StateContext = {
             session: message.session,
             parentObject: message.parentObject,
@@ -159,31 +165,12 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                 encrypt: (value) => call({ kind: "encrypt", value }),
                 decrypt: (handle) => call({ kind: "decrypt", handle }),
             },
-            env: Object.fromEntries(
-                imports.map((slot) => [
-                    slot,
-                    {
-                        async fetch(
-                            path: string,
-                            init: Parameters<StateActionContext["env"][string]["fetch"]>[1] = {}
-                        ) {
-                            const reply = await send(
-                                wire.encode({
-                                    kind: "fetch",
-                                    slot,
-                                    path,
-                                    method: init.method ?? "GET",
-                                    headers: Object.fromEntries(new Headers(init.headers)),
-                                    body: init.body,
-                                })
-                            );
-                            if (typeof reply === "string")
-                                throw new ActionImplementationError("Unavailable", false, "unknown");
-                            return reply;
-                        },
-                    },
-                ])
-            ),
+            env,
+            egress: {
+                open: guestNetwork(call, 0, (ref) =>
+                    fixed.has(ref) ? { slot: fixed.get(ref) } : { reference: ref }
+                ),
+            },
         };
         try {
             let output: unknown;

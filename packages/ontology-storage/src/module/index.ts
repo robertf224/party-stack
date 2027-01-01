@@ -1,3 +1,4 @@
+export { guestNetwork, networkCommand, networkPort, type GuestSend } from "./network.js";
 export { wasmLibrary } from "./artifact.js";
 export { guestEgress, guestAction, stateOwner, type OperationInput } from "./operation.js";
 export { moduleInventory, type ManagedObject } from "./inventory.js";

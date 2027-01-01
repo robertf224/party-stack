@@ -76,15 +76,17 @@ function invocation(grants: Grants, api: SourceApi | undefined) {
                 webSocket: unavailable,
             }))
         );
-    const context = Object.freeze({});
+    const session = Object.freeze({});
     const ontology = {
-        context,
         query: unavailable,
         open: unavailable,
         egress: { open },
         effect: { query: unavailable, open: unavailable, egress: { open: asEffect } },
     };
-    return { args: { env, context, parentObject: null, ontology }, close: () => controller.abort() };
+    return {
+        args: { env, user: undefined, session, parentObject: null, ontology },
+        close: () => controller.abort(),
+    };
 }
 type Handler = (
     parameters: Record<string, unknown>,

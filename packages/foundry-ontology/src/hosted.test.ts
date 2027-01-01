@@ -137,7 +137,9 @@ const fixture = Effect.fnUntraced(function* (types: readonly (typeof task)[] = [
     const requests: { path: string; header: string | null }[] = [];
     const network: PlatformEgress = {
         version: "test",
-        allow: [{ origin: baseUrl, pathPrefix: "/", methods: ["POST", "GET"], webSocket: true }],
+        allow: [
+            { delegation: true, origin: baseUrl, pathPrefix: "/", methods: ["POST", "GET"], webSocket: true },
+        ],
         fetch: (req) =>
             Effect.gen(function* () {
                 const path = new URL(req.url).pathname;

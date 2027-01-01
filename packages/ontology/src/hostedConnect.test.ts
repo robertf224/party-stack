@@ -10,6 +10,7 @@ import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import { provide } from "@party-stack/ontology-spec";
 import { eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
@@ -97,7 +98,7 @@ it.effect(
                 Effect.gen(function* () {
                     yield* TestClock.setTime(at);
                     const host = yield* testHost({
-                        allow: ["https://crm.example.test"],
+                        allow: [egressAuthority("https://crm.example.test", { methods: ["GET", "POST"] })],
                         version: "1",
                         fetch: (request) =>
                             Effect.gen(function* () {

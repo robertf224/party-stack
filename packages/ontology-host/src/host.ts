@@ -3,6 +3,7 @@ import {
     preflightRelease,
     resolveRelease,
     type FunctionResolvers,
+    type OpenEgress,
     type ObserveInputs,
 } from "@party-stack/ontology-backend/owned";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -48,6 +49,7 @@ import {
 import {
     bindEgress,
     backgroundEgress,
+    propertyEgress,
     functionDestinations,
     approveEgress,
     resolveHandlers,
@@ -509,6 +511,33 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         return yield* Effect.scoped(Effect.flatMap(RcMap.get(locks, name), (lock) => lock.write(commit)));
     });
 
+    // A property import is a recipe for a read, never a captured handle.
+    // Retain only the instance address. Rebuild the actor for every delivery.
+    function forDelivery(path: Path, source: NonNullable<Edge["source"]>) {
+        const { node, graph, deployment, reference, inherited, storageOwner, crossed } = path;
+        const allowsUser = !path.claims || Object.hasOwn(path.claims, "user");
+        return Effect.fnUntraced(function* (
+            user: string | number
+        ): Effect.fn.Return<Effect.Success<ReturnType<OpenEgress>>, BackendError, Scope.Scope> {
+            const principal = { user };
+            const lock = yield* RcMap.get(locks, deployment.name);
+            const { view } = yield* open({
+                node,
+                graph,
+                deployment,
+                reference,
+                inherited,
+                storageOwner,
+                crossed,
+                principal,
+                claims: allowsUser ? principal : {},
+                lock,
+                detached: true,
+            });
+            return yield* propertyEgress(view, source);
+        });
+    }
+
     const open = Effect.fn("Host.get")(function* (path: Path): Effect.fn.Return<
         {
             view: BoundOntology;
@@ -587,10 +616,13 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             })
         );
         let dependency: Effect.Effect<void, BackendError> | undefined;
-        const access = Effect.gen(function* () {
+        const alive = Effect.gen(function* () {
             if (!running || !live)
                 return yield* failure("SessionExpired", "This ontology binding has been released.");
             if (path.parentAccess) yield* path.parentAccess;
+        });
+        const access = Effect.gen(function* () {
+            yield* alive;
             if (dependency) yield* dependency;
         });
         // Each path belongs to one generation. Fence it once per operation,
@@ -638,8 +670,33 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const child = (edge: Edge) => check.pipe(Effect.andThen(open(resolvePath(edge))));
         const impl = node.implementation;
         const imports: Record<string, InvocationImport> = Object.create(null);
+        const selected: Record<string, ReturnType<OpenEgress>> = Object.create(null);
+        const checks: Effect.Effect<void, BackendError>[] = [];
+        const deliveryImports: Record<string, ReturnType<typeof forDelivery>> = Object.create(null);
         for (const [slot, edge] of Object.entries(node.imports)) {
             if (impl.kind === "composed" || impl.kind === "upstream") continue;
+            const selection = edge.source;
+            if (selection) {
+                const target = { ...resolvePath(edge), parentAccess: alive };
+                const resolve = lock.read(
+                    alive.pipe(
+                        Effect.andThen(open(target)),
+                        Effect.flatMap(({ view }) => propertyEgress(view, selection))
+                    ),
+                    true
+                );
+                if (impl.kind === "adapter") {
+                    // Recheck even cached reads and watch events. A live
+                    // adapter can never silently change accounts.
+                    const remote = yield* resolve;
+                    selected[slot] = Effect.succeed(remote);
+                    checks.push(remote.check);
+                } else {
+                    selected[slot] = resolve;
+                    deliveryImports[slot] = forDelivery(target, selection);
+                }
+                continue;
+            }
             const dependency = graph.nodes[edge.target]!;
             const contract = { contractId: edge.contract, version: dependency?.version };
             if (edge.reference) {
@@ -659,6 +716,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             });
             imports[slot] = Object.freeze({ ...contract, fixed });
         }
+        if (checks.length) dependency = Effect.all(checks, { discard: true });
         let openReference: FollowReference | undefined;
         // The physical authority can be shared even when its child
         // schema has no notion of the signed-in user.
@@ -692,7 +750,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             receiptAccess,
             context,
             imports: Object.freeze(imports),
-            egress: params ? Object.freeze({ ...egress.fixed, ...params.fixed }) : egress.fixed,
+            egress: Object.freeze({ ...egress.fixed, ...params?.fixed, ...selected }),
             openEgress: egress.sourced,
             egressIssuers: egress.issuers,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
@@ -770,7 +828,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             const bindings = yield* bindInvocation(
                 handler,
                 Object.fromEntries(
-                    Object.entries(node.imports).map(([slot, edge]) => [slot, { contract: edge.contract }])
+                    Object.entries(node.imports)
+                        .filter(([, edge]) => !edge.source)
+                        .map(([slot, edge]) => [slot, { contract: edge.contract }])
                 ),
                 ir
             );
@@ -841,7 +901,14 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                 run: admit,
                                 destinations: functionDestinations(node, bundle.manifest, deployment),
                                 handlers: yield* resolveHandlers(graph, node, execution.loadJavaScript),
-                                egress: backgroundEgress(path.node, node, deployment, network, admit),
+                                egress: backgroundEgress(
+                                    path.node,
+                                    node,
+                                    deployment,
+                                    network,
+                                    admit,
+                                    deliveryImports
+                                ),
                             },
                         });
                         return { ...installed, ir, instanceInputs: installed.backend.instanceInputs };

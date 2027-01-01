@@ -184,6 +184,34 @@ export function permitsEgress(grant: EgressBinding, request: EgressBinding) {
     );
 }
 
+/** Only deployments with an explicit issuer can produce stored grants.
+ * This is an installation input. A handle obtained from a query has no
+ * authority to mint another handle. */
+export type EgressAuthority = EgressBinding & { readonly delegation: true };
+export function egressAuthority(endpoint: string, options?: EgressOptions): EgressAuthority;
+export function egressAuthority(parent: EgressAuthority, limits?: EgressLimits): EgressAuthority;
+export function egressAuthority(
+    endpoint: string | EgressAuthority,
+    options: EgressOptions = {}
+): EgressAuthority {
+    if (typeof endpoint === "string")
+        return Object.freeze({ ...egress(endpoint, options), delegation: true });
+    if (
+        !endpoint ||
+        endpoint.delegation !== true ||
+        Object.keys(options).some((key) => key !== "methods" && key !== "pathPrefix" && key !== "webSocket")
+    )
+        throw new TypeError("Only a network authority can delegate a smaller scope.");
+    const narrowed = egress(endpoint.origin, {
+        ...endpoint,
+        methods: options.methods ?? endpoint.methods,
+        pathPrefix: options.pathPrefix ?? endpoint.pathPrefix,
+        webSocket: options.webSocket ?? endpoint.webSocket,
+    });
+    if (!permitsEgress(endpoint, narrowed)) throw new TypeError("Delegation exceeds its parent authority.");
+    return Object.freeze({ ...narrowed, delegation: true });
+}
+
 /** Metadata crosses the isolate boundary. Request and response body streams
  * remain on the transport. Only the response from the last forward is returned. */
 export interface HttpRequest {

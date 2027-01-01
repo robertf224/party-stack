@@ -2,6 +2,7 @@ import {
     immutableDefinition,
     providerOntology,
     egress,
+    egressAuthority,
     type schema as s,
     Type,
 } from "@party-stack/ontology-spec";
@@ -26,6 +27,8 @@ import type {
     RuntimeInputs,
     OntologyIR,
     ModuleProvider,
+    ModuleBinding,
+    EgressAuthority,
     EgressBinding,
 } from "@party-stack/ontology-spec";
 
@@ -52,8 +55,8 @@ function providerSurface(provider: ModuleProvider) {
         provider.upstream !== "parentObject" &&
         !provider.exports
     ) {
-        const source: ModuleProvider | EgressBinding | undefined = provider.bindings?.upstream;
-        if (!source || "origin" in source) break;
+        const source: ModuleBinding | undefined = provider.bindings?.upstream;
+        if (!source || "origin" in source || "provider" in source) break;
         if (seen.has(provider)) throw new TypeError("Cyclic module binding.");
         seen.add(provider);
         provider = source;
@@ -75,7 +78,21 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
     return (bindings: Exports) => {
         const { values, resources } = bind(bindings, (field, input) => {
             const slot = field.name;
+            if (field.type.kind === "egressAuthorityReference") {
+                if (
+                    !input ||
+                    typeof input !== "object" ||
+                    !("origin" in input) ||
+                    !("delegation" in input) ||
+                    input.delegation !== true
+                )
+                    throw new TypeError("Expected egress authority " + label + " " + slot);
+                const grant = input as EgressAuthority;
+                return [slot, egressAuthority(grant.origin, grant)] as const;
+            }
             if (field.type.kind === "egressReference") {
+                if (input && typeof input === "object" && "provider" in input && "source" in input)
+                    return [slot, input] as const;
                 if (!input || typeof input !== "object" || !("origin" in input))
                     throw new TypeError("Expected egress " + label + " " + slot);
                 const grant = input as EgressBinding;

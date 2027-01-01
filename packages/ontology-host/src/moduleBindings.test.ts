@@ -1,16 +1,16 @@
 import { it } from "@effect/vitest";
+import { queryData, readObjects } from "@party-stack/ontology-backend";
 // Prepare the real guest bundle at test collection. The checks below time the
 // installation and admission paths, independently of the nested Vite build.
 import "./guestSource.js";
-import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     adapter,
     cachedProxy,
     compose,
     moduleReference,
-    egress,
     implementation,
     provide,
     proxy,
@@ -84,7 +84,7 @@ const catalog = (version = "1.0.0") =>
             build(
                 provide(implementation(app, { version }), {
                     directory: provide(replica(directory), { upstream: slot }),
-                    network: egress("https://example.org"),
+                    network: egressAuthority("https://example.org"),
                 })
             )
         )
@@ -99,7 +99,11 @@ const platform = Platform.layer(MemoryRuntime.layer, {
         invoke: () => Effect.die("A deployment operation cannot invoke adapter handlers."),
         stream: () => Stream.die("unexpected stream"),
     },
-    egress: { version: "1", allow: ["https://example.org"], fetch: () => Effect.die("unexpected fetch") },
+    egress: {
+        version: "1",
+        allow: [egressAuthority("https://example.org")],
+        fetch: () => Effect.die("unexpected fetch"),
+    },
 });
 
 it.live.each(["proxy", "cachedProxy", "replica"])(
@@ -163,7 +167,7 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
                 build(
                     provide(implementation(app), {
                         directory: slot,
-                        network: egress("https://example.org"),
+                        network: egressAuthority("https://example.org"),
                     })
                 ),
                 installer

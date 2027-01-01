@@ -360,6 +360,38 @@ Use `draftFoundryMonitor` for a local preview of the request. The deployment
 target still refuses to publish monitors. A mixed release with unsupported
 resources fails preflight before function publication.
 
+## Function source imports
+
+For direct function deployments, supply an existing Foundry Data Connection
+through a source property when assembling the release.
+
+```ts
+import { foundrySources } from "@party-stack/foundry-ontology/config";
+import { build, egressAuthority, fromProperty, provide } from "@party-stack/ontology/module";
+
+const weather = provide(foundrySources, {
+    https: egressAuthority("https://weather.example/v1"),
+});
+const graph = build(
+    provide(forecast, {
+        api: fromProperty(weather, {
+            objectType: "Source",
+            primaryKey: weatherSourceRid,
+            property: "access",
+        }),
+    })
+);
+```
+
+The compiler translates the dependency to a native Functions source
+import for each function that uses `api`. The RID selects the account.
+The HTTPS boundary still limits calls from the generated wrapper. Publication
+checks the configured origin, attached network policy, export settings and
+code import permissions before writing. The installer must arrange these
+in Foundry. The target never changes those permissions.
+A live host directory, custom signing code and WebSockets cannot be
+compiled to a fixed Foundry source.
+
 ## Preview object security
 
 Inspect `(yield* target.plan(release)).objectPolicies`. A `rowFilter`

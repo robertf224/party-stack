@@ -4,6 +4,7 @@ import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontolo
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     provide,
     type EgressReference,
@@ -183,7 +184,7 @@ const testHost = (egress: PlatformEgress) =>
     }).pipe(Effect.updateService(Platform, (platform) => ({ ...platform, egress })));
 const tick = Temporal.Instant.fromEpochMilliseconds;
 const network = (fetch: NonNullable<PlatformEgress["fetch"]>): PlatformEgress => ({
-    allow: [service.instanceUrl],
+    allow: [egressAuthority(service.instanceUrl, { methods: ["GET", "POST"] })],
     version: "1",
     fetch,
 });

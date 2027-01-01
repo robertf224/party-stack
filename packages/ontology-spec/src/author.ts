@@ -109,6 +109,9 @@ export function ontologyReference(target?: OntologyIR) {
     return { ...value<v.OntologyReference>(ir), ir, ...(target && { target }) };
 }
 
+/** An installation input that can issue grants. This is never a data property. */
+export const egressAuthorityReference = () => ({ resource: "egressAuthorityReference" }) as const;
+
 /** On an object, name the issuing slot. On an import the field name
  * supplies the slot. Network policy belongs to the issued grant. */
 export function egressReference<const N extends string = "egress">(

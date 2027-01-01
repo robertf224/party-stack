@@ -2,7 +2,7 @@ import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost } from "@party-stack/ontology-host";
-import { egress } from "@party-stack/ontology-spec";
+import { egressAuthority } from "@party-stack/ontology-spec";
 import { SourcedEgressReference, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { decodeGraph, nodeContract } from "@party-stack/ontology-storage/module";
@@ -118,7 +118,7 @@ const start = Effect.fnUntraced(function* (
         executor: workerExecutor({ loader, compatibilityDate: "2026-08-27" }),
         egress: {
             version: "1",
-            allow: [egress(origin, { webSocket: true, methods: ["GET", "POST"] })],
+            allow: [egressAuthority(origin, { webSocket: true, methods: ["GET", "POST"] })],
             fetch: upstream.fetch,
             createWebSocket: upstream.createWebSocket,
         },

@@ -131,7 +131,9 @@ const launch = Effect.fnUntraced(function* () {
                         // can be held while the call is in flight.
                         return ctx.transaction(async (tx) => {
                             await tx.get("Entry", id);
-                            const sent = await ctx.env.out!.fetch("/messages", {
+                            const sent = await (
+                                await ctx.egress.open(ctx.env.out!)
+                            ).fetch("/messages", {
                                 method: "POST",
                                 body: text,
                             });
@@ -145,7 +147,11 @@ const launch = Effect.fnUntraced(function* () {
                         await Effect.runPromise(Deferred.succeed(loaded, undefined));
                         await Effect.runPromise(Deferred.await(resume));
                     }
-                    return (await ctx.env.out!.fetch("/messages", { method: "POST", body: text })).text();
+                    return (
+                        await (
+                            await ctx.egress.open(ctx.env.out!)
+                        ).fetch("/messages", { method: "POST", body: text })
+                    ).text();
                 }),
                 wait: guestAction(({ id }, ctx) =>
                     ctx.waitFor(

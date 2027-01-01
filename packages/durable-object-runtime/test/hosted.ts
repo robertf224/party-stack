@@ -91,7 +91,9 @@ export class HostedEgress extends DurableObject<unknown> {
                                     ...handler.functions,
                                     record: guestAction(async (_, ctx) => {
                                         if (ctx.env.directory) throw new Error("Unexpected function grant.");
-                                        const response = await ctx.env.audit!.fetch("/audit", {
+                                        const response = await (
+                                            await ctx.egress.open(ctx.env.audit!)
+                                        ).fetch("/audit", {
                                             method: "POST",
                                             body: "recorded",
                                         });
