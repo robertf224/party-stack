@@ -609,8 +609,11 @@ function combinedOntology(
         return items;
     }
     const byName = (item: { name: string }) => item.name;
-    const context = sources[0]!.context;
-    if (sources.some((source) => JSON.stringify(source.context) !== JSON.stringify(context)))
+    // Imports without session claims receive just their declared identity.
+    // Multiple claim schemas still need an explicit projection if they differ.
+    const contexts = sources.flatMap(({ context }) => (context ? [context] : []));
+    const context = contexts[0];
+    if (contexts.some((other) => JSON.stringify(other) !== JSON.stringify(context)))
         throw new TypeError("Specify the composed ontology for different session contexts.");
     const users = sources.flatMap(({ user }) => (user ? [user] : []));
     const user =

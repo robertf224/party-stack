@@ -917,7 +917,12 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             guard: {
                                 check: active,
                                 run: admit,
-                                destinations: functionDestinations(node, bundle.manifest, deployment),
+                                destinations: functionDestinations(
+                                    graph,
+                                    path.node,
+                                    bundle.manifest,
+                                    deployment
+                                ),
                                 handlers: yield* resolveHandlers(graph, node, execution.loadJavaScript),
                                 egress: backgroundEgress(
                                     path.node,

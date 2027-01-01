@@ -62,6 +62,7 @@ export {
     nodeOntology,
     nodeContract,
     compositionPlan,
+    egressPropertyIssuer,
     contractId,
     lockfile,
     type ModuleLock,

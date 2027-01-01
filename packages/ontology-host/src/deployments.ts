@@ -12,6 +12,7 @@ import {
     nodeOntology,
     verifyGraph,
     type ReleaseGraph,
+    type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService, type Transaction } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted } from "effect";
@@ -54,7 +55,6 @@ export interface Deployment {
     readonly installedBy?: import("@party-stack/ontology-spec/utils").UserId;
     /** BackendAdapter versions belong to the installation and are pinned across host restarts. */
     readonly adapters?: Readonly<Record<string, string>>;
-    /** Public target configuration only. Credentials stay on the host. */
     /** The release already pins all origins and grants. Also pin transport behavior. */
     readonly egress?: string;
     /** Current approvals, keyed by the exact node, slot and outbound binding.
@@ -72,8 +72,13 @@ const histories = Table.make<History>({ name: "ontology-host.history" });
 const graphs = Table.make<string>({ name: "ontology-host.releases" });
 const heads = Table.make<Deployment>({ name: "ontology-host.deployments" });
 export { identity };
-export const egressRootKey = (node: string, slot: string, binding: unknown) =>
-    identity([node, slot, binding]);
+/** Changing a direct dependency can redirect a signer without changing its
+ * code. Graph verification only permits one level of direct handler imports. */
+export function egressRootKey(id: string, node: ReleaseNode, slot: string) {
+    const edge = node.egress![slot]!;
+    const imports = edge.handler?.imports?.map((name) => node.egress![name]);
+    return identity(imports?.length ? [id, slot, edge, imports] : [id, slot, edge]);
+}
 const stale = () => failure("ViewReplaced", "The deployment changed. Resolve the binding again.");
 
 /** Persistent, exact-digest release registry and deployment heads on the host's bootstrap store.
@@ -159,7 +164,7 @@ export function makeDeployments(tables: TablesService) {
         const release = graph.id;
         const roots = Object.entries(graph.nodes).flatMap(([id, node]) =>
             Object.entries(node.egress ?? {}).flatMap(([slot, binding]) =>
-                binding.reference ? [egressRootKey(id, slot, binding)] : []
+                binding.reference ? [egressRootKey(id, node, slot)] : []
             )
         );
         const shapes = Object.entries(graph.nodes).map(([id, node]) => {

@@ -13,6 +13,7 @@ import {
     egressAuthority,
     compose,
     fromProperty,
+    proxy,
     onEnter,
     egress,
     provide,
@@ -43,7 +44,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { build, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
-import { workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
+import { workflowActivity, workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -1013,9 +1014,9 @@ it.effect.each(["granted", "revoked", "redeployed", "restricted", "unrelated"] a
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
 
-it.effect.each([false, true])(
-    "a property dependency reopens as the workflow owner after a restart (revoked=%s)",
-    (revoked, { expect }) =>
+it.effect.each(["active", "revoked", "moved", "restored", "unrelated"] as const)(
+    "a property dependency reopens as the workflow owner after a restart (%s)",
+    (mode, { expect }) =>
         Effect.gen(function* () {
             const directory = s.ontology({
                 id: "accounts",
@@ -1024,7 +1025,11 @@ it.effect.each([false, true])(
                 objectTypes: {
                     Account: s.objectType({
                         primaryKey: "id",
-                        properties: { id: s.string(), access: s.egressReference("access") },
+                        properties: {
+                            id: s.string(),
+                            access: s.egressReference("access"),
+                            archive: s.optional(s.egressReference("archive")),
+                        },
                     }),
                 },
                 actionTypes: ({ createObject, objectReference }) => ({
@@ -1056,13 +1061,25 @@ it.effect.each([false, true])(
                 },
             });
             const destination = egressAuthority("https://delivery.example");
-            const access = provide(implementation(directory), { access: destination });
-            const api = fromProperty(access, {
-                objectType: "Account",
-                primaryKey: "alice",
-                path: ["access"],
-            });
-            const workspace = compose({ id: "workspace", imports: { access, shipping: shippingApp(api) } });
+            const moved = egressAuthority("https://new.example");
+            const buildWorkspace = (grant: typeof destination, archive = destination) => {
+                const accounts = provide(implementation(directory), { access: grant, archive });
+                const access = compose({
+                    id: "directory",
+                    imports: { accounts: provide(proxy(directory), { upstream: accounts }) },
+                });
+                const api = fromProperty(access, {
+                    objectType: "Account",
+                    primaryKey: "alice",
+                    path: ["access"],
+                });
+                const app = shippingApp(api);
+                return compose({
+                    id: "workspace",
+                    imports: { access, shipping: app, activity: workflowActivity(app) },
+                });
+            };
+            const workspace = buildWorkspace(destination);
             const runtime = yield* Platform;
             const disk = yield* Effect.scope;
             const deployments = makeDeployments(
@@ -1074,7 +1091,7 @@ it.effect.each([false, true])(
                 acquire: (key) => Scope.provide(runtime.acquire(key), disk),
                 egress: {
                     version: "test",
-                    allow: [destination, egressAuthority("https://contacts.example")],
+                    allow: [destination, moved, egressAuthority("https://contacts.example")],
                     fetch: (req) =>
                         Effect.gen(function* () {
                             calls.push([req.url, yield* CurrentUser]);
@@ -1112,6 +1129,13 @@ it.effect.each([false, true])(
                         }),
                 }).pipe(Effect.provideService(Platform, retained));
                 if (install) yield* host.deploy("workspace", build(workspace));
+                else if (mode === "unrelated")
+                    yield* host.deploy("workspace", build(buildWorkspace(destination, moved)));
+                else if (mode === "moved" || mode === "restored") {
+                    yield* host.deploy("workspace", build(buildWorkspace(moved)));
+                    // Returning to the original origin still requires a new approval.
+                    if (mode === "restored") yield* host.deploy("workspace", build(workspace));
+                }
                 const binding = yield* host.bind("workspace", workspace.ontology);
                 yield* binding.get({ user: "visitor", invitation: "private" });
                 return (yield* binding.get({ user: "alice" })).backend;
@@ -1129,20 +1153,33 @@ it.effect.each([false, true])(
                 })
             );
             const resumed = yield* boot(false);
-            if (revoked)
+            const replaced = mode === "moved" || mode === "restored";
+            if (mode === "revoked" || replaced)
                 yield* resumed.applyAction({
                     id: "remove",
                     name: "remove",
                     parameters: { account: "alice" },
                 });
+            // Reapproving the account does not authorize a pending delivery.
+            if (replaced)
+                yield* resumed.applyAction({ id: "new", name: "authorize", parameters: { id: "alice" } });
             yield* TestClock.adjust(100);
+            if (replaced) {
+                const runs = yield* settled(readObjects(resumed, listed), (r) =>
+                    ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
+                );
+                expect(calls).toEqual([]);
+                expect(runs.rows[0]?.value).toMatchObject({ status: "failed", failure: "ContractChanged" });
+                expect(outcomes).toEqual([]);
+                return;
+            }
             expect(
                 yield* settled(
                     Effect.sync(() => outcomes),
                     (xs) => xs.length > 0
                 )
-            ).toEqual([!revoked]);
-            expect(calls).toEqual(revoked ? [] : [["https://delivery.example/check", "alice"]]);
+            ).toEqual([mode !== "revoked"]);
+            expect(calls).toEqual(mode === "revoked" ? [] : [["https://delivery.example/check", "alice"]]);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );
 

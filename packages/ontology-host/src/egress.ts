@@ -5,7 +5,7 @@ import { egress, httpMethods, permitsEgress, usesActionState } from "@party-stac
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { sub, selectField, field, literal, eq } from "@party-stack/ontology-spec/query/ir";
 import { handleTypes } from "@party-stack/ontology-spec/utils";
-import { nodeOntology } from "@party-stack/ontology-storage/module";
+import { egressPropertyIssuer, nodeOntology } from "@party-stack/ontology-storage/module";
 import { Effect, Schema, Scope } from "effect";
 import { egressRootKey, failure, identity } from "./deployments.js";
 import { closeNativeSocket, guardSocket, socketChannel } from "./socket.js";
@@ -233,19 +233,37 @@ export function backgroundEgress(
  * imports must not invalidate a pending call. Any readable account is
  * potentially selectable, but actual access remains a live policy check. */
 export function functionDestinations(
-    node: ReleaseNode,
+    graph: ReleaseGraph,
+    nodeId: string,
     manifest: ReleaseManifest,
     deployment: InstanceRequest["deployment"]
 ) {
-    const edges = Object.entries(node.egress ?? {});
-    const properties = Object.entries(node.imports).filter(([, edge]) => edge.source);
-    if (!edges.length && !properties.length) return;
+    const node = graph.nodes[nodeId]!;
+    const destinations = Object.entries(node.egress ?? {}).map(([slot, edge]) => ({
+        slot,
+        edge,
+        key: egressRootKey(nodeId, node, slot),
+    }));
+    const properties = Object.entries(node.imports).flatMap(([slot, edge]) => {
+        if (!edge.source) return [];
+        const issuer = egressPropertyIssuer(graph, nodeId, slot);
+        const key = issuer && egressRootKey(issuer.id, issuer.node, issuer.slot);
+        return [{ slot, edge, key }];
+    });
+    const bindings = [...destinations, ...properties];
+    if (!bindings.length) return;
     const result: Record<string, string> = Object.create(null);
     for (const [name, fn] of Object.entries(manifest.implementation?.functions ?? {})) {
-        const targets = [...edges, ...properties]
-            .filter(([slot, edge]) => edge.reference || fn.imports?.includes(slot))
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-            .map(([slot, edge]) => [slot, edge, deployment.egress]);
+        const targets = bindings
+            .filter(({ slot, edge }) => edge.reference || fn.imports?.includes(slot))
+            .sort(({ slot: a }, { slot: b }) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(({ slot, edge, key }) => [
+                slot,
+                edge,
+                deployment.egress,
+                key,
+                key && deployment.egressRoots?.[key],
+            ]);
         if (targets.length) result[name] = identity(targets);
     }
     return result;
@@ -274,7 +292,7 @@ export function bindEgress(
     const issuers: Record<string, string> = Object.create(null);
     for (const [slot, edge] of Object.entries(node.egress ?? {})) {
         if (!edge.reference || deployment.egress !== network.version || !network.permits(edge)) continue;
-        const issuer = deployment.egressRoots?.[egressRootKey(nodeId, slot, edge)];
+        const issuer = deployment.egressRoots?.[egressRootKey(nodeId, node, slot)];
         if (issuer) issuers[slot] = issuer;
     }
     const current = (ref: EgressReference) => {

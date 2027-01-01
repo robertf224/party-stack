@@ -232,7 +232,8 @@ it("infers the public surface of a disjoint composition without copying action i
     expect(() => compose({ id: "bad", imports: { a: projects, b: projects } })).toThrow(/Ambiguous/);
     const tenant = s.ontology({ id: "tenant", context: { type: s.struct({ tenant: s.string() }) } });
     expect(compose({ id: "both", imports: { home, tenant } }).ontology.context).toEqual(home.context);
-    expect(() => compose({ id: "bad", imports: { home, events } })).toThrow(/context/);
+    expect(compose({ id: "both", imports: { home, events } }).ontology.context).toEqual(home.context);
+    expect(compose({ id: "both", imports: { app: home, events } }).ontology.context).toEqual(home.context);
     const other = s.ontology({ id: "other", context: { type: s.struct({ tenant: s.integer() }) } });
     expect(() => compose({ id: "bad", imports: { home, other } })).toThrow(/context/);
     expect(() => compose({ id: "bad", imports: {} })).toThrow(/import/);

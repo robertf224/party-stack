@@ -803,26 +803,29 @@ it.live(
             const retained = Platform.of({ acquire: (key) => Scope.provide(platform.acquire(key), disk) });
             const service = session("bot");
             const ir = app;
-            const graph = build({
-                ...module,
-                ontology: ir,
-                bindings: {
-                    ...module.bindings,
-                    saved: egressAuthority("https://api.example", {
-                        ...bounds,
-                        webSocket: true,
-                        requestHeaders: ["authorization"],
-                        handler: {
-                            source,
-                            javascript: "ops",
-                            export: "sign",
-                            runAs: "bot",
-                            additionalObjects: { select: [sub("all", all)] },
-                        },
-                    }),
-                },
-            });
+            const deploymentFor = (api: typeof clockImport.api) =>
+                build({
+                    ...module,
+                    ontology: ir,
+                    bindings: {
+                        api,
+                        saved: egressAuthority("https://api.example", {
+                            ...bounds,
+                            webSocket: true,
+                            requestHeaders: ["authorization"],
+                            handler: {
+                                source,
+                                imports: ["api"],
+                                javascript: "ops",
+                                export: "sign",
+                                runAs: "bot",
+                                additionalObjects: { select: [sub("all", all)] },
+                            },
+                        }),
+                    },
+                });
             const calls: string[] = [];
+            const graph = deploymentFor(clockImport.api);
             const handshakes: unknown[] = [];
             let epoch = "one";
             const peer = new (class extends EventTarget {
@@ -980,6 +983,12 @@ it.live(
             const reopened = yield* east.get(who);
             expect(yield* reopened.backend.executeFunction("viaRecord", {})).toBe("ok");
             expect(calls).toEqual(["Bearer one", "Bearer one", "Bearer two", "Bearer one"]);
+            // The signer still has identical bytes, but its own upstream changed.
+            const previous = yield* issued(reopened.backend);
+            const next = deploymentFor(destination("https://time.example/now"));
+            yield* host.deploy(yield* host.plan("east", next, service), service);
+            const after = yield* east.get(who);
+            expect(yield* Effect.isFailure(after.egress!.open(previous))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(environment))
 );
 

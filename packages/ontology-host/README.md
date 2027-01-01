@@ -895,6 +895,11 @@ Background work uses the subscription owner without borrowing a session.
 Revoking and approving again issues a fresh grant. A cached adapter using
 the old grant must reopen.
 
+A pending function call pins the issuer behind the selected property, even
+through a proxy or composition. Changing its approved destination or the
+signing handler's own imports makes that call fail with `ContractChanged`
+before it sends a request. Unrelated grants can change independently.
+
 A property such as `access: s.egressReference("saved")` declares an egress
 slot on each `Connection`. Bind it on the module that owns the property, for example
 `provide(inventory, { saved: egressAuthority(origin + "/api") })`.

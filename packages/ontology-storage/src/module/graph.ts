@@ -228,6 +228,62 @@ export function compositionPlan(node: ReleaseNode): CompositionPlan {
     return plan;
 }
 
+/** A selected object's public type fixes the issuer slot. The value of
+ * the property, and the caller's right to use it, are resolved on use. */
+function egressPropertySlot(
+    surface: OntologyIR,
+    source: NonNullable<ReleaseNode["imports"][string]["source"]>,
+    slot: string
+) {
+    const {
+        objectType,
+        primaryKey,
+        path: [property, ...rest],
+    } = source;
+    const object = surface.objectTypes.find((o) => o.name === objectType);
+    const key = object?.properties.find((p) => p.name === object.primaryKey);
+    const field = object?.properties.find((p) => p.name === property);
+    const type =
+        field && resolveFieldType(field.type, rest, new Map(surface.types.map((t) => [t.name, t.type])));
+    const grant = type?.kind === "optional" ? resolveType(surface, type.value.type) : type;
+    if (
+        !key ||
+        grant?.kind !== "egressReference" ||
+        (resolveType(surface, key.type).kind === "integer") !== (typeof primaryKey === "number")
+    )
+        throw new TypeError("Expected a public egress property for " + slot);
+    return grant.value.egress;
+}
+
+/** A property selector can reach an issuer behind a projection. Follow
+ * only the selected object's owner so unrelated edits won't strand work. */
+export function egressPropertyIssuer(graph: ReleaseGraph, owner: string, name: string) {
+    const edge = graph.nodes[owner]?.imports[name];
+    if (!edge?.source) return;
+    const source = edge.source;
+    const slot = egressPropertySlot(nodeContract(graph, edge.target).ontology, source, name);
+    let id = edge.target;
+    let object = source.objectType;
+    const seen = new Set<string>();
+    while (!seen.has(id)) {
+        seen.add(id);
+        const node = graph.nodes[id];
+        if (!node) break;
+        const impl = node.implementation;
+        if (impl.kind === "owned" || impl.kind === "adapter")
+            return node.egress && Object.hasOwn(node.egress, slot) ? { id, node, slot } : undefined;
+        let provider = "upstream";
+        if (impl.kind === "composed") {
+            const plan = compositionPlan(node);
+            provider = plan.objects[object]!;
+            if (Object.hasOwn(plan.originals.objects, object)) object = plan.originals.objects[object]!;
+        }
+        const next = node.imports[provider];
+        if (!next || next.module || next.reference) break;
+        id = next.target;
+    }
+}
+
 const root = JSON.stringify(["root"]);
 const outputPath = (name: string) => ["exports", name];
 function packageEntries(names: readonly string[]) {
@@ -587,29 +643,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 nodeContract(graph, edge.target).ontology.id !== requirement.type.value.ontology
             )
                 throw new TypeError("Mismatched ontology ID for " + slot + " at " + id);
-            if (edge.source) {
-                const {
-                    objectType,
-                    primaryKey,
-                    path: [property, ...rest],
-                } = edge.source;
-                const surface = nodeContract(graph, edge.target).ontology;
-                const object = surface.objectTypes.find((o) => o.name === objectType);
-                const key = object?.properties.find((p) => p.name === object.primaryKey);
-                const field = object?.properties.find((p) => p.name === property);
-                const type =
-                    field &&
-                    resolveFieldType(field.type, rest, new Map(surface.types.map((t) => [t.name, t.type])));
-                if (
-                    !key ||
-                    !type ||
-                    (resolveType(surface, key.type).kind === "integer") !==
-                        (typeof primaryKey === "number") ||
-                    (type.kind === "optional" ? resolveType(surface, type.value.type) : type).kind !==
-                        "egressReference"
-                )
-                    throw new TypeError("Expected a public egress property for " + slot);
-            }
+            if (edge.source) egressPropertySlot(nodeContract(graph, edge.target).ontology, edge.source, slot);
             const version = graph.nodes[edge.target]!.version;
             if (!satisfiesModuleVersion(version, edge.version))
                 throw new TypeError("Unsatisfied version " + edge.version + " for " + slot + " at " + id);
