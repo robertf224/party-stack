@@ -3110,6 +3110,9 @@ importers:
       '@party-stack/ontology-server':
         specifier: workspace:*
         version: link:../ontology-server
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.7

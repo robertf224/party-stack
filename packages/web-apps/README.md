@@ -12,6 +12,35 @@ const html = await bundleWebApp({ entry: "./journal.ts" });
 
 Build only trusted sources. The entry can import CSS, images and fonts. The output includes a root element by default. Pass `html` to supply a template.
 
+## Distribute a ZIP
+
+```ts
+import { unpackWebApp } from "@party-stack/web-apps/archive";
+import { webAppDocument } from "@party-stack/web-apps/release";
+
+const zip = await bundleWebApp({ entry: "./journal.ts", format: "zip" });
+const files = await unpackWebApp(new Blob([new Uint8Array(zip)]));
+const html = await webAppDocument(files, async (file) => file.body);
+```
+
+The build produces `index.html` and `app.js`, plus `app.css` when needed.
+The offline reader expects those paths and the relative links generated
+by the build. It verifies file sizes and SHA-256 hashes, then reconstructs
+one document for `mountWebApp`. Authenticate the manifest separately.
+
+`unpackWebApp` accepts single-disk ZIP32 with stored or deflated entries.
+It rejects descriptors, archive comments, unsafe paths and duplicate names,
+and caps expansion at 256 files and 16 MiB total. The catalog can store
+files as ordinary attachments and retain the original archive privately.
+See [Daybreak's publication action](../../apps/desktop/src/publisher.ts).
+
+For an HTTP route, look up the request path in an authorized manifest, then
+call `serveWebFile(request, file, read)` from `/release`. The reader returns
+a `Blob`. Matching validators and `HEAD` skip it. Only use
+`{ publicImmutable: true }` at a versioned URL open to everyone. The response
+allows public caching and cross-origin subresource loads. A directly served
+page runs in a sandbox and gets no shell RPC connection.
+
 ## Inside the app
 
 ```ts

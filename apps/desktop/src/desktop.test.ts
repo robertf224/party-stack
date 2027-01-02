@@ -1,11 +1,14 @@
 import { httpClient } from "@party-stack/ontology/http";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { packageWebApp, unpackWebApp } from "@party-stack/web-apps/archive";
+import { bundleWebApp } from "@party-stack/web-apps/build";
 import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { makeCloud } from "./cloud";
 import { partition, type Connect } from "./connections";
 import { makeDesktop, type Desktop, handler } from "./desktop";
+import { guide, guideStyles } from "./guide";
 import { issues, tracks } from "./model";
+import { sampleCloud } from "./sample";
 
 const profile = { site: "sample", user: "reader" };
 const memory = () => Platform.layer(MemoryRuntime.layer);
@@ -30,12 +33,19 @@ const wait = (d: Desktop, check: (s: ReturnType<Desktop["getSnapshot"]>) => void
         { timeout: 4500, interval: 15 }
     );
 const setup = Effect.fnUntraced(function* (
-    connection = { online: true },
+    connection: {
+        online: boolean;
+        reads?: string[];
+        hold?: Promise<void>;
+        traffic?: { bytes: number; responses: number };
+    } = {
+        online: true,
+    },
     opened?: Set<string>,
-    guideApp?: string,
+    archives?: Parameters<typeof sampleCloud>[0],
     user = profile.user
 ) {
-    const cloud = yield* makeCloud(guideApp);
+    const cloud = yield* sampleCloud(archives);
     const platform = yield* Layer.build(memory());
     const connect: Connect = (name, opts) => {
         opened?.add(name);
@@ -43,10 +53,51 @@ const setup = Effect.fnUntraced(function* (
             httpClient("https://example.test/" + name, {
                 fetch: async (input, init) => {
                     if (!connection.online) throw new TypeError("Offline");
-                    return cloud.api.fetch(new Request(input, init));
+                    const response = await cloud.api.fetch(new Request(input, init));
+                    const stats = connection.traffic;
+                    if (!stats || name !== "catalog" || !response.body) return response;
+                    stats.responses++;
+                    return new Response(
+                        response.body.pipeThrough(
+                            new TransformStream({
+                                transform(chunk, controller) {
+                                    stats.bytes += chunk.byteLength;
+                                    controller.enqueue(chunk);
+                                },
+                            })
+                        ),
+                        response
+                    );
                 },
             }),
-            (client) => client.ontology(undefined, opts)
+            (client) =>
+                client.ontology(undefined, opts).pipe(
+                    Effect.map((endpoint) => {
+                        const { backend } = endpoint;
+                        const { attachments } = backend;
+                        if (name !== "catalog" || !connection.reads || !attachments) return endpoint;
+                        return {
+                            ...endpoint,
+                            backend: {
+                                ...backend,
+                                attachments: {
+                                    ...attachments,
+                                    read: (...args: Parameters<typeof attachments.read>) => {
+                                        connection.reads!.push(args[0].id);
+                                        const request = attachments.read(...args);
+                                        const hold = connection.hold;
+                                        return hold
+                                            ? Effect.andThen(
+                                                  Effect.promise(() => hold),
+                                                  request
+                                              )
+                                            : request;
+                                    },
+                                },
+                            },
+                        };
+                    })
+                )
         );
     };
     return yield* makeDesktop({ ...profile, user }, connect).pipe(Effect.provideContext(platform));
@@ -187,21 +238,34 @@ test(
     () =>
         Effect.gen(function* () {
             const opened = new Set<string>();
+            const reads: string[] = [];
             const desktop = yield* setup(
-                { online: true },
+                { online: true, reads },
                 opened,
-                "<script>" + " ".repeat(1680123) + "</script>",
+                {
+                    journal: new Blob([
+                        new Uint8Array(
+                            packageWebApp({ html: guide, styles: guideStyles, script: " ".repeat(1680123) })
+                        ),
+                    ]),
+                },
                 "visitor"
             );
             yield* Effect.promise(async () => {
                 await desktop.install("guide", "guide@1");
                 await wait(desktop, ({ apps }) => expect(apps.guide?.current?.manifest.version).toBe(1));
+                // A manifest, HTML and a stylesheet. The new JS changes the
+                // document but both revisions reference the same stylesheet.
+                expect(new Set(reads).size).toBe(3);
                 await desktop.request("guide", "guide@2");
                 await wait(desktop, ({ apps }) => {
                     expect(apps.guide?.error).toBeUndefined();
                     expect(apps.guide?.current?.manifest.version).toBe(2);
                 });
             });
+            // Two parts for the large script, with one new manifest and HTML.
+            expect(reads).toHaveLength(7);
+            expect(new Set(reads).size).toBe(7);
             const app = desktop.getSnapshot().apps.guide?.current;
             if (!app || app.data || !app.open) throw new Error("Expected an app binding");
             const guest = yield* app.open;
@@ -211,3 +275,56 @@ test(
         }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
     12000
 );
+
+test("the replica updates a large installed script by fetching only its changed parts", async () => {
+    const bytes = await bundleWebApp({
+        entry: "src/journalApp.ts",
+        html: guide,
+        styles: guideStyles,
+        format: "zip",
+    });
+    const original = new Blob([new Uint8Array(bytes)]);
+    const files = await unpackWebApp(original);
+    const read = (name: string) => files.find((f) => f.path === name)!.body.text();
+    const previous = await read("app.js");
+    const script = previous.replace("What can you hear?", "What did you hear this morning?");
+    expect(script !== previous).toBe(true);
+    const journal = new Blob([
+        new Uint8Array(packageWebApp({ html: guide, styles: await read("app.css"), script })),
+    ]);
+    await Effect.gen(function* () {
+        const traffic = { responses: 0, bytes: 0 };
+        const reads: string[] = [];
+        const connection = { online: true, traffic, reads, hold: undefined as Promise<void> | undefined };
+        const desktop = yield* setup(connection, undefined, { guide: original, journal }, "visitor");
+        yield* Effect.promise(async () => {
+            await desktop.install("guide", "guide@1");
+            await wait(desktop, ({ apps }) => expect(apps.guide?.current?.manifest.version).toBe(1));
+            const install = { ...traffic, reads: reads.length };
+            traffic.bytes = 0;
+            traffic.responses = 0;
+            reads.length = 0;
+            const waitForDownload = Promise.withResolvers<void>();
+            connection.hold = waitForDownload.promise;
+            try {
+                await desktop.request("guide", "guide@2");
+                await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0));
+                const prior = desktop.getSnapshot().apps.guide!.current!.manifest;
+                expect(prior.version).toBe(1);
+                expect(prior.main.kind === "web" && prior.main.html.includes("What can you hear?")).toBe(
+                    true
+                );
+            } finally {
+                connection.hold = undefined;
+                waitForDownload.resolve();
+            }
+            await wait(desktop, ({ apps }) => expect(apps.guide?.current?.manifest.version).toBe(2));
+            const main = desktop.getSnapshot().apps.guide!.current!.manifest.main;
+            expect(main.kind === "web" && main.html.includes("What did you hear this morning?")).toBe(true);
+            expect(traffic.responses).toBeLessThan(install.responses);
+            // Updated manifest plus a changed suffix. No unchanged assets.
+            expect(reads).toHaveLength(2);
+            expect(traffic.bytes).toBeLessThan(install.bytes / 2);
+        });
+    }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise);
+}, 20000);

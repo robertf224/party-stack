@@ -4,6 +4,13 @@ import { observations, type Journal } from "./journal";
 import "./journal.css";
 
 async function main() {
+    // Serving the same files at a public URL never grants journal access.
+    if (parent === window || location.protocol !== "about:") {
+        const tip = document.createElement("p");
+        tip.textContent = "Open Field Guide in Daybreak to keep a sound log.";
+        document.body.append(tip);
+        return;
+    }
     const app = await connect<Journal>({ writes: { defaultVisibility: "optimistic" } });
     const section = document.createElement("section");
     section.className = "journal";

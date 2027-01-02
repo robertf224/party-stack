@@ -1,27 +1,12 @@
 import { definePin } from "@party-stack/ontology";
 import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { and, ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology-spec/query";
+import { and, contains, ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { catalog } from "./catalog";
+export { catalog, catalogExports } from "./catalog";
 
 const id = s.string();
-const app = { id, title: s.string(), description: s.string(), release: s.string(), latest: s.string() };
-const release = { id, app: id, version: s.integer(), sha256: s.string(), artifact: s.attachment() };
-
-// Only the seed process can publish artifacts or upload samples.
-export const catalog = s.ontology({
-    id: "daybreak-catalog",
-    objectTypes: {
-        App: s.objectType({ primaryKey: "id", properties: app }),
-        Release: s.objectType({ primaryKey: "id", properties: release }),
-    },
-    actionTypes: ({ createObject }) => ({
-        register: s.actionType({ parameters: app, program: (args) => [createObject("App", args)] }),
-        publish: s.actionType({ parameters: release, program: (args) => [createObject("Release", args)] }),
-    }),
-});
-export const catalogExports = { objectTypes: ["App", "Release"] } as const;
-
 const message = { id, text: s.string(), time: s.integer() };
 export const discussion = s.ontology({
     id: "discussion",
@@ -144,6 +129,10 @@ export const documents = data.from({ document: "Document" });
 export const tracks = data.from({ track: "Track" });
 export const messages = queryBuilder<typeof discussion.Type>().from({ message: "Message" });
 const args = { inputs: { id } };
+const assets = directory.from({ file: "Asset" });
+export const assetsById = directory({ inputs: { ids: s.list(id) } })
+    .from({ file: "Asset" })
+    .where(({ file, $inputs }) => contains($inputs.ids, file.id));
 export const releaseById = directory(args)
     .from({ r: "Release" })
     .where(({ r, $inputs }) => eq(r.id, $inputs.id));
@@ -162,5 +151,10 @@ export const savedAudio = tracks
 
 export const libraryPin = definePin("catalog", { query: apps });
 export const installedPin = definePin("installed", {
-    query: releaseById.select(({ r }) => ({ artifact: ensureContent(r.artifact) })),
+    query: releaseById.select(({ r }) => ({
+        artifact: ensureContent(r.artifact),
+        files: assets
+            .where(({ file }) => contains(r.assetIds, file.id))
+            .select(({ file }) => ({ content: ensureContent(file.content) })),
+    })),
 });

@@ -1,6 +1,4 @@
-export const guide = String.raw`
-<html lang="en"><head><meta charset="utf-8"><title>Field Guide</title>
-<style>
+export const guideStyles = String.raw`
 *{box-sizing:border-box}
 body{margin:0 auto;background:#fff9ea;color:#2d3347;font:16px/1.5 system-ui,sans-serif;padding:24px clamp(18px,5vw,48px);max-width:720px}
 small{font-weight:700;font-size:12px;letter-spacing:.15em;color:#865230}
@@ -15,7 +13,10 @@ summary::before{content:"";background:var(--color);width:12px;height:12px;border
 summary::after{content:"+";margin-left:auto}
 details[open] summary::after{content:"−"}
 details p{margin:7px 24px 5px;font-size:15px}
-</style></head><body>
+`;
+export const guide = String.raw`
+<html lang="en"><head><meta charset="utf-8"><title>Field Guide</title>
+</head><body>
 <small>FIELD GUIDE &nbsp; / &nbsp; NO. 01</small><h1>Listening at dawn</h1>
 <p>Close your eyes for a minute. How many layers can you hear?</p>
 <figure>

@@ -60,6 +60,16 @@ try {
         });
     }
     await boot("primary");
+    const direct = await page.goto(url + "/api/apps/guide@2");
+    assert.equal(direct.status(), 200);
+    assert.match(page.url(), /\/guide@2\/[a-f0-9]{64}\/index\.html$/);
+    await page.getByText("Open Field Guide in Daybreak to keep a sound log.").waitFor();
+    assert.equal(await page.evaluate(() => window.origin), "null");
+    assert.equal(
+        await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+        "rgb(255, 249, 234)"
+    );
+    console.log("Served the revision's CSS and script with no origin or shell access.");
     await page.goto(url);
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await page.getByRole("heading", { name: "Documents" }).waitFor();

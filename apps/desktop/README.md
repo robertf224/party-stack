@@ -58,6 +58,20 @@ The process uses a single demo visitor and a local SQLite directory in
   contracts in priority order. An unknown contract is skipped. A malformed
   payload for a recognized renderer blocks activation.
 
+- [The publisher](src/publisher.ts) receives a ZIP attachment through `stage`.
+  The `publishWeb` action expands it outside the transaction. A short transaction
+  publishes the file records and release together. Retrying the same release
+  returns its digest. A different manifest requires a new version. The public
+  projection omits the original ZIP and both actions.
+- [File storage](src/parts.ts) reuses bytes by SHA-256 within each app.
+  Files over 1 MiB use content-defined chunks so an insertion can leave later
+  pieces unchanged. Each installed pin requests exactly the manifest and
+  assets for its release. The shell checks the reconstructed file digests.
+  Activation replaces the complete frame. Keep durable state on the replica
+  if it needs to survive an upgrade.
+- Open `/api/apps/guide@2` directly to try [immutable file routes](src/publicApps.ts).
+  The public page has an opaque origin and no journal access. The service
+  worker caches only the shell. The catalog supplies downloaded releases.
 - Field Guide v1 renders static HTML with scripts disabled. The
   [v2 app](src/journalApp.ts) runs in an opaque-origin iframe. The
   [shell](src/web.tsx) connects its memory replica to a separate, persistent

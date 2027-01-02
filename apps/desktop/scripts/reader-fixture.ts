@@ -7,9 +7,9 @@ import { httpClient } from "@party-stack/ontology/http";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Layer, Stream } from "effect";
 import { verify } from "../src/artifact";
-import { makeCloud } from "../src/cloud";
 import { type Catalog, type Workspace, documentById, releaseById } from "../src/model";
 import { bindReader } from "../src/reader";
+import { sampleCloud } from "../src/sample";
 import { renderView, plainText } from "../src/surface";
 
 // Bundle a real public release and its authorized query result for the
@@ -21,7 +21,7 @@ const memory = () => Platform.layer(MemoryRuntime.layer);
 await Effect.runPromise(
     Effect.scoped(
         Effect.gen(function* () {
-            const server = yield* makeCloud();
+            const server = yield* sampleCloud();
             const device = yield* Layer.build(memory());
             const connect = (api: string) =>
                 httpClient("https://daybreak.local/" + api, {

@@ -2,7 +2,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+import { unpackWebApp } from "./archive.js";
 import { bundleWebApp } from "./build.js";
+import { webAppDocument } from "./release.js";
 
 test("one portable document retains template markup and safely embeds literal closing tags", async () => {
     const dir = await mkdtemp(join(tmpdir(), "web-app-build-"));
@@ -16,6 +18,16 @@ test("one portable document retains template markup and safely embeds literal cl
             expect(html).toMatch(/<\/style><script>[\s\S]*document.title[\s\S]*<\/script><\/BODY>$/);
             expect(html.match(/<\/script>/gi)).toHaveLength(1);
             expect(html.match(/<\/style>/gi)).toHaveLength(1);
+            const bytes = await bundleWebApp({
+                entry,
+                html: "<body><h1>Notebook</h1></BODY>",
+                minify,
+                format: "zip",
+            });
+            const files = await unpackWebApp(new Blob([new Uint8Array(bytes)]));
+            expect(
+                await webAppDocument(files, async (file) => files.find((row) => row.path === file.path)!.body)
+            ).toBe(html);
         }
     } finally {
         await rm(dir, { recursive: true, force: true });

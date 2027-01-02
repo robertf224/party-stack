@@ -3,16 +3,16 @@ import { localClient } from "@party-stack/ontology/local";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeCloud } from "./cloud";
 import { documentById, type Workspace } from "./model";
 import { bindReader } from "./reader";
+import { sampleCloud } from "./sample";
 
 test("reader props track one document and only its edit intent is accepted", async () => {
     const memory = () => Platform.layer(MemoryRuntime.layer);
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const cloud = yield* makeCloud();
+                const cloud = yield* sampleCloud();
                 const device = yield* Layer.build(memory());
                 const team = yield* makeOntologyReplica<Workspace>({
                     client: localClient(cloud.team),

@@ -1,15 +1,19 @@
+import { makeOntologyReplica } from "@party-stack/ontology";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { implementation, build, provide } from "@party-stack/ontology/module";
-import { Effect } from "effect";
+import { localClient } from "@party-stack/ontology/local";
+import { implementation, build, provide, type ModuleRelease } from "@party-stack/ontology/module";
+import { loadTrustedJavaScript } from "@party-stack/ontology/module/node";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+import { Effect, Layer } from "effect";
 import { Hono } from "hono";
-import { articleView, digest, webApp, type Package } from "./artifact";
-import { guide } from "./guide";
+import { articleView, digest, type Package } from "./artifact";
 import { journal } from "./journal";
-import { catalog, catalogExports, discussion, workspace } from "./model";
+import { catalog, catalogExports, discussion, workspace, type Catalog } from "./model";
+import { publicApps } from "./publicApps";
 import { ambience } from "./samples";
 import { article as preview, reading } from "./surface";
 
@@ -51,7 +55,7 @@ const bundles = [
         title: "Field Guide",
         description: "Listen to the world waking up around you.",
         app: "guide",
-        main: [webApp(guide)],
+        main: [],
         open: [],
         groups: [],
         pins: [],
@@ -89,11 +93,16 @@ const tracks = [
     ["Under the pines", "West ridge"],
 ] as const;
 
+export interface Archives {
+    readonly guide: Blob;
+    readonly journal?: Blob;
+}
+
 // Seed through the same actions as a publisher. Never reset user edits on restart.
 const seed = Effect.fn("Desktop.seed")(function* (
     directory: BoundOntology,
     data: BoundOntology,
-    guideApp?: string
+    archives: Archives
 ) {
     const keys = Effect.fnUntraced(function* (view: BoundOntology, type: string) {
         return new Set((yield* readObjects(view.backend, objectSubset(type))).rows.map((row) => row.key));
@@ -105,17 +114,26 @@ const seed = Effect.fn("Desktop.seed")(function* (
         for (const version of [1, 2]) {
             const id = app + "@" + version;
             if (releases.has(id)) continue;
+            if (app === "guide") {
+                const interactive = version === 2 && archives.journal;
+                const blob = interactive || archives.guide;
+                const archive = { id: "archive-" + id };
+                yield* directory.backend.applyAction({
+                    id: "stage-" + id,
+                    name: "stage",
+                    parameters: { id, app, version, archive, contract: interactive ? journal.id : "" },
+                    attachmentUploads: [{ attachment: archive, blob }],
+                });
+                yield* directory.backend.applyAction({
+                    id: "publish-" + id,
+                    name: "publishWeb",
+                    parameters: { id },
+                });
+                continue;
+            }
             const artifact: Package = {
                 ...manifest,
                 version,
-                ...(app === "guide" &&
-                    version === 2 &&
-                    guideApp && {
-                        main: [
-                            { runtime: "web/2", payload: { html: guideApp, contract: journal.id } },
-                            webApp(guide),
-                        ],
-                    }),
                 ...(version === 2 && { accent: "violet" }),
                 ...(version === 2 &&
                     app === "documents" && {
@@ -141,7 +159,7 @@ const seed = Effect.fn("Desktop.seed")(function* (
             yield* directory.backend.applyAction({
                 id: "publish-" + id,
                 name: "publish",
-                parameters: { id, app, version, sha256, artifact: handle },
+                parameters: { id, app, version, sha256, artifact: handle, assetIds: [] },
                 attachmentUploads: [{ attachment: handle, blob }],
             });
         }
@@ -184,9 +202,9 @@ const seed = Effect.fn("Desktop.seed")(function* (
     }
 });
 
-export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string) {
-    const host = yield* makeHost();
-    yield* host.deploy("store", build(implementation(catalog)));
+export const makeCloud = Effect.fn("Desktop.cloud")(function* (publisher: ModuleRelease, archives: Archives) {
+    const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript });
+    yield* host.deploy("store", build(publisher));
     yield* host.deploy(
         "workspace",
         build(
@@ -201,7 +219,7 @@ export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string
     const work = yield* host.bind("workspace", workspace);
     yield* Effect.scoped(
         Effect.gen(function* () {
-            yield* seed(yield* store.get({}), yield* work.get({ user: "publisher" }), guideApp);
+            yield* seed(yield* store.get({}), yield* work.get({ user: "publisher" }), archives);
         })
     );
     // A local, single-user demo. Neither RPC route accepts a caller-supplied
@@ -217,7 +235,12 @@ export const makeCloud = Effect.fn("Desktop.cloud")(function* (guideApp?: string
     const logHttp = yield* makeOntologyHttpHandler(
         yield* makeOntologyServer({ bind: () => logs.get({ user: "visitor" }), enableRealtime: true })
     );
+    // The file route uses exactly the public catalog a browser can read.
+    const files = yield* makeOntologyReplica<Catalog>({ client: localClient(directory), live: false }).pipe(
+        Effect.provideContext(yield* Layer.build(Platform.layer(MemoryRuntime.layer)))
+    );
     const api = new Hono()
+        .route("/apps", publicApps(files.view))
         .all("/journal", (c) => logHttp(c.req.raw))
         .all("/catalog", (c) => catalogHttp(c.req.raw))
         .all("/workspace", (c) => teamHttp(c.req.raw));

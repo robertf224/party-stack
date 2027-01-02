@@ -3,8 +3,9 @@ import { reconcilePin, type PinWrite, type ReplicaPins } from "@party-stack/onto
 import { subscribeToQuery, type SubscriptionControl } from "@party-stack/ontology-subscriptions";
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Exit, Fiber, Schedule, Scope, Semaphore, Stream } from "effect";
-import { appId, grants, verify, type AppId, type Intent, type Manifest } from "./artifact";
+import { appId, grants, type AppId, type Intent, type Manifest } from "./artifact";
 import { group, makeConnections, partition, type Connect, type Profile } from "./connections";
+import { loadPackage } from "./install";
 import { observations } from "./journal";
 import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
 import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
@@ -108,8 +109,7 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         )
             return cached.manifest;
         const artifact = yield* Effect.tryPromise({
-            try: async (signal) =>
-                verify(release, await store.view.attachments.blob(release.artifact, { signal }), group),
+            try: async (signal) => loadPackage(store.view, release, { signal, group, local: true }),
             catch: (cause) => new Error("Cannot open " + id + ". " + message(cause)),
         });
         packages.set(id, { manifest: artifact, digest: release.sha256, group });

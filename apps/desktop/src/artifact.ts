@@ -1,4 +1,12 @@
+import {
+    webAppDocument,
+    checkWebFiles,
+    webDigest as digest,
+    type FileReader,
+} from "@party-stack/web-apps/release";
 import { Schema } from "effect";
+import { assetId } from "./catalog";
+import { contentHashes, type CatalogFile } from "./parts";
 import { ViewTree, renderView, plainText } from "./surface";
 import type { Release } from "./model";
 
@@ -34,24 +42,31 @@ const Package = Schema.Struct({
 });
 export type Package = typeof Package.Type;
 const decodePackage = Schema.decodeUnknownSync(Schema.fromJsonString(Package));
-type Start = { kind: "library" | "board" | "player" } | { kind: "web"; html: string; contract?: string };
+const WebPayload = Schema.Struct({
+    files: Schema.Array(
+        Schema.Struct({
+            path: Schema.NonEmptyString,
+            size: Schema.Int,
+            sha256: Schema.NonEmptyString,
+            chunks: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+        })
+    ),
+    contract: Schema.optionalKey(Schema.NonEmptyString),
+});
+type Start<T = { html: string }> =
+    | { kind: "library" | "board" | "player" }
+    | ({ kind: "web"; contract?: string } & T);
 export type Manifest = Omit<Package, "views" | "main"> & {
     readonly main: Start;
     readonly views: { readonly preview?: ViewTree; readonly reader?: ViewTree };
 };
 // A renderer may be native to the shell, or a sandbox for an entire web app.
 // Identifiers include the version of the *contract*, not a renderer build.
-const renderers: Readers<Start> = {
+const renderers: Readers<Start<typeof WebPayload.Type>> = {
     "daybreak.board/1": () => ({ kind: "board" }),
     "daybreak.library/1": () => ({ kind: "library" }),
     "daybreak.player/1": () => ({ kind: "player" }),
-    "web/2": (payload) => ({
-        kind: "web",
-        ...Schema.decodeUnknownSync(
-            Schema.Struct({ html: Schema.NonEmptyString, contract: Schema.NonEmptyString })
-        )(payload),
-    }),
-    "web/1": (payload) => ({ kind: "web", html: Schema.decodeUnknownSync(Schema.NonEmptyString)(payload) }),
+    "web/3": (payload) => ({ kind: "web", ...Schema.decodeUnknownSync(WebPayload)(payload) }),
 };
 const views: Readers<ViewTree> = {
     "daybreak.article/1": (payload) => {
@@ -62,7 +77,6 @@ const views: Readers<ViewTree> = {
 };
 export const articleView = (payload: ViewTree) =>
     ({ runtime: "daybreak.article/1", payload }) satisfies Entry;
-export const webApp = (html: string) => ({ runtime: "web/1", payload: html }) satisfies Entry;
 
 // Local grants are independent of package contents. The directory is a
 // trusted publisher in this example, the package itself grants nothing.
@@ -73,18 +87,10 @@ export const grants = {
     guide: { main: "web", open: [], pins: [], groups: [] },
 } as const satisfies Record<AppId, Pick<Package, "open" | "pins" | "groups"> & { main: Start["kind"] }>;
 
-export async function digest(bytes: ArrayBuffer) {
-    const hash = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-export async function verify(
-    release: Pick<Release, "app" | "version" | "sha256">,
-    bytes: Blob,
-    group = ""
-): Promise<Manifest> {
-    if (bytes.size > (release.app === "guide" ? 2 * 1024 * 1024 : 262144))
-        throw new Error("Package too large.");
+export { digest };
+type Revision = Pick<Release, "app" | "version" | "sha256"> & Partial<Pick<Release, "assetIds">>;
+export async function readPackage(release: Revision, bytes: Blob, group = "") {
+    if (bytes.size > 262144) throw new Error("Package too large.");
     if ((await digest(await bytes.arrayBuffer())) !== release.sha256)
         throw new Error("Artifact checksum mismatch.");
     const artifact = decodePackage(await bytes.text());
@@ -111,6 +117,16 @@ export async function verify(
         throw new Error("Publisher does not allow this app group.");
     if (Object.keys(artifact.views).length && main.kind !== "library")
         throw new Error("This renderer cannot export a document view.");
+    if (main.kind === "web") {
+        checkWebFiles(main.files);
+        const keys = new Set(main.files.flatMap(contentHashes).map((hash) => assetId(artifact.app, hash)));
+        if (
+            !release.assetIds ||
+            keys.size !== release.assetIds.length ||
+            release.assetIds.some((id) => !keys.delete(id))
+        )
+            throw new Error("Unexpected release assets.");
+    }
     const { preview, reader } = artifact.views;
     return {
         ...artifact,
@@ -120,4 +136,18 @@ export async function verify(
             ...(reader && { reader: selectEntry(reader, views) }),
         },
     };
+}
+
+export async function verify(
+    release: Revision,
+    bytes: Blob,
+    group = "",
+    read?: FileReader<CatalogFile>
+): Promise<Manifest> {
+    const result = await readPackage(release, bytes, group);
+    const { main } = result;
+    if (main.kind !== "web") return { ...result, main };
+    if (!read) throw new Error("App files unavailable.");
+    const html = await webAppDocument(main.files, read);
+    return { ...result, main: { kind: "web", html, ...(main.contract && { contract: main.contract }) } };
 }

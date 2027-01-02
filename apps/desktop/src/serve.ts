@@ -5,6 +5,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { nodePlatform } from "@party-stack/node-runtime";
 import { makeOntologyReplica } from "@party-stack/ontology";
 import { localClient } from "@party-stack/ontology/local";
+import { decodeRelease } from "@party-stack/ontology/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { Hono } from "hono";
@@ -15,7 +16,12 @@ import { Shell } from "./shell";
 import type { Catalog } from "./model";
 
 const root = "./dist/client";
-const guideApp = await readFile("./dist/packages/field-guide.html", "utf8");
+const archive = async (name: string) =>
+    new Blob([new Uint8Array(await readFile("./dist/packages/" + name + ".zip"))], {
+        type: "application/zip",
+    });
+const archives = { guide: await archive("field-guide"), journal: await archive("journal") };
+const publisher = decodeRelease(await readFile("./dist/packages/catalog.json", "utf8"));
 const template = await readFile(root + "/index.html", "utf8");
 const assets = (await readdir(root + "/assets"))
     .filter((file) => !file.endsWith(".map"))
@@ -30,7 +36,7 @@ const revision = createHash("sha256")
     .digest("hex");
 
 const main = Effect.gen(function* () {
-    const cloud = yield* makeCloud(guideApp);
+    const cloud = yield* makeCloud(publisher, archives);
     const render = Effect.scoped(
         Effect.gen(function* () {
             // Each request gets a fresh, in-memory replica of the projected public catalog.

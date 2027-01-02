@@ -3,10 +3,10 @@ import { localClient } from "@party-stack/ontology/local";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { makeCloud } from "./cloud";
 import { apps, type Catalog } from "./model";
 import { encodePage, page, usePageQuery, type PageData } from "./page";
 import { renderPage } from "./render";
+import { sampleCloud } from "./sample";
 
 function Listing() {
     const rows = usePageQuery(apps, { readFrom: "replica" });
@@ -16,7 +16,7 @@ test("nested components automatically preload only the queries read by this requ
     const html = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const cloud = yield* makeCloud();
+                const cloud = yield* sampleCloud();
                 const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 const catalog = yield* makeOntologyReplica<Catalog>({
                     client: localClient(cloud.directory),
@@ -65,7 +65,7 @@ test("a remounted component cannot resurrect the server snapshot after live data
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const cloud = yield* makeCloud();
+                const cloud = yield* sampleCloud();
                 const platform = yield* Layer.build(Platform.layer(MemoryRuntime.layer));
                 const catalog = yield* makeOntologyReplica<Catalog>({
                     client: localClient(cloud.directory),
