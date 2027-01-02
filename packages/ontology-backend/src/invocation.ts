@@ -4,11 +4,13 @@ import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { handlerIdentity, referenceTargets } from "@party-stack/ontology-spec/utils";
 import { satisfiesModuleVersion } from "@party-stack/ontology-storage/module";
 import { Context, Effect, FiberSet, Semaphore, Schema, Stream, Scope } from "effect";
+import { attachmentReader, guardedAttachments, promiseAttachments } from "./attachments.js";
 import { BackendError, classifyBackendFailure } from "./errors.js";
 import { CurrentExecutionContext, CurrentQueryAuthorization } from "./policy.js";
 import { queryData, executeQuery } from "./query.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
+import type { AttachmentReader, EffectAttachmentReader } from "@party-stack/ontology-spec";
 import type {
     OntologyIR,
     TypeDef,
@@ -258,13 +260,15 @@ export type InvocationRead = <A>(
 type ModuleHandler = (parameters: Values, client: unknown) => unknown;
 const prepare = (
     manifest: ReleaseManifest,
-    read: InvocationRead,
+    reader: Pick<import("./owned.js").FunctionReader, "snapshot" | "attachments">,
     parameters: Values,
     handler: ModuleHandler,
     token: object,
     snapshot?: { readonly parentObject: ParentObject | null }
 ) =>
     Effect.gen(function* () {
+        const owner = yield* Effect.scope;
+        const read = reader.snapshot;
         const invocation = yield* CurrentInvocation;
         const context = invocation?.context ?? (yield* CurrentExecutionContext) ?? {};
         const ir = manifest.ontology;
@@ -305,8 +309,10 @@ const prepare = (
             schema: OntologyIR,
             read: Read,
             follow: OntologyView["open"],
-            access: OntologyView["egress"]
+            access: OntologyView["egress"],
+            files: EffectAttachmentReader<BackendError>
         ): FunctionClient => {
+            const attachments = guardedAttachments(files, request);
             const query = (q: Selection, settings?: Settings) =>
                 borrow(runHandlerQuery(schema, read, q, settings));
             const child = (ref: OntologyReference) =>
@@ -317,7 +323,8 @@ const prepare = (
                             (doc, options) =>
                                 Effect.andThen(accessCheck, queryData(view.backend, doc, options)),
                             view.open,
-                            view.egress
+                            view.egress,
+                            attachmentReader(view.backend.attachments, owner)
                         )
                     )
                 );
@@ -345,6 +352,7 @@ const prepare = (
                     )
                 );
             return Object.freeze({
+                attachments: promiseAttachments(attachments, run),
                 egress: Object.freeze({
                     open: (ref: EgressReference) =>
                         run(
@@ -369,6 +377,7 @@ const prepare = (
                         ),
                 }),
                 effect: Object.freeze({
+                    attachments,
                     query,
                     egress: Object.freeze({ open: connect }),
                     open: (ref: OntologyReference) => Effect.map(child(ref), (next) => next.effect),
@@ -390,7 +399,8 @@ const prepare = (
                     )
                 ),
             open,
-            egress
+            egress,
+            reader.attachments ?? attachmentReader(undefined, owner)
         );
         const value = yield* Effect.try({
             try: () =>
@@ -409,7 +419,7 @@ const prepare = (
     });
 export const executeModuleFunction = (
     manifest: ReleaseManifest,
-    read: InvocationRead,
+    reader: Pick<import("./owned.js").FunctionReader, "snapshot" | "attachments">,
     parameters: Values,
     handler: ModuleHandler,
     snapshot?: { readonly parentObject: ParentObject | null }
@@ -417,7 +427,7 @@ export const executeModuleFunction = (
     const token = {};
     return Effect.scoped(
         Effect.gen(function* () {
-            const value = yield* prepare(manifest, read, parameters, handler, token, snapshot);
+            const value = yield* prepare(manifest, reader, parameters, handler, token, snapshot);
             if (Effect.isEffect(value))
                 return yield* Effect.mapError(
                     value as Effect.Effect<unknown, unknown, Scope.Scope>,
@@ -430,14 +440,14 @@ export const executeModuleFunction = (
 
 export const executeModuleStream = (
     manifest: ReleaseManifest,
-    read: InvocationRead,
+    reader: Pick<import("./owned.js").FunctionReader, "snapshot" | "attachments">,
     parameters: Values,
     handler: ModuleHandler
 ) => {
     const token = {};
     return Stream.unwrap(
         Effect.gen(function* () {
-            const value = yield* prepare(manifest, read, parameters, handler, token);
+            const value = yield* prepare(manifest, reader, parameters, handler, token);
             if (Stream.isStream(value))
                 return (value as Stream.Stream<unknown, unknown, Scope.Scope>).pipe(
                     Stream.mapError(classify),
@@ -462,10 +472,12 @@ export const executeModuleStream = (
 };
 
 interface FunctionClient {
+    readonly attachments: AttachmentReader;
     readonly egress: {
         readonly open: (ref: EgressReference) => Promise<EgressClient>;
     };
     readonly effect: {
+        readonly attachments: EffectAttachmentReader<BackendError>;
         readonly egress: NonNullable<OntologyView["egress"]>;
         readonly query: (q: Selection, options?: Settings) => Effect.Effect<unknown, BackendError>;
         readonly open: (

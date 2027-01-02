@@ -1,12 +1,9 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { getTargetValueType } from "@party-stack/ontology-spec/utils";
+import { attachmentSizeInRange as inRange } from "@party-stack/ontology-storage/blobs";
 import { attachmentByteSource, digestBytes } from "@party-stack/ontology-storage/blobs";
 import { Effect, Fiber } from "effect";
-import {
-    invalidAttachment as invalid,
-    attachmentSizeInRange as inRange,
-    validateAttachmentSource,
-} from "./validate.js";
+import { invalidAttachment as invalid, validateAttachmentSource } from "./validate.js";
 import type { BlobManagerService } from "./manager.js";
 import type { BlobMetadataField, PartialBlobMetadata } from "./types.js";
 import type { BackendAttachments } from "@party-stack/ontology-backend";

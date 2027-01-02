@@ -3,16 +3,8 @@ export { validByteRange, type ByteRange };
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { blobFailure } from "./model.js";
-
-/** Lazy bytes. Durable sources reopen on every consumption; incoming streams may be one-shot. */
-export interface ByteSource {
-    /** Complete file length, if this is a range of a known-size representation. */
-    readonly totalSize?: number;
-    readonly stream: Stream.Stream<Uint8Array, unknown>;
-    readonly size?: number;
-    readonly type: string;
-    readonly name?: string;
-}
+import type { ByteInput, ByteSource, ReadableByteInput } from "@party-stack/ontology-spec";
+export type { ByteInput, ByteSource, ReadableByteInput } from "@party-stack/ontology-spec";
 
 /** Bind acquisition and consumption to both the caller and an optional owner.
  * Closing either interrupts pending IO, including an acquired but unconsumed body.
@@ -40,14 +32,6 @@ export const scopedByteSource = Effect.fnUntraced(function* <E, R>(
         ).pipe(Stream.interruptWhen(Deferred.await(closed).pipe(Effect.andThen(Effect.interrupt)))),
     };
 });
-export type ByteInput = Blob | ByteSource;
-/** Application input. Length can be omitted for recordings and other generated content. */
-export interface ReadableByteInput {
-    readonly stream: ReadableStream<Uint8Array>;
-    readonly size?: number;
-    readonly type?: string;
-    readonly name?: string;
-}
 export const attachmentByteSource = (input: ByteInput | ReadableByteInput): ByteSource => {
     if ("arrayBuffer" in input) return byteSource(input);
     return Stream.isStream(input.stream)
@@ -216,7 +200,8 @@ export const sliceByteSource = (input: ByteInput, offset = 0, length?: number): 
                     position += chunk.length;
                     return chunk.subarray(start, Math.max(start, end));
                 }),
-                Stream.takeUntil(() => position >= offset + (length ?? Infinity))
+                Stream.takeUntil(() => position >= offset + (length ?? Infinity)),
+                Stream.filter((chunk) => chunk.length > 0)
             );
         }),
     };

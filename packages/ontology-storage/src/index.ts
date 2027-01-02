@@ -99,6 +99,7 @@ export {
 } from "./definition.js";
 
 export {
+    mapSources,
     collectReferences,
     containsOntologyReference,
     containsEgressReference,

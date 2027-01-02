@@ -320,7 +320,9 @@ type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"]
           readonly imports?: G & Grants;
           readonly run: (
               parameters: O["actionTypes"][K]["parameters"],
-              ctx: Omit<ActionWithInputs<O, G>, "afterCommit">
+              ctx: Omit<ActionWithInputs<O, G>, "afterCommit"> & {
+                  readonly attachments: import("./attachments.js").ActionAttachments;
+              }
           ) => FunctionResult<O["actionTypes"][K]["returnType"]>;
           readonly afterCommit?: never;
       }

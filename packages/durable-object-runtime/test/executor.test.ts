@@ -254,3 +254,33 @@ it("dispatch accepts streamed binary bodies and limits the entire upload", async
     expect(await post(4)).toBe("ok");
     await expect(post(3)).rejects.toMatchObject({ reason: "Failed" });
 });
+
+it("forwards a response stream with empty chunks across a byte-only RPC", async () => {
+    const code = {
+        kind: "javascript",
+        source: `export async function read(input, send){
+      const response=await send(input);
+      return (await response.text());
+    }`,
+    } as const;
+    const worker = workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" });
+    const read = (body: string) =>
+        run(
+            worker.invoke(code, "read", "body", () =>
+                Effect.succeed(
+                    new Response(
+                        new ReadableStream<Uint8Array>({
+                            start(sink) {
+                                sink.enqueue(new Uint8Array(0));
+                                sink.enqueue(new TextEncoder().encode(body));
+                                sink.enqueue(new Uint8Array(0));
+                                sink.close();
+                            },
+                        })
+                    )
+                )
+            )
+        );
+    expect(await read("body")).toBe("body");
+    expect(await read("")).toBe("");
+});

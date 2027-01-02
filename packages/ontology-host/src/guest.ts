@@ -4,13 +4,15 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 export { guestEgress, guestAction } from "@party-stack/ontology-storage/module";
-import { guestNetwork, type GuestSend } from "@party-stack/ontology-storage/module";
+import { guestAttachments, guestNetwork, type GuestSend } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Scope, Stream } from "effect";
 import { backendFor, discover, type AdapterResult } from "./adapterResult.js";
 import { guestWatches, type WatchCommand } from "./watchGroup.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type {
+    EffectAttachmentReader,
+    AttachmentReader,
     EgressClient,
     EgressRequest,
     EffectEgressClient,
@@ -29,12 +31,14 @@ const finish = (value: unknown) =>
         : Effect.promise(async () => value);
 type Query = (q: unknown, opts?: { inputs?: Values }) => Promise<unknown>;
 type Api = {
+    attachments: EffectAttachmentReader;
     query: (...args: Parameters<Query>) => Effect.Effect<unknown, unknown>;
     egress: {
         open: (ref: unknown) => Effect.Effect<EffectEgressClient, unknown>;
     };
 };
 interface GuestView {
+    attachments: AttachmentReader;
     open: (ref: unknown) => Promise<GuestView>;
     query: Query;
     egress: { open: (ref: unknown) => Promise<EgressClient> };
@@ -64,7 +68,8 @@ function bridge(body: string, dispatch: Callback) {
     };
     const call = async <A>(value: Values, upload?: ReadableStream<Uint8Array>) => {
         const result = await dispatch(wire.encode(value), upload);
-        if (value.kind === "fetch" && typeof result !== "string") return result as A;
+        if ((value.kind === "fetch" || value.kind === "attachment.open") && typeof result !== "string")
+            return result as A;
         if (typeof result !== "string") throw new Error("Unexpected response.");
         return wire.decode(result) as A;
     };
@@ -84,7 +89,14 @@ function bridge(body: string, dispatch: Callback) {
         const open = async (ref: unknown): Promise<GuestView> =>
             view(await call<number>({ kind: "open", port, ...locate(ref) }));
         const connect = guestNetwork(call, port, locate);
+        const attachments = guestAttachments(call, port);
+        const reads: EffectAttachmentReader = {
+            open: (file, settings) => Effect.tryPromise(() => attachments.open(file, settings)),
+            metadata: (file, settings) => Effect.tryPromise(() => attachments.metadata(file, settings)),
+            blob: (file, settings) => Effect.tryPromise(() => attachments.blob(file, settings)),
+        };
         const effect = {
+            attachments: reads,
             query: (q: unknown, options?: { inputs?: Values }) => Effect.tryPromise(() => query(q, options)),
             egress: {
                 open: (ref: unknown) =>
@@ -113,7 +125,7 @@ function bridge(body: string, dispatch: Callback) {
                     }),
             },
         };
-        return { open, query, egress: { open: connect }, effect };
+        return { attachments, open, query, egress: { open: connect }, effect };
     };
     const asEffect = (v: GuestView): EffectView => ({
         ...v.effect,

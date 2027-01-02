@@ -8,6 +8,9 @@ import {
 import { handlerIdentity, handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema, withObjectSources } from "@party-stack/ontology-storage";
 import {
+    attachmentReadCommand,
+    attachmentCreateCommand,
+    dispatchAttachment,
     networkCommand,
     networkPort,
     type GuestSend,
@@ -18,6 +21,7 @@ import {
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Option, Queue, Schema, Scope, Semaphore } from "effect";
 import { applyEdits, transactionEdits } from "./actionEdits.js";
+import { actionAttachments } from "./attachments.js";
 import { EncryptedValueSchema } from "./encrypted.js";
 import { BackendError } from "./errors.js";
 import { actionInputs } from "./inputEncryption.js";
@@ -49,6 +53,8 @@ const forward = {
 };
 const protocol = Schema.NonEmptyString.check(Schema.isPattern(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/));
 const message = Schema.Union([
+    attachmentReadCommand,
+    attachmentCreateCommand,
     Schema.Struct({ kind: Schema.Literal("forward"), options: Schema.Struct(forward) }),
     Schema.Struct({
         kind: Schema.Literal("upgrade"),
@@ -213,6 +219,7 @@ function operation(
                           {
                               name: p.name,
                               network: kinds.has("egressReference"),
+                              files: kinds.size === 1 && kinds.has("attachment") ? p.type : undefined,
                               encrypted: kinds.size === 1 && kinds.has("encrypted"),
                           },
                       ]
@@ -301,8 +308,7 @@ function operation(
         };
         const locate = (name: string, row: Fields) =>
             phase === "effect" &&
-            binding.runAs === undefined &&
-            handles.get(name)?.some((field) => field.network)
+            handles.get(name)?.some((field) => field.files || (binding.runAs === undefined && field.network))
                 ? withObjectSources({ ir, objectType: objects.get(name)!, object: row })
                 : row;
         const select = Effect.fnUntraced(function* (view: OwnedReadTransaction, req: typeof read.Type) {
@@ -327,6 +333,10 @@ function operation(
         const imports = phase === "atomic" ? {} : (binding.imports ?? {});
         const issued = Object.keys(imports).filter((name) => imports[name]!.kind === "egressReference");
         const scope = yield* Effect.scope;
+        const files =
+            !atomic && phase === "effect"
+                ? actionAttachments(storage, ir, new Set(objects.keys()), inspect, scope, denied)
+                : undefined;
         const bound = yield* bindInvocation(invocation, {
             inputs: imports,
             serviceAction: binding.runAs !== undefined ? actionType : undefined,
@@ -361,7 +371,16 @@ function operation(
         ): Effect.fn.Return<string | Response, BackendError> {
             const command = yield* decode(message, input);
             const send = (value: unknown) => encode({ value });
+            if (command.kind === "attachment.create") {
+                if (!files || !upload) return yield* denied();
+                return yield* send(yield* files.create(command, upload));
+            }
             if (upload && command.kind !== "fetch") return yield* denied();
+            if (command.kind === "attachment.open" || command.kind === "attachment.metadata") {
+                if (!files || command.port !== 0) return yield* denied();
+                const value = yield* Scope.provide(dispatchAttachment(files.reader, command), scope);
+                return value instanceof Response ? value : yield* send(value);
+            }
             if (
                 command.kind === "egress" ||
                 "socket" in command ||
@@ -478,6 +497,15 @@ function operation(
                                         moduleFingerprint(value) === moduleFingerprint(previous?.[field.name])
                                     )
                                         continue;
+                                    if (files && field.files) {
+                                        values[field.name] = yield* files.retain(
+                                            tx,
+                                            field.files,
+                                            value,
+                                            previous?.[field.name]
+                                        );
+                                        continue;
+                                    }
                                     if (
                                         !field.encrypted ||
                                         !value ||

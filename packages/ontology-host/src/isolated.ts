@@ -6,12 +6,14 @@ import {
     requestBudget,
     watchObjects,
 } from "@party-stack/ontology-backend";
-import { runHandlerQuery } from "@party-stack/ontology-backend/owned";
+import { attachmentReader, runHandlerQuery } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { QueryDocumentSchema, SourcedOntologyReference } from "@party-stack/ontology-spec/effect";
 import {
     wasmLibrary,
+    attachmentReadCommand,
+    dispatchAttachment,
     networkCommand,
     networkPort,
     type GuestSend,
@@ -45,6 +47,7 @@ const isGrant = (value: unknown): value is Grant =>
             typeof value.id === "string"));
 type Remote = EffectEgressClient;
 interface View {
+    readonly attachments?: import("@party-stack/ontology-spec").EffectAttachmentReader;
     readonly egress?: {
         readonly open: (ref: EgressReference) => Effect.Effect<Remote, unknown, Scope.Scope>;
     };
@@ -66,6 +69,7 @@ const activation = Schema.Struct({
     watches: Schema.Array(Schema.Boolean),
 });
 const message = Schema.Union([
+    attachmentReadCommand,
     Schema.Struct({ kind: Schema.Literal("nextWatch") }),
     networkCommand,
     Schema.Struct({
@@ -97,8 +101,10 @@ export function adapterEnvironment({
     const follow =
         (next: OntologyView["open"]) =>
         (ref: OntologyReference): Effect.Effect<View, BackendError, Scope.Scope> =>
-            Effect.map(next(ref), (view) =>
-                Object.freeze({
+            Effect.gen(function* () {
+                const view = yield* next(ref);
+                return Object.freeze({
+                    attachments: attachmentReader(view.backend.attachments, yield* Effect.scope),
                     open: follow(view.open),
                     egress: view.egress ?? {
                         open: () => Effect.fail(failure("NotFound", "Resource not found.")),
@@ -110,8 +116,8 @@ export function adapterEnvironment({
                             document,
                             options
                         ),
-                })
-            );
+                });
+            });
     return Object.freeze({ user, session, parentObject, definition, env, egress, open: follow(open) });
 }
 
@@ -141,6 +147,10 @@ const dispatchFor = (
             return yield* dispatch(request, body);
         const view = views[request.port];
         if (!view) return yield* denied();
+        if (request.kind === "attachment.open" || request.kind === "attachment.metadata") {
+            if (!view.attachments) return yield* denied();
+            return yield* dispatchAttachment(view.attachments, request);
+        }
         if (request.kind === "query") {
             if (!view.query) return yield* denied();
             return yield* view.query(request.document, { inputs: request.inputs });

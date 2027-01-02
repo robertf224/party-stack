@@ -173,7 +173,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
             manifest.ontology.functions.find((fn) => fn.name === name)?.returnType.kind === "stream";
         const run = yield* load(name, ref, streaming);
         functions.set(name, (tx, parameters) =>
-            (streaming ? executeModuleStream : executeModuleFunction)(manifest, tx.snapshot, parameters, run)
+            (streaming ? executeModuleStream : executeModuleFunction)(manifest, tx, parameters, run)
         );
     }
     for (const [name, handler] of functions) {

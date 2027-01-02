@@ -46,12 +46,15 @@ const app = s.ontology({
     id: "team",
     user: s.string(),
     objectTypes: {
+        Document: s.objectType({ primaryKey: "id", properties: { id: s.string(), file: s.attachment() } }),
         Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), label: s.string() } }),
     },
     actionTypes: () => ({
+        upload: s.actionType({ parameters: {}, returnType: s.string() }),
         remember: s.actionType({ parameters: { id: s.string() }, returnType: s.string() }),
     }),
     functions: {
+        preview: s.functionSignature({ parameters: {}, returnType: s.string() }),
         plus: s.functionSignature({
             parameters: { left: s.integer(), right: s.integer() },
             returnType: s.integer(),
@@ -65,13 +68,34 @@ const app = s.ontology({
     },
 });
 const notes = queryBuilder<typeof app.Type>().from({ note: "Note" });
+const files = queryBuilder<typeof app.Type>()
+    .from({ doc: "Document" })
+    .select(({ doc }) => ({ file: doc.file }));
 const api = provide(
     implementation(app, {
         imports: { directory },
         actionTypes: {
+            upload: {
+                mode: "effect",
+                run: async (_, ctx) => {
+                    const data = await ctx.attachments.create(
+                        new Blob(["x".repeat(100_000), "part"], { type: "text/plain" })
+                    );
+                    const info = await ctx.attachments.metadata(data);
+                    await ctx.transaction((tx) => tx.put("Document", { id: "first", file: data }));
+                    return info.type + " " + info.size;
+                },
+            },
             remember: ({ id }, ctx) =>
                 Effect.gen(function* () {
-                    if ("egress" in ctx || "open" in ctx || "egress" in ctx.effect || "open" in ctx.effect)
+                    if (
+                        "attachments" in ctx ||
+                        "attachments" in ctx.effect ||
+                        "egress" in ctx ||
+                        "open" in ctx ||
+                        "egress" in ctx.effect ||
+                        "open" in ctx.effect
+                    )
                         throw new Error("Unexpected capability on a snapshot action");
                     const existing = yield* ctx.effect.query(notes);
                     const label = ctx.user + "-" + add(existing.length, 1);
@@ -84,6 +108,13 @@ const api = provide(
                 }),
         },
         functions: {
+            preview: async (_, ctx) => {
+                const [item] = await ctx.query(files);
+                const file = item!.file;
+                const info = await Effect.runPromise(ctx.effect.attachments.metadata(file));
+                const body = await ctx.attachments.blob(file, { range: { offset: 100_000 } });
+                return info.size + " " + (await body.text());
+            },
             plus: ({ left, right }) => add(left, right),
             counts: () => Stream.make(1, 2, 3),
             answer: {

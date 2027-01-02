@@ -542,6 +542,35 @@ const ready = await ctx.waitFor(
 
 Registration precedes the comparison so an intervening write wakes the caller. The wait returns false on timeout and releases its observation when the call ends. Use a workflow's `waitFor` for a wait that must survive process loss.
 
+### Read and create attachments
+
+Functions and effect actions can read files from authorized object properties. A handle carries its source. The owner checks that the property still contains the file before returning metadata or opening the byte stream. Additional rows granted to a function for a calculation do not expand these grants.
+
+```ts
+const info = await ctx.attachments.metadata(file);
+const prefix = await ctx.attachments.blob(file, { range: { offset: 0, length: 1024 } });
+const { stream } = await ctx.attachments.open(file);
+```
+
+`stream` is an Effect stream of byte chunks. Consume it during this invocation. Functions also have `ctx.effect.attachments`. Use `blob` for small results up to 64 MiB.
+
+An effect action on an owned store can stage a Blob or a stream and link it in a short transaction. The action can inspect its own new file before committing. Each new file is held for this invocation. A committed object takes over retention. If the write fails, garbage collection can reclaim the file. Handing another invocation an ID grants no access.
+
+```ts
+const file = await ctx.attachments.create({
+    stream: response.body!,
+    type: "application/pdf",
+    name: "invoice.pdf",
+});
+await ctx.transaction(async (tx) => {
+    const invoice = await tx.get("Invoice", id);
+    if (!invoice) throw new Error("Unknown invoice");
+    await tx.put("Invoice", { ...invoice, file });
+});
+```
+
+Snapshot and atomic actions have no file I/O. Use ordinary input uploads for a caller-supplied file on a transactional edit. An effect action can consume it later from the stored object.
+
 ## WebAssembly in a handler
 
 Import a library with named exports from a TypeScript module. One handler

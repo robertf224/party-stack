@@ -10,6 +10,7 @@ import {
 } from "@party-stack/ontology-spec";
 import { Effect, type Scope } from "effect";
 import { Table } from "../model.js";
+import { guestActionAttachments } from "./attachments.js";
 import { guestNetwork, type GuestSend } from "./network.js";
 
 type Fields = Record<string, unknown>;
@@ -52,7 +53,12 @@ export type OperationInput = {
       }
     | { readonly phase: "egress"; readonly event: HttpEvent }
 );
-type Handler = (parameters: Fields, ctx: StateActionContext) => unknown;
+type Handler = (
+    parameters: Fields,
+    ctx: StateActionContext & {
+        readonly attachments?: import("@party-stack/ontology-spec").ActionAttachments;
+    }
+) => unknown;
 type Outbound = (request: HttpExchange, ctx: StateContext) => unknown;
 
 const wire = Table.make<unknown>({ name: "actionType" });
@@ -67,7 +73,8 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
         const { imports, phase, user, invokedBy } = message;
         const call = async <A>(command: Fields, upload?: ReadableStream<Uint8Array>) => {
             const reply = await send(wire.encode(command), upload);
-            if (command.kind === "fetch" && typeof reply !== "string") return reply as A;
+            if ((command.kind === "fetch" || command.kind === "attachment.open") && typeof reply !== "string")
+                return reply as A;
             if (typeof reply !== "string") throw new Error("Invalid operation response.");
             const response = wire.decode(reply) as { value: A } | { error: ActionFailure };
             if ("error" in response) throw new ActionImplementationError(response.error);
@@ -183,6 +190,7 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                 const { parameters, name } = message;
                 output = entry.action(phase === "cleanup" ? (parameters.data as Fields) : parameters, {
                     ...api,
+                    ...(phase === "effect" && { attachments: guestActionAttachments(call) }),
                     // The per-action declaration supplies the concrete environment type.
                     env: Object.freeze({ ...message.values, ...env }) as StateActionContext["env"],
                     id: message.id,

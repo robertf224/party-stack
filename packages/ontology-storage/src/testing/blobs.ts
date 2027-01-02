@@ -133,6 +133,28 @@ export const runBlobContract = Effect.fnUntraced(function* (tables: TablesServic
             const ownedModel = yield* makeStorageModel({ namespace: "blob-authoritative", ir });
             const owned = makeOntologyStorage(ownedModel, tables, { blobs: authoritative });
             const ownedDrafts = ownedModel.objects.Draft!;
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    yield* authoritative.stageScoped("held", new Blob(["new"]));
+                    if ((yield* authoritative.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })) !== 0)
+                        throw new Error("An upload must stay live during its action");
+                    if ((yield* authoritative.metadata("held"))?.size !== 3)
+                        throw new Error("Missing held bytes");
+                })
+            );
+            if ((yield* authoritative.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })) !== 1)
+                throw new Error("Uncommitted uploads must be released when their action returns");
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    yield* authoritative.stageScoped("saved", new Blob(["saved"]));
+                    yield* owned.put(ownedDrafts, { id: "saved", files: [{ id: "saved" }] });
+                })
+            );
+            if ((yield* authoritative.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })) !== 0)
+                throw new Error("A committed object must take over retention");
+            yield* owned.delete(ownedDrafts, "saved");
+            if ((yield* authoritative.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })) !== 1)
+                throw new Error("The action must not outlive the committed reference");
             yield* authoritative.stage("owned-file", new Blob(["authoritative"]));
             yield* owned.put(ownedDrafts, { id: "owned", files: [{ id: "owned-file" }] });
             if ((yield* authoritative.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })) !== 0)

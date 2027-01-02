@@ -95,3 +95,5 @@ Supply `egressAuthority(url)` in the platform allowlist and at installation to a
 Pass a listener grant to `yield* serve(ingressAuthority(origin, limits), site)`. A portable router accepts path parameters and explicit NDJSON or WebSocket streams. A trusted server can also mount a `fetch` handler. Supply `workerIngress(request)` to accept Workers sockets. Review and revoke releases with `ingressAccessModule`. The shared types are `HttpMethod`, `WebSocketMessage`, `WebSocketChannel` and `EffectWebSocketChannel`.
 
 Pending action waits now follow committed changes to their own IDs. An earlier blocked action still wakes affected waiters.
+
+Functions and effect actions can read authorized attachments, including ranges, through local and isolated handlers. Effect actions on owned storage can stage a new attachment and link it in a transaction. The store protects uncommitted bytes for the invocation and releases unused files for collection.

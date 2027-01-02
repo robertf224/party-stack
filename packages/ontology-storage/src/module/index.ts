@@ -1,3 +1,11 @@
+export {
+    attachmentReadCommand,
+    attachmentCreateCommand,
+    attachmentRequest,
+    dispatchAttachment,
+    guestAttachments,
+    fileHandle,
+} from "./attachments.js";
 export { guestNetwork, networkCommand, networkPort, type GuestSend } from "./network.js";
 export { wasmLibrary } from "./artifact.js";
 export { guestEgress, guestAction, stateOwner, type OperationInput } from "./operation.js";

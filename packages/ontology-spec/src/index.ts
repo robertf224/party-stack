@@ -1,3 +1,4 @@
+export type * from "./attachments.js";
 export * from "./ir/index.js";
 export * from "./definition.js";
 export * from "./lenses.js";
@@ -71,4 +72,5 @@ export type {
     HandlerEnvironment,
     FunctionContext,
     ParentObject,
+    InputEnvironment,
 } from "./client.js";

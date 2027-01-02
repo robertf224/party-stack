@@ -159,7 +159,17 @@ export function workerExecutor({
                 type: "bytes",
                 async pull(sink) {
                     try {
-                        const chunk = await reader.read();
+                        // A valid generic stream can contain empty chunks, e.g.
+                        // when skipping the prefix of a range. A byte stream rejects them.
+                        let chunk = await reader.read();
+                        while (
+                            active &&
+                            !chunk.done &&
+                            chunk.value instanceof Uint8Array &&
+                            !chunk.value.byteLength
+                        ) {
+                            chunk = await reader.read();
+                        }
                         if (chunk.done) {
                             readers.delete(reader);
                             sink.close();

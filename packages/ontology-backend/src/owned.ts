@@ -1,3 +1,4 @@
+export { attachmentReader } from "./attachments.js";
 import { usesActionState } from "@party-stack/ontology-spec";
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
@@ -52,6 +53,7 @@ import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effe
 import { Temporal } from "temporal-polyfill";
 import { analyzeActionAccess } from "./actionAccess.js";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
+import { attachmentReader, sourcedAttachment } from "./attachments.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
 import { parameterEncryption, type EncryptionFor } from "./inputEncryption.js";
@@ -151,7 +153,7 @@ export interface OwnedReadTransaction {
     readonly referenceRow?: (
         objectType: string,
         key: Key,
-        policy: OntologyIR
+        policy?: OntologyIR
     ) => Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     readonly projectRows?: QueryReader["projectRows"];
     readonly semijoin?: QueryReader["semijoin"];
@@ -179,6 +181,7 @@ export interface OwnedReadTransaction {
  * snapshot. Never hold a snapshot across an external request or a stream. */
 export interface FunctionReader extends Pick<OwnedReadTransaction, "get" | "loadSubset" | "referenceRow"> {
     readonly snapshot: import("./invocation.js").InvocationRead;
+    readonly attachments?: import("@party-stack/ontology-spec").EffectAttachmentReader<BackendError>;
 }
 export interface OwnedTransaction extends OwnedReadTransaction {
     /** The action interpreter gets issuance authority only for actions
@@ -211,6 +214,7 @@ export interface OwnedWriteTransaction extends OwnedTransaction {
     append(objectType: string, values: readonly Record<string, unknown>[]): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageTransaction extends OwnedWriteTransaction {
+    readonly claimAttachment?: (id: string) => Effect.Effect<void, BackendError>;
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
     /** The same platform keyring with an independent encryption domain per implementation. */
@@ -226,6 +230,11 @@ export interface OwnedStorageTransaction extends OwnedWriteTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
+    readonly attachments?: OntologyBackendService["attachments"];
+    readonly stageAttachment?: (
+        id: string,
+        input: ByteInput
+    ) => Effect.Effect<void, BackendError, Scope.Scope>;
     /** Logical inventory on this runtime. Upper layers use the same scope
      * for private tables and deadline sources as for the domain records. */
     readonly namespace: string;
@@ -299,6 +308,7 @@ export interface OwnedStoreAdapter extends StoreWrites, Pick<QueryAdapter, "esti
 
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    readonly stageAttachment?: OwnedStorageService["stageAttachment"];
     readonly instanceParameters?: InstanceParameters;
     /** A private capability for this authority. Its keys never cross the provider boundary. */
     readonly encryptedValues?: EncryptedValuesService;
@@ -599,6 +609,16 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 })
             );
         const tx: OwnedStorageTransaction = {
+            claimAttachment: options.blobs
+                ? (id) =>
+                      boundary(
+                          Effect.gen(function* () {
+                              const roots = options.blobs!.in(tables);
+                              yield* roots.requireBytes([id]);
+                              yield* roots.bindRemoteId(id, id);
+                          })
+                      )
+                : undefined,
             encryptedValues: options.encryptedValues,
             encryptedValuesFor: options.encryptedValuesFor,
             append: (name, values) =>
@@ -765,6 +785,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         });
 
     const trustedStorage: OwnedStorageService = {
+        attachments: options.attachments,
+        stageAttachment: options.stageAttachment,
         namespace: options.namespace,
         encryptedValues: options.encryptedValues,
         encryptedValuesFor: options.encryptedValuesFor,
@@ -1425,6 +1447,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             });
         const reader: FunctionReader = {
             snapshot,
+            attachments: attachmentReader(
+                options.attachments,
+                yield* Effect.scope,
+                sourcedAttachment(options.ir, snapshot)
+            ),
             get: (type, key) => snapshot((tx) => tx.get(type, key)),
             loadSubset: (...args) => snapshot((tx) => tx.loadSubset(...args)),
             referenceRow: (type, key, policy) =>
@@ -1708,6 +1735,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
 
 export interface OwnedBackendOptions extends Omit<
     OwnedCoreOptions,
+    | "stageAttachment"
     | "encryptedValuesFor"
     | "revisions"
     | "customActions"
@@ -2256,6 +2284,9 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                 )
             ),
         attachments: options.attachments ?? attachments(blobs),
+        stageAttachment: options.attachments
+            ? undefined
+            : (id, input) => ownedBoundary(blobs.stageScoped(id, input)),
     });
 
     const collectAttachments = (pass?: { readonly orphanGraceMs?: number; readonly limit?: number }) =>

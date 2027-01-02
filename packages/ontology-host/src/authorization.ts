@@ -463,7 +463,7 @@ const project = Effect.fnUntraced(function* (
         const referenceRow: NonNullable<OwnedReadTransaction["referenceRow"]> = Effect.fnUntraced(
             function* (type, key, policy) {
                 const local = rule.additionalObjects ? (yield* policyView(source, context)).tx : tx;
-                if (policy === boundIr) return yield* local.get(type, key);
+                if (policy === undefined || policy === boundIr) return yield* local.get(type, key);
                 const outer = yield* policyView(
                     { ir: policy, loadSubset: (name, query) => local.loadSubset(name, query) },
                     context

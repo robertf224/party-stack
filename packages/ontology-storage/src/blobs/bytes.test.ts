@@ -6,7 +6,19 @@ import {
     digestBytesSync,
     digestText,
     scopedByteSource,
+    sliceByteSource,
 } from "./bytes.js";
+
+test("a byte range never emits empty chunks for skipped prefixes or EOF", async () => {
+    const input = {
+        type: "text/plain",
+        stream: Stream.make(Uint8Array.of(1), Uint8Array.of(2), Uint8Array.of(3)),
+    };
+    const read = (offset: number) =>
+        Effect.runPromise(Stream.runCollect(sliceByteSource(input, offset).stream));
+    expect(await read(2)).toEqual([Uint8Array.of(3)]);
+    expect(await read(4)).toEqual([]);
+});
 
 test("caller scopes release an acquired source before consumption without closing its owner", async () => {
     await Effect.runPromise(

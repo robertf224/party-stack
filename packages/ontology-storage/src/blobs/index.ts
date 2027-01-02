@@ -33,7 +33,13 @@ import type { Scope } from "effect";
 export * from "./model.js";
 export * from "./bytes.js";
 export { exclusiveOwnerLiveness } from "./owners.js";
-export { collectAttachments, collectActionAttachments, collectObjectAttachments } from "./attachments.js";
+export {
+    attachmentConstraintFailure,
+    attachmentSizeInRange,
+    collectAttachments,
+    collectActionAttachments,
+    collectObjectAttachments,
+} from "./attachments.js";
 export type { AttachmentReference } from "./attachments.js";
 type Failure = BlobStorageError | OntologyStorageError;
 type BlobTarget = string | { readonly id: string; readonly range?: ByteRange };
@@ -77,6 +83,8 @@ export interface BlobStorageService {
         query?: import("../model.js").Query
     ) => Effect.Effect<import("../model.js").Row<BlobRecord>[], Failure>;
     readonly stage: (id: string, value: ByteInput) => Effect.Effect<void, Failure>;
+    /** Complete a new upload and protect it from collection in one commit. */
+    readonly stageScoped: (id: string, value: ByteInput) => Effect.Effect<void, Failure, Scope.Scope>;
     readonly cache: (id: string, value: ByteInput) => Effect.Effect<void, Failure>;
     /** Publish a previously missing interval only after the byte store consumes through EOF. */
     readonly cacheRange: (id: string, range: ByteRange, value: ByteInput) => Effect.Effect<void, Failure>;
@@ -487,7 +495,8 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         id: string,
         input: ByteInput,
         state: "staged" | "cached",
-        range?: ByteRange
+        range?: ByteRange,
+        hold?: string
     ) {
         if (!id) return yield* blobFailure("InvalidValue", "A blob handle needs an ID.");
         const value = byteSource(input);
@@ -657,6 +666,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                                 updatedAt: now,
                                 lastAccessedAt: now,
                             });
+                            if (hold) yield* replaceRoots(tx, [{ owner: hold, ids: [id] }], owner);
                             yield* tx.delete(writes, token);
                         })
                     );
@@ -808,6 +818,13 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         metadata: (id) => tables.read((tx) => find(tx, id)),
         records: (query) => tables.query(records, query),
         stage: (id, value) => write(id, value, "staged"),
+        stageScoped: Effect.fnUntraced(function* (id: string, value: ByteInput) {
+            const hold = "demand:" + owner + ":" + crypto.randomUUID();
+            yield* Effect.addFinalizer(() =>
+                tables.transaction((tx) => release(tx, hold)).pipe(Effect.orDie)
+            );
+            yield* write(id, value, "staged", undefined, hold);
+        }),
         cache: (id, value) => write(id, value, "cached"),
         cacheRange: (id, range, value) => write(id, value, "cached", range),
         readScoped: Effect.fn("BlobStorage.readScoped")(function* (id: string, range?: ByteRange) {

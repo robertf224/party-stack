@@ -130,7 +130,10 @@ export function mapSources(
                 ...(typeof item.grant === "string" && { grant: item.grant }),
                 ...(source && { source }),
             };
-        if (source && type.kind === "attachment" && typeof item.id === "string") return { ...item, source };
+        if (type.kind === "attachment" && typeof item.id === "string")
+            return source
+                ? { ...item, source }
+                : { id: item.id, ...(typeof item.type === "string" && { type: item.type }) };
         if (source && type.kind === "encrypted" && typeof item.ciphertext === "string")
             return { ciphertext: item.ciphertext, source };
         return item;

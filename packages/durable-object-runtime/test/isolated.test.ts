@@ -94,6 +94,9 @@ it("a packaged function can query a packaged adapter with a separate worker for 
                     expect(receipt.result).toBe(expected);
                 }
                 expect(seen).toEqual(["alice", "ben", "alice"]);
+                const upload = yield* view.backend.applyAction({ name: "upload", id: "doc", parameters: {} });
+                expect(upload.result).toBe("text/plain 100004");
+                expect(yield* view.backend.executeFunction("preview", {})).toBe("100004 part");
                 const tokens = view.backend.streamFunction!("answer", {});
                 expect(streaming).toBe(0);
                 expect(yield* tokens.pipe(Stream.take(1), Stream.runCollect)).toEqual([

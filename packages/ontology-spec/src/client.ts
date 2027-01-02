@@ -1,3 +1,4 @@
+import type { AttachmentReader, EffectAttachmentReader } from "./attachments.js";
 import type { TypedOntology, Value } from "./author.js";
 import type { ContractIR, ModuleImports, OntologyReferenceTargets, ModuleContract } from "./composition.js";
 import type { HttpMethod } from "./egress.js";
@@ -90,6 +91,7 @@ export interface EffectFunctionOntologyClient<
     O extends OntologyDefinition = OntologyDefinition,
     E = unknown,
 > extends EffectOntologyClient<O, E> {
+    readonly attachments: EffectAttachmentReader<E>;
     readonly egress: {
         open(reference: EgressReference): Effect.Effect<EffectEgressClient<E>, E, Scope.Scope>;
     };
@@ -101,6 +103,7 @@ export interface FunctionOntologyClient<
     O extends OntologyDefinition = OntologyDefinition,
 > extends OntologyClient<O> {
     readonly effect: EffectFunctionOntologyClient<O>;
+    readonly attachments: AttachmentReader;
     readonly egress: { open(reference: EgressReference): Promise<EgressClient> };
     open<Child extends OntologyDefinition>(
         reference: OntologyReference<string, Child>
