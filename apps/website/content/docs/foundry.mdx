@@ -146,7 +146,7 @@ The installation selects a specific Data Connection by RID. Only the functions
 that use this input receive the native source import.
 
 ```ts
-import { foundrySources } from "@party-stack/foundry-ontology/config";
+import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
 import { egressAuthority, fromProperty, implementation, provide } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
@@ -180,17 +180,60 @@ export default provide(reader, {
 });
 ```
 
-Set `directorySourceRid` to the RID of an existing REST source. The boundary
-permits GET under `/people` at the specified origin. Configureon the resulting client. Configure that source with exactly
-one HTTPS domain, [code imports, exports and network egress](https://www.palantir.com/docs/foundry/functions/api-calls).
-Deployment checks these settings and only binds the selected sources. Foundry
-enforces network policy. The shared client enforces paths, methods and headers.
-Only deploy code you trust with the full permissions of its assigned sources.
+Set `directorySourceRid` to the RID of an existing REST source with exactly
+one HTTPS domain. The client permits GET under `/people` at the specified
+origin. Deployment checks the source's [repository imports, exports and
+network policy attachments](https://www.palantir.com/docs/foundry/functions/api-calls)
+without changing them. Only deploy code you trust with the full permissions
+of its assigned sources.
 
 Direct publication is experimental. It uses internal registry and image APIs
 that can change independently of the public query API. The generated source
 locator identifies the bundled implementation by content. Publishing leaves
 the repository's Git history unchanged.
+
+### Review and change source settings
+
+Open the same `Source` contract as an administrator through the authenticated
+Foundry connection. Supply the source RIDs and HTTPS origins you intend to
+manage. Query `policyRids`, `exportsEnabled` and `repositoryImportsEnabled`
+through the ordinary ontology client. An administrator inspecting a source
+never receives its credentials or its `access` grant.
+
+```ts
+import { makeFoundryConnectivityBackend } from "@party-stack/foundry-ontology/connectivity";
+import { Effect } from "effect";
+
+const changeAttachments = Effect.scoped(
+    Effect.gen(function* () {
+        const backend = yield* makeFoundryConnectivityBackend({
+            baseUrl,
+            egress: connection.egress,
+            sources: [{ rid: directorySourceRid, origin: "https://directory.example" }],
+        });
+        return yield* backend.applyAction({
+            id: operationId,
+            name: "setSourceEgressPolicies",
+            parameters: {
+                source: directorySourceRid,
+                expected: reviewedPolicyRids,
+                policies: desiredPolicyRids,
+            },
+        });
+    })
+);
+```
+
+This replaces the whole set. A stale review returns `Conflict` before
+writing. Foundry offers no atomic compare-and-swap here, so other writers
+can still race the change. Inspect the source before retrying an uncertain
+update. Use `setSourceRepositoryImports` and `setSourceExports` separately
+when you intend to change either permission.
+
+Manage the policies themselves in
+[Control Panel](https://www.palantir.com/docs/foundry/administration/configure-egress).
+An attached policy can be pending, paused or revoked. Foundry enforces its
+current status when the workload runs.
 
 ## Start the SharedWorker
 

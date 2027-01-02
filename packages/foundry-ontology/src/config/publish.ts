@@ -1,65 +1,21 @@
 import { z } from "zod";
+import { readSources } from "../connectivity/sources.js";
 import { assemble, loadRuntime, sourceIds, upload, type Image } from "./image.js";
 import { identifier, stableVersion, type Publication, type PublishedFunction } from "./plan.js";
 import { functionsPath, registry, type Registry } from "./registry.js";
 
-const connection = z.object({
-    rid: z.string(),
-    exportSettings: z.object({ exportsEnabled: z.boolean() }),
-    worker: z.object({ type: z.literal("foundryWorker"), networkEgressPolicyRids: z.array(z.string()) }),
-    configuration: z.object({
-        type: z.literal("rest"),
-        domains: z.array(z.object({ scheme: z.string(), host: z.string(), port: z.number() })),
-    }),
-});
-const restrictions = z.object({
-    results: z.record(z.string(), z.object({ enabled: z.array(z.object({ type: z.string() })) })),
-});
-
-/** Never toggle imports, approve policies or enable exports while deploying. */
+/** Deployment inspects existing bindings and never changes permissions.
+ * Attached policies can still be pending. Foundry enforces them at runtime. */
 async function checkSources(client: Registry, { sources }: Publication) {
-    if (!sources.length) return;
-    const pending = new Map<string, string[]>();
-    for (const { rid, origin } of sources) {
-        const info = await client.json(
-            "read an HTTPS source",
-            "/api/v2/connectivity/connections/" + rid,
-            connection
-        );
-        const [domain] = info.configuration.domains;
-        const url = new URL(origin);
-        if (
-            info.rid !== rid ||
-            !domain ||
-            info.configuration.domains.length !== 1 ||
-            domain.scheme !== "HTTPS" ||
-            domain.host !== url.hostname ||
-            domain.port !== Number(url.port || 443)
-        )
-            throw new Error("The Foundry REST source must match exactly one configured HTTPS origin.");
-        const required: string[] = [];
-        if (!info.worker.networkEgressPolicyRids.length) required.push("an approved network egress policy");
-        if (!info.exportSettings.exportsEnabled) required.push("exports");
-        pending.set(rid, required);
+    const problems: string[] = [];
+    for (const source of await readSources(client, sources)) {
+        const required = [];
+        if (!source.policyRids.length) required.push("an attached network egress policy");
+        if (!source.exportsEnabled) required.push("exports");
+        if (!source.repositoryImportsEnabled) required.push("code imports");
+        if (required.length)
+            problems.push("The Foundry source " + source.rid + " needs " + required.join(", ") + ".");
     }
-    // Foundry accepts at most 100 RIDs in one read.
-    for (let i = 0; i < sources.length; i += 100) {
-        const group = sources.slice(i, i + 100).map((s) => s.rid);
-        const permissions = await client.json(
-            "verify source import permissions",
-            "/magritte-coordinator/api/code-resource-source-import/sources/usage-restrictions/bulk",
-            restrictions,
-            { sourceRids: group },
-            { method: "PUT" }
-        );
-        for (const rid of group) {
-            if (!permissions.results[rid]?.enabled.some((x) => x.type === "stemmaRepository"))
-                pending.get(rid)!.push("code imports");
-        }
-    }
-    const problems = Array.from(pending, ([rid, missing]) =>
-        missing.length ? "The Foundry source " + rid + " needs " + missing.join(", ") + "." : ""
-    ).filter(Boolean);
     if (problems.length) throw new Error(problems.join(" "));
 }
 const candidates = z.object({

@@ -1,25 +1,17 @@
 import {
-    adapter,
-    schema as s,
-    type FunctionDef,
-    type ModuleRelease,
-    type TypeDef,
-} from "@party-stack/ontology-spec";
-import {
     contractId,
     verifyGraph,
     verifyRelease,
     type ReleaseGraph,
     type ReleaseNode,
 } from "@party-stack/ontology-storage/module";
+import { foundrySources, type FoundrySource } from "../connectivity/ontology.js";
+import { sourceRid } from "../connectivity/sources.js";
 import { functionDocumentation } from "../streamDeclaration.js";
 import type { Grant } from "./runtime.js";
+import type { FunctionDef, ModuleRelease, TypeDef } from "@party-stack/ontology-spec";
 
-export interface FoundrySource {
-    readonly rid: string;
-    /** Exactly one approved HTTPS origin. The source holds the credentials. */
-    readonly origin: string;
-}
+export { foundrySources, type FoundrySource } from "../connectivity/ontology.js";
 
 export interface FoundryDeployment {
     readonly repositoryRid: string;
@@ -27,20 +19,6 @@ export interface FoundryDeployment {
      * platform runtime and installed dependencies. Never reuse its source. */
     readonly runtime: { readonly functionRid: string; readonly version: string };
 }
-
-/** A target-supplied directory. A source is addressed by RID, not origin:
- * two credentials can legitimately serve the same host. The selected field
- * lowers to the native Functions source import, never a second proxy. */
-const directory = s.ontology({
-    id: "party-stack.foundry.connectivity",
-    objectTypes: {
-        Source: s.objectType({
-            primaryKey: "rid",
-            properties: { rid: s.string(), access: s.egressReference("https") },
-        }),
-    },
-});
-export const foundrySources = adapter(directory, "foundry.connectivity");
 
 function sourceGrant(graph: ReleaseGraph | undefined, root: ReleaseNode | undefined, slot: string): Grant {
     const edge = root?.imports[slot];
@@ -55,11 +33,12 @@ function sourceGrant(graph: ReleaseGraph | undefined, root: ReleaseNode | undefi
         source.path.length !== 1 ||
         source.path[0] !== "access" ||
         typeof source.primaryKey !== "string" ||
+        !sourceRid.safeParse(source.primaryKey).success ||
         impl?.kind !== "adapter" ||
         !("name" in impl) ||
         impl.name !== foundrySources.adapter ||
         impl.dynamic ||
-        edge.contract !== contractId(directory) ||
+        edge.contract !== contractId(foundrySources.ontology) ||
         node.parameters ||
         node.exports ||
         Object.keys(node.imports).length ||
@@ -76,7 +55,7 @@ function sourceGrant(graph: ReleaseGraph | undefined, root: ReleaseNode | undefi
             "Provide " + slot + " from a Foundry Source.access property with a fixed HTTPS boundary."
         );
     return {
-        rid: identifier(source.primaryKey),
+        rid: source.primaryKey,
         origin: https.origin,
         methods: https.methods,
         pathPrefix: https.pathPrefix,

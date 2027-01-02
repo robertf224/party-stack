@@ -15,7 +15,14 @@ import {
     schema as s,
     Type,
 } from "@party-stack/ontology-spec";
-import { build, buildModule, decodeGraph, encodeGraph, lockfile } from "@party-stack/ontology-storage/module";
+import {
+    build,
+    buildModule,
+    decodeGraph,
+    encodeGraph,
+    lockfile,
+    module,
+} from "@party-stack/ontology-storage/module";
 import { Effect, Stream } from "effect";
 import { Tar } from "effect/encoding";
 import { expect, test } from "vite-plus/test";
@@ -23,7 +30,7 @@ import { plan, foundrySources, type FoundryDeployment } from "./plan.js";
 import { publish } from "./publish.js";
 import { dockerPath, functionsPath, imageName, manifestType } from "./registry.js";
 
-const source = { origin: "https://weather.example", rid: "ri.source.test" };
+const source = { origin: "https://weather.example", rid: "ri.magritte..source.test" };
 const destination: FoundryDeployment = {
     repositoryRid: "ri.stemma.test",
     runtime: { functionRid: "ri.runtime", version: "1.0.0" },
@@ -94,7 +101,7 @@ function fixture() {
     const blobs = new Map<string, Uint8Array>();
     const manifests = new Map<string, typeof manifest>();
     const state = {
-        policies: ["ri.policy"],
+        policies: ["ri.example..policy.weather"],
         allowed: true,
         exports: true,
         domain: "weather.example",
@@ -111,7 +118,10 @@ function fixture() {
         if (path === "/api/v2/connectivity/connections/" + source.rid)
             return api({
                 rid: source.rid,
-                exportSettings: { exportsEnabled: state.exports },
+                exportSettings: {
+                    exportsEnabled: state.exports,
+                    exportEnabledWithoutMarkingsValidation: false,
+                },
                 worker: { type: "foundryWorker", networkEgressPolicyRids: state.policies },
                 configuration: {
                     type: "rest",
@@ -298,9 +308,9 @@ test("preflight every function, enforce source restrictions, and reject drift be
     f.state.policies = [];
     f.state.exports = false;
     f.state.allowed = false;
-    await expect(f.deploy()).rejects.toThrow("egress policy, exports, code imports");
+    await expect(f.deploy()).rejects.toThrow("an attached network egress policy, exports, code imports");
     f.state.exports = true;
-    f.state.policies.push("approved");
+    f.state.policies.push("ri.example..policy.weather");
     f.state.allowed = false;
     await expect(f.deploy()).rejects.toThrow("code imports");
     f.state.allowed = true;
@@ -327,6 +337,31 @@ test("resume a partially registered version and protect immutable versions", asy
     expect(f.state.writes).toBe(writes);
 });
 
+test("a module input selects a live source property without baking any approval state into the release", async () => {
+    const packageWithChoice = module({
+        imports: { source: s.objectReference("Source", "string") },
+        build({ source }) {
+            const api = fromProperty(bound, { objectType: "Source", primaryKey: source, path: ["access"] });
+            return { forecast: weather(undefined, "Clear", api) };
+        },
+    });
+    expect(packageWithChoice.ir.imports[0]?.type.kind).toBe("objectReference");
+    const { forecast } = provide(packageWithChoice, { source: source.rid });
+    const graph = decodeGraph(encodeGraph(build(forecast)));
+    const publication = plan(graph, "ri.ontology", destination);
+    expect(publication.sources).toEqual([source]);
+    const f = fixture();
+    f.state.policies = [];
+    await expect(f.deploy(publication)).rejects.toThrow("attached network egress policy");
+    expect(f.state.writes).toBe(0);
+    f.state.policies = ["ri.example..policy.weather"];
+    expect((await f.deploy(publication)).changed).toBe(true);
+    const writes = f.state.writes;
+    f.state.policies = [];
+    await expect(f.deploy(publication)).rejects.toThrow("attached network egress policy");
+    expect(f.state.writes).toBe(writes);
+});
+
 test("only the terminal Foundry Source.access provider can be lowered", () => {
     const other = provide(adapter(foundrySources.ontology, "other"), {
         https: egressAuthority(source.origin),
@@ -347,10 +382,12 @@ test("only the terminal Foundry Source.access provider can be lowered", () => {
     const rebound = weather(
         undefined,
         undefined,
-        fromProperty(bound, { ...access, primaryKey: "ri.source.other" })
+        fromProperty(bound, { ...access, primaryKey: "ri.magritte..source.other" })
     );
     expect(() => build(rebound, { lock })).toThrow(/lockfile/);
-    expect(plan(build(rebound), "ri.ontology", destination).sources[0]?.rid).toBe("ri.source.other");
+    expect(plan(build(rebound), "ri.ontology", destination).sources[0]?.rid).toBe(
+        "ri.magritte..source.other"
+    );
 });
 test("plain releases require code, fixed destinations and portable function value types", () => {
     const base = { id: "Probe", objectTypes: [], types: [], actionTypes: [], linkTypes: [] };

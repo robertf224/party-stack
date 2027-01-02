@@ -360,37 +360,118 @@ Use `draftFoundryMonitor` for a local preview of the request. The deployment
 target still refuses to publish monitors. A mixed release with unsupported
 resources fails preflight before function publication.
 
-## Function source imports
+## Foundry source administration
 
-For direct function deployments, supply an existing Foundry Data Connection
-through a source property when assembling the release.
+Use `@party-stack/foundry-ontology/connectivity` for existing HTTPS REST
+sources on Foundry workers. Open one backend per authenticated account and
+supply the exact sources this installation manages. The origin includes the
+scheme and the optional port. Two sources at one origin can use different
+credentials. Foundry authorizes each operation under the connected account.
+
+Each `Source` exposes its RID, origin, attached `policyRids`, `exportsEnabled`
+and `repositoryImportsEnabled`. It never returns credentials or a usable
+`access` handle. A normal query can find the configured sources that use
+a policy.
 
 ```ts
-import { foundrySources } from "@party-stack/foundry-ontology/config";
-import { build, egressAuthority, fromProperty, provide } from "@party-stack/ontology/module";
+import {
+    foundryConnectivityOntology,
+    makeFoundryConnectivityBackend,
+} from "@party-stack/foundry-ontology/connectivity";
+import { queryData } from "@party-stack/ontology-backend";
+import { queryBuilder, compileQuery, contains } from "@party-stack/ontology-spec/query";
+import { Effect } from "effect";
 
-const weather = provide(foundrySources, {
-    https: egressAuthority("https://weather.example/v1"),
-});
-const graph = build(
-    provide(forecast, {
-        api: fromProperty(weather, {
-            objectType: "Source",
-            primaryKey: weatherSourceRid,
-            path: ["access"],
-        }),
+const options = { baseUrl, egress, sources: [{ rid: weatherSourceRid, origin: "https://weather.example" }] };
+const q = queryBuilder<typeof foundryConnectivityOntology.Type>();
+const affected = q
+    .from({ source: "Source" })
+    .where(({ source }) => contains(source.policyRids, policyRid))
+    .select(({ source }) => ({ rid: source.rid, policies: source.policyRids }));
+
+const inspect = Effect.scoped(
+    Effect.gen(function* () {
+        const settings = yield* makeFoundryConnectivityBackend(options);
+        const query = compileQuery({ affected }, { ir: foundryConnectivityOntology });
+        return yield* queryData(settings, query.document);
     })
 );
 ```
 
-The compiler translates the dependency to a native Functions source
-import for each function that uses `api`. The RID selects the account.
-The HTTPS boundary still limits calls from the generated wrapper. Publication
-checks the configured origin, attached network policy, export settings and
-code import permissions before writing. The installer must arrange these
-in Foundry. The target never changes those permissions.
-A live host directory, custom signing code and WebSockets cannot be
-compiled to a fixed Foundry source.
+To change attachments, supply the exact set the reviewer saw and the full
+desired set. An empty `policies` list removes every attachment on this source.
+
+```ts
+const update = Effect.scoped(
+    Effect.gen(function* () {
+        const settings = yield* makeFoundryConnectivityBackend(options);
+        return yield* settings.applyAction({
+            id: operationId,
+            name: "setSourceEgressPolicies",
+            parameters: {
+                source: weatherSourceRid,
+                expected: reviewedPolicyRids,
+                policies: desiredPolicyRids,
+            },
+        });
+    })
+);
+```
+
+A stale review fails with `Conflict`. Changes serialize per source within
+this backend. Foundry replaces the whole list without a conditional write,
+so a concurrent edit outside the backend can still race the update. Each
+change reads back the requested setting. If delivery or verification is
+uncertain, inspect the source before deciding whether to try again.
+
+`setSourceRepositoryImports({ source, enabled })` changes only the repository
+import setting. `setSourceExports({ source, enabled })` requires Foundry's
+[export permission](https://www.palantir.com/docs/foundry/api/v2/connectivity-v2-resources/connections/update-export-settings-for-connection/).
+The adapter leaves exceptional markings settings to Control Panel.
+Policy attachment and repository imports use version-sensitive Data
+Connection service contracts. Test changes on a non-production source
+before using them in another enrollment.
+
+Request, approve and revoke the underlying network policies in
+[Control Panel](https://www.palantir.com/docs/foundry/administration/configure-egress).
+Pending, paused and revoked policies can be attached. An attachment alone
+does not establish that traffic will pass.
+
+## Function source imports
+
+The same `Source` contract supplies a native Functions import. The installer
+can select the source with an ordinary object reference input.
+
+```ts
+import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
+import { schema as s } from "@party-stack/ontology-spec";
+import { build, egressAuthority, fromProperty, module, provide } from "@party-stack/ontology/module";
+
+const weather = provide(foundrySources, {
+    https: egressAuthority("https://weather.example/v1"),
+});
+const weatherApp = module({
+    imports: { source: s.objectReference("Source", "string") },
+    build({ source }) {
+        const api = fromProperty(weather, {
+            objectType: "Source",
+            primaryKey: source,
+            path: ["access"],
+        });
+        return { forecast: provide(forecast, { api }) };
+    },
+});
+const graph = build(provide(weatherApp, { source: weatherSourceRid }).forecast);
+```
+
+The release pins the source selection. Each function that depends on `api`
+receives a native code import for that RID. The generated wrapper enforces
+the HTTPS boundary. Publication rechecks the current origin, policy
+attachments, exports and repository imports before writing. It never
+updates source permissions. Foundry still enforces policy status and
+workload permissions when the function runs. A live host directory,
+custom signing code and WebSockets cannot be compiled to a fixed Foundry
+source.
 
 ## Preview object security
 

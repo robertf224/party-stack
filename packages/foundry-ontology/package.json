@@ -24,6 +24,10 @@
             "types": "./lib/automate/index.d.ts",
             "default": "./lib/automate/index.js"
         },
+        "./connectivity": {
+            "types": "./lib/connectivity/index.d.ts",
+            "default": "./lib/connectivity/index.js"
+        },
         "./meta": {
             "types": "./lib/meta/index.d.ts",
             "default": "./lib/meta/index.js"
