@@ -15,6 +15,7 @@ import type {
     HttpDispatch,
     OpenEgress,
     EgressImport,
+    ValueImport,
     OntologyView,
     OpenedEgress,
     ReferenceSnapshot,
@@ -164,27 +165,36 @@ export type EgressCheck = (
 /** Only the selector is part of the release. Resolve the current grant
  * under the caller on the same public surface used by an ordinary query.
  * In particular, a selected provider never becomes a general ontology import. */
-export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
+export const propertyValue = Effect.fn("Host.propertyValue")(function* (
     view: OntologyView,
     source: NonNullable<ReleaseNode["imports"][string]["source"]>
 ) {
     const object = view.ir.objectTypes.find((o) => o.name === source.objectType);
-    if (!object || !view.egress || !object.properties.some((p) => p.name === source.path[0]))
-        return yield* denied();
+    if (!object || !object.properties.some((p) => p.name === source.path[0])) return yield* denied();
     const selected = yield* queryData(view.backend, {
         select: [
             sub("rows", {
                 from: { source: { objectType: object.name }, binding: "owner" },
                 where: eq(field("owner", object.primaryKey), literal(source.primaryKey)),
-                select: [selectField("grant", field("owner", ...source.path))],
+                select: [selectField("value", field("owner", ...source.path))],
             }),
         ],
     });
     const rows = selected.rows;
     if (!Array.isArray(rows) || rows.length !== 1) return yield* denied();
-    const grant = yield* Schema.decodeUnknownEffect(SourcedEgressReference)(rows[0]?.grant).pipe(
-        Effect.mapError(denied)
-    );
+    const value: unknown = rows[0]?.value;
+    if (value === undefined || value === null) return yield* denied();
+    return value;
+});
+
+export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
+    view: OntologyView,
+    source: NonNullable<ReleaseNode["imports"][string]["source"]>
+) {
+    if (!view.egress) return yield* denied();
+    const grant = yield* Schema.decodeUnknownEffect(SourcedEgressReference)(
+        yield* propertyValue(view, source)
+    ).pipe(Effect.mapError(denied));
     if (
         grant.source.objectType !== source.objectType ||
         grant.source.primaryKey !== source.primaryKey ||
@@ -194,7 +204,7 @@ export const propertyEgress = Effect.fn("Host.propertyEgress")(function* (
     return yield* view.egress.open(grant);
 });
 
-type Selections = Readonly<Record<string, (user: string | number) => ReturnType<OpenEgress>>>;
+type Selections<T = ReturnType<OpenEgress>> = Readonly<Record<string, (user: string | number) => T>>;
 /** A wake carries no connection to the opening caller. Its authority is
  * checked by the hosted projection and the issuer's policy. */
 export function backgroundEgress(
@@ -204,9 +214,10 @@ export function backgroundEgress(
     network: Transport,
     admit: Admission,
     selections: Selections,
+    valueSelections: Selections<ReturnType<ValueImport>>,
     manifest: ReleaseManifest
 ) {
-    if (!node.egress && !Object.keys(selections).length) return;
+    if (!node.egress && !Object.keys(selections).length && !Object.keys(valueSelections).length) return;
     return (verify: EgressCheck, dispatch: DispatchHttp, user: string | number) => {
         return bindEgress(
             nodeId,
@@ -221,6 +232,10 @@ export function backgroundEgress(
             {
                 manifest,
                 selections,
+                valueSelections,
+                values: Object.fromEntries(
+                    Object.entries(valueSelections).map(([slot, resolve]) => [slot, resolve(user)])
+                ),
                 grants: Object.fromEntries(
                     Object.entries(selections).map(([slot, resolve]) => [slot, resolve(user)])
                 ),
@@ -255,7 +270,7 @@ export function functionDestinations(
     const result: Record<string, string> = Object.create(null);
     for (const [name, fn] of Object.entries(manifest.implementation?.functions ?? {})) {
         const targets = bindings
-            .filter(({ slot, edge }) => edge.reference || fn.imports?.includes(slot))
+            .filter(({ slot, edge }) => edge.reference || Object.hasOwn(fn.imports ?? {}, slot))
             .sort(({ slot: a }, { slot: b }) => (a < b ? -1 : a > b ? 1 : 0))
             .map(({ slot, edge, key }) => [
                 slot,
@@ -284,6 +299,8 @@ export function bindEgress(
     inputs: {
         readonly manifest?: ReleaseManifest;
         readonly selections: Selections;
+        readonly valueSelections?: Selections<ReturnType<ValueImport>>;
+        readonly values?: Readonly<Record<string, ReturnType<ValueImport>>>;
         readonly grants: Readonly<Record<string, ReturnType<OpenEgress>>>;
     }
 ) {
@@ -519,8 +536,11 @@ export function bindEgress(
     // be reopened this way and must never cross the identity boundary.
     const fixed: Record<string, EgressImport> = Object.create(null);
     const bind =
-        (slot: string, resolve: (service?: string | number) => ReturnType<OpenEgress>): EgressImport =>
-        (name) => {
+        <T>(
+            slot: string,
+            resolve: (service?: string | number) => Effect.Effect<T, BackendError, Scope.Scope>
+        ) =>
+        (name?: string) => {
             if (name === undefined) return resolve();
             const actions = inputs.manifest?.implementation?.actionTypes;
             const binding = actions && Object.hasOwn(actions, name) ? actions[name] : undefined;
@@ -528,11 +548,18 @@ export function bindEgress(
                 !usesActionState(binding) ||
                 binding.runAs === undefined ||
                 binding.runAs !== deployment.installedBy ||
-                !binding.imports?.includes(slot)
+                !Object.hasOwn(binding.imports ?? {}, slot)
             )
                 return Effect.fail(denied());
             return resolve(binding.runAs);
         };
+    const values: Record<string, ValueImport> = Object.create(null);
+    for (const [slot, value] of Object.entries(inputs.values ?? {})) {
+        const selected = inputs.valueSelections?.[slot];
+        values[slot] = bind(slot, (service) =>
+            service === undefined ? value : (selected?.(service) ?? Effect.fail(denied()))
+        );
+    }
     const bindings = node.egress ?? {};
     for (const [slot, edge] of Object.entries(bindings)) {
         if (!edge.reference) fixed[slot] = bind(slot, (service) => open(slot, edge, { actor: service }));
@@ -584,5 +611,11 @@ export function bindEgress(
                 );
             })
         );
-    return { fixed: Object.freeze(fixed), sourced, checkInput, issuers: Object.freeze(issuers) };
+    return {
+        fixed: Object.freeze(fixed),
+        values: Object.freeze(values),
+        sourced,
+        checkInput,
+        issuers: Object.freeze(issuers),
+    };
 }

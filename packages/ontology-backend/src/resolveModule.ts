@@ -6,7 +6,7 @@ import {
     CurrentInvocation,
     executeModuleFunction,
     executeModuleStream,
-    withFixedEgress,
+    withHandlerImports,
 } from "./invocation.js";
 import { moduleAction } from "./moduleAction.js";
 import { statefulAction } from "./operation.js";
@@ -177,7 +177,7 @@ export const resolveRelease = Effect.fn("Module.resolve")(function* (
         );
     }
     for (const [name, handler] of functions) {
-        const restrict = withFixedEgress(manifest.implementation.functions[name]!.imports);
+        const restrict = withHandlerImports(manifest.implementation.functions[name]!.imports);
         functions.set(name, (reader, params) => {
             const run = handler(reader, params);
             return Stream.isStream(run)

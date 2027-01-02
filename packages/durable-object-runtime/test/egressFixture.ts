@@ -139,8 +139,13 @@ export const release = buildModule({
     ontology: reader,
     imports,
     actionTypes: {
-        record: { mode: "effect", javascript: "record", imports: ["audit"] },
-        notify: { mode: "effect", javascript: "notify", imports: ["team"], runAs: "service" },
+        record: { mode: "effect", javascript: "record", imports: { audit: s.egressReference().ir } },
+        notify: {
+            mode: "effect",
+            javascript: "notify",
+            imports: { team: s.egressReference().ir, owner: s.string().ir },
+            runAs: "service",
+        },
     },
     functions: { request: { javascript: "request", imports: handler.functions.request.imports } },
 });

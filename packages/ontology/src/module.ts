@@ -79,7 +79,7 @@ export {
     replica,
     proxy,
     provide,
-    fromProperty,
+    getObject,
     type PropertyDependency,
     cachedProxy,
     requirements,

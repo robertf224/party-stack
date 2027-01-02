@@ -445,7 +445,7 @@ can select the source with an ordinary object reference input.
 ```ts
 import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
 import { schema as s } from "@party-stack/ontology-spec";
-import { build, egressAuthority, fromProperty, module, provide } from "@party-stack/ontology/module";
+import { build, egressAuthority, getObject, module, provide } from "@party-stack/ontology/module";
 
 const weather = provide(foundrySources, {
     https: egressAuthority("https://weather.example/v1"),
@@ -453,11 +453,7 @@ const weather = provide(foundrySources, {
 const weatherApp = module({
     imports: { source: s.objectReference("Source", "string") },
     build({ source }) {
-        const api = fromProperty(weather, {
-            objectType: "Source",
-            primaryKey: source,
-            path: ["access"],
-        });
+        const api = getObject(weather, "Source", source).access;
         return { forecast: provide(forecast, { api }) };
     },
 });

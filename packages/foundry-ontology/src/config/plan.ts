@@ -169,7 +169,9 @@ export function plan(input: ModuleRelease | ReleaseGraph, ontologyRid: string, t
         if ("external" in source)
             throw new TypeError("Foundry deployment requires bundled JavaScript for " + fn.name + ".");
         const grants: Record<string, Grant> = Object.fromEntries(
-            (source.imports ?? []).map((slot) => {
+            Object.entries(source.imports ?? {}).map(([slot, type]) => {
+                if (type.kind !== "egressReference")
+                    throw new TypeError("Only egress property imports are available on the Foundry target.");
                 const grant = sourceGrant(graph, root, slot);
                 const { origin, rid } = grant;
                 if (sources.has(rid) && sources.get(rid)!.origin !== origin)

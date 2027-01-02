@@ -1,4 +1,4 @@
-import type { TypedOntology } from "./author.js";
+import type { TypedOntology, Value } from "./author.js";
 import type { ContractIR, ModuleImports, OntologyReferenceTargets, ModuleContract } from "./composition.js";
 import type { HttpMethod } from "./egress.js";
 import type { QueryDocument } from "./ir/index.js";
@@ -34,7 +34,7 @@ export interface EffectOntologyClient<O extends OntologyDefinition = OntologyDef
 type Targets<IR> = string extends OntologyReferenceTargets<IR> ? never : OntologyReferenceTargets<IR>;
 /** A property-selected dependency has no fixed instance in the environment.
  * Its handle must be read under the caller's policy. */
-export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly string[] = []> = {
+export type ModuleEnvironment<I extends ModuleImports, IR, E = {}> = {
     readonly [K in Exclude<keyof I, Targets<IR>>]: I[K] extends ModuleContract
         ? OntologyReference<
               ContractIR<I[K]>["id"] & string,
@@ -43,8 +43,14 @@ export type ModuleEnvironment<I extends ModuleImports, IR, E extends readonly st
                   : OntologyDefinition
           >
         : never;
-} & {
-    readonly [K in E[number]]: EgressReference<K>;
+} & InputEnvironment<E>;
+
+export type InputEnvironment<E> = {
+    readonly [K in keyof E]: E[K] extends { ir: { kind: "egressReference" } }
+        ? EgressReference<K & string>
+        : E[K] extends Value
+          ? E[K]["Type"]
+          : EgressReference<K & string>;
 };
 
 export interface EgressRequest {
@@ -114,9 +120,5 @@ export interface HandlerEnvironment<O extends OntologyDefinition, Env> {
 }
 /** The handler starts in the current ontology. open(ref) returns a view
  * with the same operations, scoped to the referenced ontology. */
-export interface FunctionContext<
-    IR extends TypedOntology,
-    I extends ModuleImports = {},
-    E extends readonly string[] = [],
->
+export interface FunctionContext<IR extends TypedOntology, I extends ModuleImports = {}, E = {}>
     extends HandlerEnvironment<IR["Type"], ModuleEnvironment<I, IR, E>>, FunctionOntologyClient<IR["Type"]> {}

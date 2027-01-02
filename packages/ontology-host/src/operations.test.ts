@@ -206,7 +206,7 @@ it.effect(
                 kind: "javascript",
                 mode: "effect",
                 runAs: svc,
-                imports: ["out"],
+                imports: { out: { kind: "egressReference" } },
                 owner: ir.id,
             });
             expect(yield* Effect.isFailure(bob.applyAction(save))).toBe(true);

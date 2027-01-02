@@ -1,16 +1,17 @@
-import { type EgressRequirement } from "./egress.js";
 import { cloneDefinition } from "./ir/clone.js";
+import { equalValues } from "./query/operators.js";
 import { inputReferences, exprIr, type Expr, type Ref } from "./query/typed.js";
-import {
-    type ModuleObjects,
-    type ObjectDeclarations,
-    type DeclareObject,
-    type CheckObjectGroups,
-} from "./subscriptions.js";
+import { type ModuleObjects, type ObjectDeclarations, type CheckObjectGroups } from "./subscriptions.js";
 import type { ActionTransaction, StateActionContext } from "./action.js";
 import type { TypedOntology } from "./author.js";
-import type { HandlerEnvironment, FunctionContext, OntologyClient, EffectOntologyClient } from "./client.js";
-import type { ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
+import type {
+    InputEnvironment,
+    HandlerEnvironment,
+    FunctionContext,
+    OntologyClient,
+    EffectOntologyClient,
+} from "./client.js";
+import type { RuntimeInputs, ModuleComposition, ModuleImports, PackagedModule } from "./composition.js";
 import type { OntologyIR, Expression, TypeDef } from "./ir/index.js";
 import type { OntologyDefinition, ObjectOf, PrimaryKeyOf } from "./model.js";
 import type { PrivateSource, PrivateImplementation } from "./privateAction.js";
@@ -130,7 +131,7 @@ type StateAccess = {
     /** Requires installation by this account. The caller and run-as
      * account are independently authorized for the action. */
     readonly runAs?: string | number;
-    readonly imports?: readonly string[];
+    readonly imports?: Readonly<Record<string, TypeDef>>;
     /** Named post-commit export for best-effort cleanup by an atomic action. */
     readonly afterCommit?: string;
 };
@@ -177,7 +178,7 @@ export interface OntologyImplementation<IR extends OntologyIR = OntologyIR> {
 /** Handler-local imports are names in the enclosing implementation. The
  * deployment chooses how to supply them, including via an authorized property. */
 export interface HandlerSlots {
-    readonly imports?: readonly string[];
+    readonly imports?: Readonly<Record<string, TypeDef>>;
 }
 export type InlineFunctionSource = HandlerSlots & { readonly run: (...args: never[]) => unknown };
 export type FunctionBinding = HandlerSlots &
@@ -250,11 +251,11 @@ type FunctionResult<T> = T | Promise<T> | Effect.Effect<T, unknown, Scope.Scope>
 export type FunctionHandlers<
     IR extends TypedOntology,
     I extends ModuleImports = {},
-    E extends Readonly<Record<string, readonly string[]>> = {},
+    E extends Readonly<Record<string, unknown>> = {},
 > = {
     readonly [K in keyof IR["Type"]["functions"]]: (
         parameters: IR["Type"]["functions"][K]["parameters"],
-        invocation: FunctionContext<IR, I, K extends keyof E ? E[K] : []>
+        invocation: FunctionContext<IR, I, K extends keyof E ? E[K] : {}>
     ) => IR["Type"]["functions"][K] extends { stream: true }
         ? | AsyncIterable<IR["Type"]["functions"][K]["returnType"]>
           | Stream.Stream<IR["Type"]["functions"][K]["returnType"], unknown, Scope.Scope>
@@ -308,6 +309,9 @@ type ActionTypes<O extends OntologyDefinition, G extends FunctionImports = {}> =
               O["actionTypes"][K] extends { objectParameters: infer T } ? T : {}
           >;
 };
+type ActionWithInputs<O extends OntologyDefinition, G> = Omit<StateActionContext<O>, "env"> & {
+    readonly env: InputEnvironment<G>;
+};
 type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"], G> = {
     readonly runAs?: string | number;
 } & (
@@ -316,7 +320,7 @@ type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"]
           readonly imports?: G & Grants;
           readonly run: (
               parameters: O["actionTypes"][K]["parameters"],
-              ctx: Omit<StateActionContext<O, keyof G & string>, "afterCommit">
+              ctx: Omit<ActionWithInputs<O, G>, "afterCommit">
           ) => FunctionResult<O["actionTypes"][K]["returnType"]>;
           readonly afterCommit?: never;
       }
@@ -330,10 +334,7 @@ type InlineAction<O extends OntologyDefinition, K extends keyof O["actionTypes"]
           /** Receives the value passed to ctx.afterCommit only after a successful commit. */
           readonly afterCommit?: (
               data: unknown,
-              ctx: Omit<
-                  StateActionContext<O, keyof G & string>,
-                  "afterCommit" | "waitFor" | "transaction"
-              > & {
+              ctx: Omit<ActionWithInputs<O, G>, "afterCommit" | "waitFor" | "transaction"> & {
                   readonly transaction: <T>(
                       read: (state: Pick<ActionTransaction<O>, "get" | "query">) => Promise<T>
                   ) => Promise<T>;
@@ -347,9 +348,9 @@ export type InlineActionSource = Omit<StateAccess, "afterCommit"> & {
     readonly run: (...args: never[]) => unknown;
     readonly afterCommit?: (...args: never[]) => unknown;
 };
-type Grants = Readonly<Record<string, EgressRequirement>>;
+type Grants = RuntimeInputs;
 type FunctionImports = Readonly<Record<string, unknown>>;
-type GrantNames<G extends FunctionImports> = { [K in keyof G]: readonly (keyof G[K] & string)[] };
+
 type Sources<IR extends OntologyIR, I extends ModuleImports, G extends FunctionImports> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
         ? {
@@ -358,9 +359,7 @@ type Sources<IR extends OntologyIR, I extends ModuleImports, G extends FunctionI
                   | FunctionHandlers<TypedOntology<O>, I, {}>[K]
                   | {
                         readonly imports: K extends keyof G ? G[K] & Grants : Grants;
-                        readonly run:
-                            | FunctionSource
-                            | FunctionHandlers<TypedOntology<O>, I, GrantNames<G>>[K];
+                        readonly run: FunctionSource | FunctionHandlers<TypedOntology<O>, I, G>[K];
                     };
           }
         : Readonly<Record<string, FunctionSource>>;
@@ -394,13 +393,12 @@ type ActionImports<M> = M extends { actionTypes: infer A }
     ? { [K in keyof A]: A[K] extends { mode: string; imports: infer G extends Grants } ? G : never }[keyof A]
     : never;
 type HandlerImports<M> = ImportsOf<M>[keyof ImportsOf<M>] | ActionImports<M>;
-type GrantKeys<G, T> = G extends object
-    ? { [K in keyof G]: G[K] extends T ? K : never }[keyof G] & string
+type CombineInputs<T> = (T extends unknown ? (values: T) => void : never) extends (values: infer I) => void
+    ? I
     : never;
-type DeclaredGrants<M, T, K extends string> = [GrantKeys<HandlerImports<M>, T>] extends [never]
+type DefinedModule<M> = ([HandlerImports<M>] extends [never]
     ? {}
-    : { readonly [P in K]: Readonly<Record<GrantKeys<HandlerImports<M>, T>, T>> };
-type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> & {
+    : { readonly parameters: CombineInputs<HandlerImports<M>> }) & {
     [K in keyof M]: K extends "objects"
         ? M[K] extends ModuleObjects
             ? M[K]
@@ -411,7 +409,7 @@ type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> & {
             ? {
                   [F in keyof M[K]]: M[K][F] extends { run: infer R; imports: infer D }
                       ? (R extends CallableFunction ? { readonly run: R } : R) & {
-                            readonly imports: readonly (keyof D & string)[];
+                            readonly imports: Readonly<Record<keyof D & string, TypeDef>>;
                         }
                       : M[K][F];
               }
@@ -427,24 +425,6 @@ type DefinedModule<M> = DeclaredGrants<M, EgressRequirement, "parameters"> & {
                 }
               : M[K];
 };
-function declareObjects<IR extends OntologyIR>(ir: IR, build: (declare: DeclareObject<IR>) => void) {
-    const keys = new Map(ir.objectTypes.map((t) => [t.name, t.primaryKey]));
-    const rows: Record<string, Record<string, unknown>[]> = Object.create(null);
-    const object = (type: string, value: Record<string, unknown>) => {
-        const key = keys.get(type);
-        if (!key) throw new TypeError("Unknown managed object type " + type);
-        const id = value[key];
-        if (typeof id !== "string" && typeof id !== "number")
-            throw new TypeError("Expected managed object key " + key);
-        (rows[type] ??= []).push(value);
-        return id;
-    };
-    const result: unknown = build(object as DeclareObject<IR>);
-    if (result && typeof result === "object" && "then" in result)
-        throw new TypeError("Managed declarations must run synchronously during assembly.");
-    return rows;
-}
-
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
 export function implementation<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
     module: { readonly release: ModuleRelease<IR> } & M &
@@ -492,24 +472,28 @@ export function implementation<IR extends OntologyIR>(
     if ("release" in target) return immutableDefinition(target);
     const module = { ...parts, ontology: target } as SourceModule<IR>;
     if ("egress" in module) throw new TypeError("Declare imports on the function that uses them.");
-    const { indexes, objects: declarations, actionTypes, ...rest } = module;
-    const parameters: Record<string, EgressRequirement> = Object.create(null);
+    const { indexes, actionTypes, ...rest } = module;
+    const parameters: Record<string, RuntimeInputs[string]> = Object.create(null);
     function bind(imports: Grants) {
-        const names = Object.keys(imports).sort();
-        if (!names.length) throw new TypeError("Expected an import.");
-        for (const [slot, grant] of Object.entries(imports)) {
+        const types: Record<string, TypeDef> = Object.create(null);
+        if (!Object.keys(imports).length) throw new TypeError("Expected an import.");
+        for (const [slot, declaration] of Object.entries(imports)) {
             if (
                 !slot.trim() ||
                 slot.trim() !== slot ||
-                !grant ||
-                typeof grant !== "object" ||
-                "limits" in grant ||
-                grant.ir?.kind !== "egressReference"
+                !declaration ||
+                typeof declaration !== "object" ||
+                "limits" in declaration ||
+                !declaration.ir
             )
-                throw new TypeError("Expected an egress reference import. Supply it with provide().");
-            parameters[slot] = { ir: grant.ir };
+                throw new TypeError("Expected a typed import. Supply it with provide().");
+            const type = declaration.ir;
+            if (parameters[slot] && !equalValues(parameters[slot].ir, type))
+                throw new TypeError("Conflicting handler imports for " + slot + ".");
+            parameters[slot] = declaration;
+            types[slot] = type;
         }
-        return names;
+        return types;
     }
     const functions =
         module.functions &&
@@ -525,8 +509,6 @@ export function implementation<IR extends OntologyIR>(
                 ];
             })
         );
-    const objects =
-        typeof declarations === "function" ? declareObjects(module.ontology, declarations) : declarations;
     const implementations =
         actionTypes &&
         Object.fromEntries(
@@ -562,7 +544,6 @@ export function implementation<IR extends OntologyIR>(
         ...(functions && { functions }),
         ...(Object.keys(parameters).length && { parameters }),
         ...(normalized && { indexes: normalized }),
-        ...(objects && { objects }),
         ...(implementations && { actionTypes: implementations }),
     });
 }

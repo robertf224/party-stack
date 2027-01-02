@@ -4,7 +4,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { egressAuthority } from "@party-stack/ontology-spec";
 import {
     adapter,
-    fromProperty,
+    getObject,
     cachedProxy,
     implementation,
     provide,
@@ -14,7 +14,13 @@ import {
     type EgressReference,
     type OntologyReference,
 } from "@party-stack/ontology-spec";
-import { deriveEgress, createOntology, lookup, deleteObject } from "@party-stack/ontology-spec/program";
+import {
+    updateObject,
+    deriveEgress,
+    createOntology,
+    lookup,
+    deleteObject,
+} from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph, decodeGraph, module } from "@party-stack/ontology-storage/module";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
@@ -352,7 +358,7 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
             id: "root",
             user: s.string(),
             objectTypes: {
-                Account: s.objectType({ primaryKey: "id", properties: account }),
+                Account: s.objectType({ primaryKey: "id", properties: { ...account, label: s.string() } }),
                 Source: s.objectType({
                     primaryKey: "id",
                     properties: { id: s.string(), data: s.ontologyReference(remote) },
@@ -360,14 +366,18 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
             },
             actionTypes: ({ createObject, objectReference }) => ({
                 connect: s.actionType({
-                    parameters: { id: s.string() },
-                    program: ({ id }) => [
-                        createObject("Account", { id, access: deriveEgress("directoryApi") }),
+                    parameters: { id: s.string(), label: s.string() },
+                    program: ({ id, label }) => [
+                        createObject("Account", { id, label, access: deriveEgress("directoryApi") }),
                     ],
                 }),
                 link: s.actionType({
                     parameters: {},
                     program: () => [createObject("Source", { id: "s", data: createOntology(remote) })],
+                }),
+                rename: s.actionType({
+                    parameters: { id: objectReference("Account"), label: s.string() },
+                    program: ({ id, label }) => [updateObject(id, { label })],
                 }),
                 remove: s.actionType({
                     parameters: { id: objectReference("Account") },
@@ -378,9 +388,13 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
         const authority = egressAuthority(origin);
         const assembly = provide(implementation(root), ({ self }) => ({
             directoryApi: authority,
-            directory: provide(adapter(remote, { imports: { api: s.egressReference() }, run: "lookup" }), {
-                api: fromProperty(self, { objectType: "Account", primaryKey: "shared", path: ["access"] }),
-            }),
+            directory: provide(
+                adapter(remote, { imports: { api: s.egressReference(), title: s.string() }, run: "lookup" }),
+                {
+                    title: getObject(self, "Account", "shared").label,
+                    api: getObject(self, "Account", "shared").access,
+                }
+            ),
         }));
         let reads = 0;
         const host = yield* authenticatedHost({
@@ -401,7 +415,7 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
                                         reads++;
                                         return {
                                             complete: true,
-                                            rows: [{ key: "x", value: { id: "x", name: "cached" } }],
+                                            rows: [{ key: "x", value: { id: "x", name: env.title } }],
                                         };
                                     })
                                 ),
@@ -412,20 +426,32 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
         }).pipe(Effect.updateService(Platform, (p) => ({ ...p, egress: { allow: [authority] } })));
         yield* host.deploy("test", decodeGraph(encodeGraph(build(assembly))), installer);
         const view = yield* (yield* host.bind("test", root)).get({ user: "alice" });
-        const grant = { id: "g", name: "connect", parameters: { id: "shared" } };
+        const grant = { id: "g", name: "connect", parameters: { id: "shared", label: "directory" } };
         yield* view.backend.applyAction(grant);
         yield* view.backend.applyAction({ id: "l", name: "link", parameters: {} });
         const ref = ((yield* queryData(view.backend, selection)).rows as { data: OntologyReference }[])[0]!
             .data;
         const cached = yield* view.open(ref);
         const load = readObjects(cached.backend, objectSubset("Person"));
-        expect((yield* load).rows[0]?.key).toBe("x");
-        expect(reads).toBe(1);
+        expect((yield* load).rows[0]?.value.name).toBe("directory");
+        yield* view.backend.applyAction({
+            id: "rename",
+            name: "rename",
+            parameters: { id: "shared", label: "contacts" },
+        });
+        expect(yield* Effect.isFailure(load)).toBe(true);
+        const next = readObjects((yield* view.open(ref)).backend, objectSubset("Person"));
+        expect((yield* next).rows[0]?.value.name).toBe("contacts");
+        expect(reads).toBe(2);
         yield* view.backend.applyAction({ id: "r", name: "remove", parameters: { id: "shared" } });
-        expect(yield* Effect.isFailure(load)).toBe(true);
-        yield* view.backend.applyAction({ ...grant, id: "new" });
-        expect(yield* Effect.isFailure(load)).toBe(true);
-        expect(reads).toBe(1);
+        expect(yield* Effect.isFailure(next)).toBe(true);
+        yield* view.backend.applyAction({
+            ...grant,
+            id: "new",
+            parameters: { id: "shared", label: "contacts" },
+        });
+        expect(yield* Effect.isFailure(next)).toBe(true);
+        expect(reads).toBe(2);
         expect(
             (yield* readObjects((yield* view.open(ref)).backend, objectSubset("Person"))).rows[0]?.key
         ).toBe("x");

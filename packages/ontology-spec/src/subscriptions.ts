@@ -4,7 +4,7 @@ import { checkArguments, inferredKey, analyzeRows, actionParameters } from "./in
 import { compileQuery, type TypedQuery } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
 import type { OntologyIR, QueryDocument } from "./ir/index.js";
-import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
+import type { OntologyDefinition } from "./model.js";
 import type { Subscription } from "./utils/values.js";
 
 /** Each row of the selected relation is one invocation. The selected field
@@ -107,18 +107,14 @@ type ValuesFor<IR, S> =
 type Triggers<IR> =
     IR extends TypedOntology<infer O extends OntologyDefinition> ? Trigger<O> : SubscriptionDefinition;
 type Local<IR> = ValuesFor<IR, Triggers<IR>>;
-/** Declare desired rows at assembly time. A row returns its typed primary
- * key immediately, so subsequent declarations can link to it. */
-export type DeclareObject<IR> =
+/** A managed subscription field takes a definition at assembly and
+ * contains its issued handle when read from the installed object. */
+export type ManagedProperties<IR extends OntologyIR, N extends string> =
     IR extends TypedOntology<infer O extends OntologyDefinition>
-        ? <N extends keyof O["objectTypes"] & string>(
-              type: N,
-              value: Managed<Triggers<IR>, O["objectTypes"][NoInfer<N>]["properties"]>
-          ) => PrimaryKeyOf<O, N>
-        : (type: string, value: Record<string, unknown>) => string | number;
+        ? Managed<Triggers<IR>, O["objectTypes"][N]["properties"]>
+        : Record<string, unknown>;
 export type ObjectDeclarations<IR> =
     | Local<IR>
-    | ((declare: DeclareObject<IR>) => void)
     | readonly (
           | { readonly ontology?: never; readonly values: Local<IR> }
           | { readonly ontology: OntologyIR; readonly values: ObjectValues }

@@ -32,7 +32,9 @@ it.effect(
             if (!("releases" in graph)) throw new TypeError("Expected a graph.");
             const release = Object.values(graph.releases)[0]!;
             expect(release.manifest.implementation.functions.lookup?.imports).toBeUndefined();
-            expect(release.manifest.implementation.functions.respond?.imports).toEqual(["model"]);
+            expect(release.manifest.implementation.functions.respond?.imports).toEqual({
+                model: expect.objectContaining({ kind: "egressReference" }),
+            });
             const calls: unknown[] = [];
             let held: ReadableStreamDefaultController<Uint8Array> | undefined;
             let last: AbortSignal | undefined;

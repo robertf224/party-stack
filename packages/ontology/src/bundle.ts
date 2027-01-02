@@ -33,7 +33,7 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["implementation", "owned", "provide", "fromProperty"].includes(node.getExpression().getText())
+            ["implementation", "owned", "provide", "getObject"].includes(node.getExpression().getText())
         )
             node = node.getArguments()[node.getExpression().getText() === "implementation" ? 1 : 0];
         else if (
@@ -73,7 +73,13 @@ function bindingLiteral(source: SourceFile, input: Node | undefined) {
     if (
         !Node.isReturnStatement(last) ||
         statements.some(
-            (s) => !Node.isVariableStatement(s) || s.getDeclarationKind() !== VariableDeclarationKind.Const
+            (s) =>
+                !(Node.isVariableStatement(s) && s.getDeclarationKind() === VariableDeclarationKind.Const) &&
+                !(
+                    Node.isExpressionStatement(s) &&
+                    Node.isCallExpression(s.getExpression()) &&
+                    s.getExpression().getText().startsWith("object(")
+                )
         )
     )
         throw new Error("Use a static return in a lexical assembly with inline functions.");
@@ -128,10 +134,42 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                 : id.getSymbol()
         )?.getDeclarations()?.[0];
     };
+    // A property path names one input, but its code belongs to the
+    // providing implementation. Follow const aliases without evaluating it.
+    function selectedProvider(access: Node): Node | undefined {
+        let owner: Node | undefined = access;
+        const visited = new Set<Node>();
+        while (owner && !visited.has(owner)) {
+            visited.add(owner);
+            if (Node.isPropertyAccessExpression(owner) || Node.isParenthesizedExpression(owner)) {
+                owner = owner.getExpression();
+                continue;
+            }
+            if (
+                Node.isCallExpression(owner) &&
+                ["object", "getObject"].includes(owner.getExpression().getText())
+            )
+                return owner.getArguments()[0];
+            const declaration = declarationOf(owner);
+            if (
+                !Node.isVariableDeclaration(declaration) ||
+                declaration.getVariableStatement()?.getDeclarationKind() !== VariableDeclarationKind.Const
+            )
+                return;
+            owner = declaration.getInitializer();
+        }
+    }
     const seen = new Set<Node>();
     while (node && !seen.has(node)) {
         seen.add(node);
         source = node.getSourceFile();
+        if (Node.isPropertyAccessExpression(node)) {
+            const provider = selectedProvider(node);
+            if (provider) {
+                node = provider;
+                continue;
+            }
+        }
         // Imported credentials and destinations follow lexical bindings, not
         // the local spelling of a slot. Trace build({upstream: service}) and
         // build(inputs) { ...inputs.upstream... } back to the supplied value.
@@ -243,7 +281,7 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                     continue;
                 }
             }
-            if (["implementation", "owned", "provide", "fromProperty"].includes(callee))
+            if (["implementation", "owned", "provide", "getObject"].includes(callee))
                 node = args[callee === "implementation" ? 1 : 0];
             else break;
         } else if (

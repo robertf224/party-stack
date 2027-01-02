@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { compose, fromProperty, egressAuthority } from "@party-stack/ontology-spec";
+import { compose, getObject, egressAuthority } from "@party-stack/ontology-spec";
 import {
     implementation,
     provide,
@@ -184,8 +184,7 @@ it.live(
                     asCaller: current,
                 },
             });
-            const selected = (primaryKey: string) =>
-                fromProperty(directory, { objectType: "Account", primaryKey, path: ["access"] });
+            const selected = (primaryKey: string) => getObject(directory, "Account", primaryKey).access;
             const assembly = compose({
                 id: "accounts",
                 imports: {

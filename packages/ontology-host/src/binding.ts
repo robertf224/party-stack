@@ -101,7 +101,7 @@ export type AdapterRequest = Omit<InstanceRequest, "context" | "ontology"> & {
     readonly session: Readonly<Values>;
     readonly definition: OntologyIR;
     readonly dynamic?: true;
-} & Omit<Effect.Success<ReturnType<typeof bindInvocation>>, "env"> & {
+} & Pick<Effect.Success<ReturnType<typeof bindInvocation>>, "open" | "egress"> & {
         /** Only declared parameters and issued imports, after validation. */
         readonly env: Readonly<Record<string, unknown>>;
     };

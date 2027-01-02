@@ -108,10 +108,12 @@ export function releaseInterface(input: ModuleRelease): ModuleInterface {
     const { manifest } = release;
     const { ontology } = manifest;
     if (!ontology.id) throw new TypeError("Publishing a contract requires an ontology ID.");
-    const { slots, egress, properties, targets } = moduleSlots({ release });
+    const { slots, egress, properties, targets, values } = moduleSlots({ release });
     const imports = [...slots].sort().map((name): ModuleField => {
         const base = { name, displayName: name };
         if (properties.has(name)) return { ...base, type: { kind: "egressAuthorityReference" } };
+        const value = values.get(name);
+        if (value) return { ...base, type: value };
         if (egress.has(name)) return { ...base, type: Type.egressReference(name) };
         const entry = Object.hasOwn(manifest.imports ?? {}, name) ? manifest.imports![name] : undefined;
         const id = entry?.type?.value.ontology ?? entry?.object?.id ?? (targets.has(name) ? name : undefined);

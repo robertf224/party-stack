@@ -327,7 +327,7 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
     expect(partial.parameters).toEqual({ catalog: s.string(), events: s.egressReference() });
     expect(provide(partial, { events: service }).parameters).toEqual({ catalog: s.string() });
     // @ts-expect-error A deployment cannot convert a scalar parameter into outbound access.
-    expect(() => provide(partial, { catalog: service })).toThrow(/Unknown import/);
+    expect(() => provide(partial, { catalog: service })).toThrow(/property/);
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.

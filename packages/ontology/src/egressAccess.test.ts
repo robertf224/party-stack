@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { queryData } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
-import { compose, fromProperty, implementation, egress, schema as s } from "@party-stack/ontology-spec";
+import { compose, getObject, implementation, egress, schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
 import {
@@ -178,13 +178,13 @@ it.live(
                     },
                 },
             });
+            const selection = getObject(access, "EgressRequest", "alice");
             // @ts-expect-error A boolean is not a network grant.
-            const wrongField = fromProperty(access, { ...selected, path: ["approved"] });
+            expect(() => build(provide(handler, { reports: selection.approved }))).toThrow(/property/);
             // @ts-expect-error The key of EgressRequest is a string.
-            const wrongKey = fromProperty(access, { ...selected, primaryKey: 4 });
-            for (const reports of [wrongField, wrongKey])
-                expect(() => build(provide(handler, { reports }))).toThrow(/property/);
-            const consumer = provide(handler, { reports: fromProperty(access, selected) });
+            const wrongKey = getObject(access, "EgressRequest", 4).access;
+            expect(() => build(provide(handler, { reports: wrongKey }))).toThrow(/property/);
+            const consumer = provide(handler, { reports: selection.access });
             const assembly = compose({ id: "workspace", imports: { access, consumer } });
             const graph = decodeGraph(encodeGraph(build(assembly)));
             const directory = graph.nodes[graph.root]!.imports.access!.target;
@@ -221,9 +221,13 @@ it.live(
             const plan = yield* host.plan("workspace", graph);
             const consumerPlan = plan.nodes.find((n) => n.id === client)!;
             expect(consumerPlan.imports.reports).toMatchObject({ node: directory, source: selected });
-            expect(consumerPlan.functions?.download?.imports).toEqual(["reports"]);
+            expect(consumerPlan.functions?.download?.imports).toEqual({
+                reports: expect.objectContaining({ kind: "egressReference" }),
+            });
             expect(consumerPlan.functions?.offline?.imports).toBeUndefined();
-            expect(consumerPlan.actionTypes?.deliver).toMatchObject({ imports: ["reports"] });
+            expect(consumerPlan.actionTypes?.deliver).toMatchObject({
+                imports: { reports: { kind: "egressReference" } },
+            });
             yield* host.deploy(plan);
             const binding = yield* host.bind("workspace", assembly.ontology);
             const alice = (yield* binding.get({ user: "alice" })).backend;

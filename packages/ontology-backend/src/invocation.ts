@@ -11,6 +11,7 @@ import type { OntologyBackendService } from "./index.js";
 import type { OwnedReadTransaction } from "./owned.js";
 import type {
     OntologyIR,
+    TypeDef,
     ParentObject,
     EgressReference,
     WebSocketMessage,
@@ -76,6 +77,7 @@ export interface InvocationImport<Resolve = ResolveImport> {
 /** The owner of a slot resolves it. A service call identifies its installed
  * action. The host derives the account from the release, never from a guest. */
 export type EgressImport = (serviceAction?: string) => ReturnType<OpenEgress>;
+export type ValueImport = (serviceAction?: string) => Effect.Effect<unknown, BackendError, Scope.Scope>;
 interface HandlerInvocation {
     readonly parentObject?: ParentObject | null;
     readonly user?: string | number;
@@ -85,6 +87,7 @@ interface HandlerInvocation {
     readonly imports: Readonly<Record<string, InvocationImport>>;
     /** Only the fixed imports get an ambient handle. */
     readonly egress?: Readonly<Record<string, EgressImport>>;
+    readonly values?: Readonly<Record<string, ValueImport>>;
     /** Only deployed, row-backed slots may issue grants. The host identifies
      * the approved edge independently of action data and fixed imports. */
     readonly egressIssuers?: Readonly<Record<string, string>>;
@@ -102,28 +105,34 @@ const failure = (kind: "SessionExpired" | "InvalidConfiguration" | "NotFound", m
     new BackendError({ operation: "executeFunction", kind, message, retryable: false });
 const expired = () => failure("SessionExpired", "This function has returned.");
 
-/** Only fixed, ambient clients are function dependencies. Stored handles
- * use the same caller projection and live source check as ontology.open. */
-export function withFixedEgress(names: readonly string[] = []) {
+/** Read only the fixed dependencies declared by this entry point. Stored
+ * handles still have to pass the caller's current source policy when used. */
+export function withHandlerImports(inputs: Readonly<Record<string, TypeDef>> = {}) {
     return <A>(run: Effect.Effect<A, BackendError>) =>
         Effect.flatMap(CurrentInvocation, (source) => {
             if (!source)
-                return names.length
-                    ? Effect.fail(failure("InvalidConfiguration", "Function egress needs a host."))
+                return Object.keys(inputs).length
+                    ? Effect.fail(failure("InvalidConfiguration", "Function imports need a host."))
                     : run;
-            if (!names.length && !source.egress) return run;
+            if (!Object.keys(inputs).length && !source.egress && !source.values) return run;
             const egress: Record<string, EgressImport> = Object.create(null);
-            for (const key of names) {
-                if (!source.egress || !Object.hasOwn(source.egress, key))
-                    return Effect.fail(
-                        failure("InvalidConfiguration", "Missing egress binding " + key + ".")
-                    );
-                egress[key] = source.egress[key]!;
+            const values: Record<string, ValueImport> = Object.create(null);
+            for (const [key, type] of Object.entries(inputs)) {
+                if (type.kind === "egressReference" && source.egress && Object.hasOwn(source.egress, key))
+                    egress[key] = source.egress[key]!;
+                else if (
+                    type.kind !== "egressReference" &&
+                    source.values &&
+                    Object.hasOwn(source.values, key)
+                )
+                    values[key] = source.values[key]!;
+                else
+                    return Effect.fail(failure("InvalidConfiguration", "Missing handler input " + key + "."));
             }
             return Effect.provideService(
                 run,
                 CurrentInvocation,
-                Object.freeze({ ...source, egress: Object.freeze(egress) })
+                Object.freeze({ ...source, egress: Object.freeze(egress), values: Object.freeze(values) })
             );
         });
 }
@@ -137,7 +146,9 @@ export const bindInvocation = Effect.fnUntraced(function* (
         ontology,
         read,
         serviceAction,
+        inputs,
     }: {
+        readonly inputs?: Readonly<Record<string, TypeDef>>;
         readonly requirements?: ReleaseManifest["imports"];
         readonly ontology?: OntologyIR;
         readonly read?: (ref: OntologyReference | EgressReference) => ReferenceSnapshot | undefined;
@@ -195,7 +206,25 @@ export const bindInvocation = Effect.fnUntraced(function* (
                 Effect.flatMap((value) => follow(value, read?.(value)))
             );
         });
-    return { env: Object.freeze(env), open, egress: Object.freeze({ open: openEgress }) };
+    const values: Values = Object.create(null);
+    const names = inputs
+        ? Object.keys(inputs).filter((key) => inputs[key]!.kind !== "egressReference")
+        : Object.keys(invocation?.values ?? {});
+    for (const name of names) {
+        if (!invocation?.values || !Object.hasOwn(invocation.values, name) || Object.hasOwn(env, name))
+            return yield* failure(
+                "InvalidConfiguration",
+                "Missing or conflicting handler input " + name + "."
+            );
+        values[name] = yield* Effect.scoped(invocation.values[name]!(serviceAction));
+    }
+    return {
+        env: Object.freeze({ ...values, ...env }),
+        values: Object.freeze(values),
+        grants: Object.freeze(env),
+        open,
+        egress: Object.freeze({ open: openEgress }),
+    };
 });
 
 type Selection = QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>;
@@ -243,6 +272,7 @@ const prepare = (
         const lock = yield* Semaphore.make(1);
         const { env, open, egress } = yield* bindInvocation(invocation, {
             requirements: manifest.imports,
+            inputs: snapshot ? {} : undefined,
             ontology: ir,
             read: (ref) => {
                 const source = ref.source;
@@ -366,7 +396,7 @@ const prepare = (
             try: () =>
                 handler(parameters, {
                     ...handlerIdentity(context),
-                    env,
+                    env: snapshot ? {} : env,
                     parentObject: invocation?.parentObject ?? snapshot?.parentObject ?? null,
                     // Snapshot actions receive only the local query operation, even
                     // when a JavaScript handler bypasses TypeScript's narrower type.

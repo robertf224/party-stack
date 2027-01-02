@@ -14,7 +14,7 @@ import { expect } from "vite-plus/test";
 import {
     adapter,
     build,
-    fromProperty,
+    getObject,
     cachedProxy,
     compose,
     implementation,
@@ -280,21 +280,19 @@ it.live("an installer can select one nested grant from a Connect account", () =>
                     },
                 },
             });
-            const source = { objectType: "ApiKeyConnection", primaryKey: "one" } as const;
-            // @ts-expect-error The account exposes one grant inside its access record.
-            const record = fromProperty(connections, { ...source, path: ["access"] });
+            const connection = getObject(connections, "ApiKeyConnection", "one");
+            // @ts-expect-error The record itself is not an HTTP grant.
+            expect(() => build(provide(consumer, { api: connection.access }))).toThrow(/egress property/);
             // @ts-expect-error The connection issuer did not declare this slot.
-            const missing = fromProperty(connections, { ...source, path: ["access", "unknown"] });
-            // @ts-expect-error No code can use an ordinary string property as an HTTP handle.
-            const scalar = fromProperty(connections, { ...source, path: ["id"] });
-            for (const api of [record, missing, scalar])
-                expect(() => build(provide(consumer, { api }))).toThrow(/egress property/);
+            expect(() => build(provide(consumer, { api: connection.access.unknown }))).toThrow(
+                /egress property/
+            );
+            if (false) {
+                // @ts-expect-error A primary key is an ordinary string.
+                provide(consumer, { api: connection.id });
+            }
             const install = Effect.fnUntraced(function* (primaryKey: string) {
-                const api = fromProperty(connections, {
-                    objectType: "ApiKeyConnection",
-                    primaryKey,
-                    path: ["access", "saved"],
-                });
+                const api = getObject(connections, "ApiKeyConnection", primaryKey).access.saved;
                 const assembly = compose({
                     id: "installed",
                     imports: { connections, lookup: provide(consumer, { api }) },

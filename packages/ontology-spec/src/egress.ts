@@ -1,21 +1,20 @@
 import { type HttpMethod, type HttpBoundary, type HttpLimits, boundary, permits } from "./httpBoundary.js";
 import { immutableDefinition, type JavaScriptArtifact } from "./module.js";
+import { equalValues } from "./query/operators.js";
 import type { StateContext } from "./action.js";
-import type { QueryDocument } from "./ir/index.js";
+import type { QueryDocument, TypeDef } from "./ir/index.js";
 
 /** All fixed handler dependencies survive bundling on the handler that
  * uses them. This is a projection, never an independently supplied map. */
 export function handlerSlots(implementation: { readonly functions?: object; readonly actionTypes?: object }) {
-    const slots = new Set<string>();
+    const slots = new Map<string, TypeDef>();
     for (const collection of [implementation.functions, implementation.actionTypes]) {
         for (const handler of Object.values(collection ?? {}) as unknown[]) {
-            if (
-                handler &&
-                typeof handler === "object" &&
-                "imports" in handler &&
-                Array.isArray(handler.imports)
-            ) {
-                for (const slot of handler.imports as string[]) slots.add(slot);
+            if (!handler || typeof handler !== "object" || !("imports" in handler)) continue;
+            for (const [name, type] of Object.entries((handler.imports ?? {}) as Record<string, TypeDef>)) {
+                if (slots.has(name) && !equalValues(slots.get(name), type))
+                    throw new TypeError("Conflicting handler imports for " + name + ".");
+                slots.set(name, type);
             }
         }
     }

@@ -12,7 +12,7 @@ import { makeReplica } from "@party-stack/ontology-replica";
 import {
     egressAuthority,
     compose,
-    fromProperty,
+    getObject,
     proxy,
     onEnter,
     egress,
@@ -876,7 +876,7 @@ const shippingGraph = (
     pathPrefix = "/"
 ) => build(shippingApp(egress(target, { pathPrefix }), debug));
 const shippingApp = (
-    api: ReturnType<typeof fromProperty> | ReturnType<typeof egress>,
+    api: import("@party-stack/ontology-spec").EgressInput,
     debug = "https://delivery.example"
 ) =>
     provide(
@@ -1068,11 +1068,7 @@ it.effect.each(["active", "revoked", "moved", "restored", "unrelated"] as const)
                     id: "directory",
                     imports: { accounts: provide(proxy(directory), { upstream: accounts }) },
                 });
-                const api = fromProperty(access, {
-                    objectType: "Account",
-                    primaryKey: "alice",
-                    path: ["access"],
-                });
+                const api = getObject(access, "Account", "alice").access;
                 const app = shippingApp(api);
                 return compose({
                     id: "workspace",

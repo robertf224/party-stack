@@ -147,7 +147,7 @@ that use this input receive the native source import.
 
 ```ts
 import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
-import { egressAuthority, fromProperty, implementation, provide } from "@party-stack/ontology/module";
+import { egressAuthority, getObject, implementation, provide } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
 const directory = s.ontology({
@@ -172,11 +172,7 @@ const sources = provide(foundrySources, {
     https: egressAuthority("https://directory.example/people"),
 });
 export default provide(reader, {
-    api: fromProperty(sources, {
-        objectType: "Source",
-        primaryKey: directorySourceRid,
-        path: ["access"],
-    }),
+    api: getObject(sources, "Source", directorySourceRid).access,
 });
 ```
 

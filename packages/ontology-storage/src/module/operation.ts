@@ -42,6 +42,7 @@ export type OperationInput = {
     readonly user?: string | number;
     readonly invokedBy?: string | number;
     readonly imports: readonly string[];
+    readonly values?: Fields;
 } & (
     | {
           readonly phase: "effect" | "atomic" | "cleanup";
@@ -182,6 +183,8 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
                 const { parameters, name } = message;
                 output = entry.action(phase === "cleanup" ? (parameters.data as Fields) : parameters, {
                     ...api,
+                    // The per-action declaration supplies the concrete environment type.
+                    env: Object.freeze({ ...message.values, ...env }) as StateActionContext["env"],
                     id: message.id,
                     name,
                     afterCommit(value) {

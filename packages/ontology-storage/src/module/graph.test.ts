@@ -499,7 +499,9 @@ test("only a handler that imports an outbound grant receives it, with policy bou
         egress("https://directory.example", { pathPrefix: "/api/search" })
     );
     const release = Object.values(g.releases)[0]!.manifest;
-    expect(release.implementation.functions.find?.imports).toEqual(["lookup"]);
+    expect(release.implementation.functions.find?.imports).toEqual({
+        lookup: expect.objectContaining({ kind: "egressReference" }),
+    });
     expect(release.implementation.functions.other?.imports).toBeUndefined();
     const other = egress("https://other.example", { methods: ["POST"] });
     const next = build(provide(service, { lookup: other }).config);

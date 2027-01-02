@@ -4,6 +4,8 @@ import {
     resolveRelease,
     type FunctionResolvers,
     type OpenEgress,
+    type ValueImport,
+    type OntologyView,
     type ObserveInputs,
 } from "@party-stack/ontology-backend/owned";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -50,6 +52,7 @@ import {
     bindEgress,
     backgroundEgress,
     propertyEgress,
+    propertyValue,
     functionDestinations,
     approveEgress,
     resolveHandlers,
@@ -524,12 +527,19 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
 
     // A property import is a recipe for a read, never a captured handle.
     // Retain only the instance address. Rebuild the actor for every delivery.
-    function forDelivery(path: Path, source: NonNullable<Edge["source"]>) {
+    function forDelivery<T>(
+        path: Path,
+        source: NonNullable<Edge["source"]>,
+        read: (
+            view: OntologyView,
+            property: NonNullable<Edge["source"]>
+        ) => Effect.Effect<T, BackendError, Scope.Scope>
+    ) {
         const { node, graph, deployment, reference, inherited, storageOwner, crossed } = path;
         const allowsUser = !path.claims || Object.hasOwn(path.claims, "user");
         return Effect.fnUntraced(function* (
             user: string | number
-        ): Effect.fn.Return<Effect.Success<ReturnType<OpenEgress>>, BackendError, Scope.Scope> {
+        ): Effect.fn.Return<T, BackendError, Scope.Scope> {
             const principal = { user };
             const lock = yield* RcMap.get(locks, deployment.name);
             const { view } = yield* open({
@@ -545,7 +555,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 lock,
                 detached: true,
             });
-            return yield* propertyEgress(view, source);
+            return yield* read(view, source);
         });
     }
 
@@ -685,17 +695,47 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const imports: Record<string, InvocationImport> = Object.create(null);
         const selected: Record<string, ReturnType<OpenEgress>> = Object.create(null);
         const checks: Effect.Effect<void, BackendError>[] = [];
-        const deliveryImports: Record<string, ReturnType<typeof forDelivery>> = Object.create(null);
+        const deliveryImports: Record<string, (user: string | number) => ReturnType<OpenEgress>> =
+            Object.create(null);
+        const deliveryValues: Record<string, (user: string | number) => ReturnType<ValueImport>> =
+            Object.create(null);
+        const values: Record<string, ReturnType<ValueImport>> = Object.create(null);
         for (const [slot, edge] of Object.entries(node.imports)) {
             if (impl.kind === "composed" || impl.kind === "upstream") continue;
             const selection = edge.source;
             if (selection) {
                 const target = { ...resolvePath(edge), parentAccess: alive };
+                const resolveView = alive.pipe(Effect.andThen(open(target)));
+                if (selection.type) {
+                    const read = lock.read(
+                        resolveView.pipe(Effect.flatMap(({ view }) => propertyValue(view, selection))),
+                        true
+                    );
+                    if (impl.kind === "adapter" && !manifest) {
+                        const value = yield* read;
+                        const version = identity(value);
+                        values[slot] = Effect.succeed(value);
+                        checks.push(
+                            Effect.scoped(
+                                read.pipe(
+                                    Effect.flatMap((next) =>
+                                        identity(next) === version
+                                            ? Effect.void
+                                            : Effect.fail(
+                                                  failure("SessionExpired", "An adapter input changed.")
+                                              )
+                                    )
+                                )
+                            )
+                        );
+                    } else {
+                        values[slot] = read;
+                        deliveryValues[slot] = forDelivery(target, selection, propertyValue);
+                    }
+                    continue;
+                }
                 const resolve = lock.read(
-                    alive.pipe(
-                        Effect.andThen(open(target)),
-                        Effect.flatMap(({ view }) => propertyEgress(view, selection))
-                    ),
+                    resolveView.pipe(Effect.flatMap(({ view }) => propertyEgress(view, selection))),
                     true
                 );
                 if (impl.kind === "adapter" && !manifest) {
@@ -708,7 +748,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                     checks.push(remote.check);
                 } else {
                     selected[slot] = resolve;
-                    deliveryImports[slot] = forDelivery(target, selection);
+                    deliveryImports[slot] = forDelivery(target, selection, propertyEgress);
                 }
                 continue;
             }
@@ -759,6 +799,16 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                 manifest,
                 grants: { ...params?.fixed, ...selected },
                 selections: deliveryImports,
+                values: {
+                    ...values,
+                    ...Object.fromEntries(
+                        Object.entries(params?.data ?? {}).map(([name, value]) => [
+                            name,
+                            Effect.succeed(value),
+                        ])
+                    ),
+                },
+                valueSelections: deliveryValues,
             }
         );
         const user =
@@ -771,6 +821,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             context,
             imports: Object.freeze(imports),
             egress: egress.fixed,
+            values: egress.values,
             openEgress: egress.sourced,
             egressIssuers: egress.issuers,
             open: (ref: Parameters<FollowReference>[0], read?: ReferenceSnapshot) =>
@@ -845,6 +896,9 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
             }
             // Resolve code once, but always open for this invocation and its own imports.
             const bindings = yield* bindInvocation(handler, {
+                // A remote module resolves its own inputs at the actual handler
+                // boundary. The opening user may have no access to a service input.
+                inputs: manifest ? {} : undefined,
                 requirements: Object.fromEntries(
                     Object.entries(node.imports)
                         .filter(([, edge]) => !edge.source)
@@ -860,13 +914,11 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                             ...instance,
                             definition,
                             ...handlerIdentity(claims),
-                            ...bindings,
+                            env: bindings.env,
+                            open: bindings.open,
+                            egress: bindings.egress,
                             ...(impl.dynamic && { dynamic: true as const }),
                             ...(params && {
-                                env: Object.freeze({
-                                    ...bindings.env,
-                                    ...params.data,
-                                }),
                                 open: (ref: OntologyReference) =>
                                     params.imports.get(ref) ?? bindings.open(ref),
                             }),
@@ -931,6 +983,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
                                     network,
                                     admit,
                                     deliveryImports,
+                                    deliveryValues,
                                     bundle.manifest
                                 ),
                             },

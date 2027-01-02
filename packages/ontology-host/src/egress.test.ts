@@ -129,15 +129,21 @@ it("stores requirements in releases, restricts each binding and locks the public
     expect(() =>
         buildModule({
             ...portable,
-            functions: { ...portable.functions, unknown: { javascript: "extra", imports: ["clock"] } },
+            functions: {
+                ...portable.functions,
+                unknown: { javascript: "extra", imports: { clock: s.egressReference().ir } },
+            },
         })
     ).toThrow(/unknown function/i);
     expect(() =>
         buildModule({
             ...portable,
-            functions: { ...portable.functions, direct: { javascript: "direct", imports: ["api", "api"] } },
+            functions: {
+                ...portable.functions,
+                direct: { javascript: "direct", imports: { " api": s.egressReference().ir } },
+            },
         })
-    ).toThrow(/duplicate/i);
+    ).toThrow(/invalid/i);
     const legacy = structuredClone(graph);
     Object.assign(legacy.nodes[graph.root]!.egress!.saved!, { reference: true });
     expect(() => verifyGraph(legacy)).toThrow(/policy/);
@@ -223,7 +229,9 @@ it.live("fixed and row handles use one scoped function API. Extra read permissio
         const host = yield* f.host();
         const plan = yield* host.plan("docs", deployment);
         expect(f.calls).toHaveLength(0);
-        expect(plan.nodes[0]?.functions?.direct?.imports).toEqual(["api"]);
+        expect(plan.nodes[0]?.functions?.direct?.imports).toEqual({
+            api: expect.objectContaining({ kind: "egressReference" }),
+        });
         expect(plan.nodes[0]?.functions?.viaRecord?.imports).toBeUndefined();
         expect(plan.egress).toBe("1");
         expect(plan.nodes[0]?.egress).toMatchObject({

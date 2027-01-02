@@ -16,6 +16,7 @@ import {
     moduleOutputs,
     declaredOutput,
 } from "./interface.js";
+import { objectAssembly } from "./objectAssembly.js";
 import { contractId, satisfiesModuleVersion } from "./release.js";
 import type {
     Module,
@@ -40,7 +41,8 @@ type Factory<I extends ModuleRequirements, E extends ModuleRequirements | undefi
      * A source library can omit it and return authoring helpers. */
     readonly exports?: E;
     readonly build: (
-        inputs: ModuleInputs<I>
+        inputs: ModuleInputs<I>,
+        assembly: import("@party-stack/ontology-spec").ObjectAssembly
     ) => Out &
         (E extends ModuleRequirements
             ? ModuleArguments<E> & Record<Exclude<keyof Out, keyof E>, never>
@@ -233,7 +235,8 @@ export function module<
     const accept = checker(ir, "imports");
     const finish = ir.exports ? checker(ir, "exports") : undefined;
     const assemble = (inputs: Exports = {}) => {
-        const result = build(accept(inputs) as ModuleInputs<I>);
+        const objects = objectAssembly();
+        const result = objects.finish(build(accept(inputs) as ModuleInputs<I>, objects.scope));
         return immutableDefinition(finish ? finish(result) : result);
     };
     return Object.freeze({ imports, ir, build: assemble });

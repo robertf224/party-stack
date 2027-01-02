@@ -141,6 +141,7 @@ export {
     type ReferenceSnapshot,
     type InvocationImport,
     type EgressImport,
+    type ValueImport,
     type OpenedEgress,
     type OpenEgress,
 } from "./invocation.js";

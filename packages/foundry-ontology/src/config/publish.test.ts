@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import {
     provide,
-    fromProperty,
+    getObject,
     adapter,
     type EgressInput,
     egress,
@@ -44,9 +44,12 @@ const ir = s.ontology({
         cities: s.functionSignature({ parameters: {}, returnType: s.list(s.string()) }),
     },
 });
-const access = { objectType: "Source", primaryKey: source.rid, path: ["access"] } as const;
 const bound = provide(foundrySources, { https: egressAuthority(source.origin + "/v1") });
-function weather(version?: string, answer = "Clear", api: EgressInput = fromProperty(bound, access)) {
+function weather(
+    version?: string,
+    answer = "Clear",
+    api: EgressInput = getObject(bound, "Source", source.rid).access
+) {
     const app = provide(
         implementation(ir, {
             version,
@@ -341,7 +344,7 @@ test("a module input selects a live source property without baking any approval 
     const packageWithChoice = module({
         imports: { source: s.objectReference("Source", "string") },
         build({ source }) {
-            const api = fromProperty(bound, { objectType: "Source", primaryKey: source, path: ["access"] });
+            const api = getObject(bound, "Source", source).access;
             return { forecast: weather(undefined, "Clear", api) };
         },
     });
@@ -367,7 +370,11 @@ test("only the terminal Foundry Source.access provider can be lowered", () => {
         https: egressAuthority(source.origin),
     });
     const socket = provide(foundrySources, { https: egressAuthority(source.origin, { webSocket: true }) });
-    for (const api of [egress(source.origin), fromProperty(other, access), fromProperty(socket, access)]) {
+    for (const api of [
+        egress(source.origin),
+        getObject(other, "Source", source.rid).access,
+        getObject(socket, "Source", source.rid).access,
+    ]) {
         expect(() => plan(build(weather(undefined, undefined, api)), "ri.ontology", destination)).toThrow(
             /Foundry Source.access/
         );
@@ -382,7 +389,7 @@ test("only the terminal Foundry Source.access provider can be lowered", () => {
     const rebound = weather(
         undefined,
         undefined,
-        fromProperty(bound, { ...access, primaryKey: "ri.magritte..source.other" })
+        getObject(bound, "Source", "ri.magritte..source.other").access
     );
     expect(() => build(rebound, { lock })).toThrow(/lockfile/);
     expect(plan(build(rebound), "ri.ontology", destination).sources[0]?.rid).toBe(
@@ -396,7 +403,7 @@ test("plain releases require code, fixed destinations and portable function valu
     const functions = { read: { javascript: "export function read(){return 'ok'}" } };
     const release = buildModule({
         ontology,
-        functions: { ...functions, read: { ...functions.read, imports: ["api"] } },
+        functions: { ...functions, read: { ...functions.read, imports: { api: s.egressReference().ir } } },
     });
     expect(() => plan(release, "ri.ontology", destination)).toThrow("Foundry Source.access");
     expect(() =>

@@ -24,7 +24,7 @@ export {
     type SubscriptionDefinition,
     type ObjectGroup,
     type ObjectValues,
-    type DeclareObject,
+    type ManagedProperties,
     type ModuleObjects,
 } from "./subscriptions.js";
 export * from "./composition.js";

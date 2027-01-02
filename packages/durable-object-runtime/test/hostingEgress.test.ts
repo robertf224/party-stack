@@ -2,7 +2,7 @@ import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backe
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import { CurrentInvocation } from "@party-stack/ontology-host/projection";
-import { fromProperty, egressAuthority } from "@party-stack/ontology-spec";
+import { getObject, egressAuthority } from "@party-stack/ontology-spec";
 import {
     schema as s,
     adapter,
@@ -23,11 +23,11 @@ import type { HostedEgress } from "./hosted.js";
 const namespace = (env as unknown as { HOSTED_EGRESS: DurableObjectNamespace<HostedEgress> }).HOSTED_EGRESS;
 const saved = egressAuthority("https://profiles.example", { pathPrefix: "/api", webSocket: true });
 const directory = egress("https://profiles.example", { pathPrefix: "/api", methods: ["POST"] });
-const team = fromProperty(provide(adapter({ ...inventory, id: "team" }, "inventory"), { saved }), {
-    objectType: "Account",
-    primaryKey: "external",
-    path: ["egress"],
-});
+const account = getObject(
+    provide(adapter({ ...inventory, id: "team" }, "inventory"), { saved }),
+    "Account",
+    "external"
+);
 const module = provide(
     provide(
         adapter(makeImplementation(api, { imports }), {
@@ -35,10 +35,11 @@ const module = provide(
                 audit: s.egressReference(),
                 directory: s.egressReference(),
                 team: s.egressReference(),
+                owner: s.string(),
             },
             run: "reader",
         }),
-        { audit, directory, team }
+        { audit, directory, team: account.egress, owner: account.owner }
     ),
     {
         saved,
@@ -134,7 +135,7 @@ it("a hosted function uses private and projected grants without trusting the obj
             expect(yield* Effect.isFailure(host.plan(name, graph, { credential: "other" }))).toBe(true);
             const plan = yield* host.plan(name, graph, install);
             expect(plan.nodes.find((n) => n.id === graph.root)?.actionTypes?.notify).toMatchObject({
-                imports: ["team"],
+                imports: { team: { kind: "egressReference" }, owner: { kind: "string" } },
                 runAs: "service",
             });
             yield* host.deploy(plan, install);

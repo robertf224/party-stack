@@ -24,7 +24,12 @@ test("standalone installation rejects unresolved imports and row targets", async
                 id: "app",
                 functions: { get: s.functionSignature({ parameters: {}, returnType: s.string() }) },
             }),
-            functions: { get: { javascript: "export const get = () => 'ok'", imports: ["api"] } },
+            functions: {
+                get: {
+                    javascript: "export const get = () => 'ok'",
+                    imports: { api: s.egressReference().ir },
+                },
+            },
         }),
         buildModule({
             ontology: s.ontology({
@@ -221,6 +226,38 @@ test("a static module export carries its inline implementation but no assembly v
     }
 }, 20_000);
 
+test("a field path bundles the providing implementation and preserves a live value dependency", async () => {
+    const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-field-"));
+    try {
+        const entry = resolve(directory, "entry.ts");
+        const code = [
+            'import {implementation,module,provide,getObject} from "@party-stack/ontology/module";',
+            'import * as s from "@party-stack/ontology/schema";',
+            "const name=s.functionSignature({parameters:{},returnType:s.string()});",
+            'const directory=s.ontology({id:"directory",functions:{title:name},objectTypes:{Setting:s.objectType({primaryKey:"id",properties:{id:s.string(),options:s.struct({timezone:s.string()})}})}});',
+            'const reports=s.ontology({id:"reports",functions:{region:name}});',
+            'const owner=implementation(directory,{functions:{title:()=>"provider-code"}});',
+            "const app=module({build(){",
+            'const account=getObject(owner,"Setting","office");',
+            "return {reports:provide(implementation(reports,{functions:{region:{imports:{zone:s.string()},run:(_,ctx)=>ctx.env.zone}}}),{zone:account.options.timezone})};",
+            "}});",
+            "export default provide(app).reports;",
+        ].join("\n");
+        await writeFile(entry, code);
+        const graph = await Effect.runPromise(bundleDeployment(entry));
+        if (!("nodes" in graph)) throw new Error("Expected a deployment");
+        expect(Object.keys(graph.releases)).toHaveLength(2);
+        expect(JSON.stringify(graph.artifacts ?? graph.releases)).toContain("provider-code");
+        expect(graph.nodes[graph.root]?.imports.zone?.source).toMatchObject({
+            path: ["options", "timezone"],
+            primaryKey: "office",
+            type: { kind: "string" },
+        });
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}, 20_000);
+
 test("a packaged app resolves each nested module's inline functions from their own static scope", async () => {
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
     try {
@@ -379,9 +416,13 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
             kind: "javascript",
             mode: "atomic",
             afterCommit: "afterCommit",
-            imports: ["sink"],
+            imports: { sink: s.egressReference().ir },
         });
-        expect(send).toMatchObject({ kind: "javascript", mode: "effect", imports: ["api"] });
+        expect(send).toMatchObject({
+            kind: "javascript",
+            mode: "effect",
+            imports: { api: s.egressReference().ir },
+        });
         if (send?.kind !== "javascript" || save?.kind !== "javascript")
             throw new Error("Missing action declarations.");
         expect(artifacts[send.artifact]).not.toContain("/cleanup/");

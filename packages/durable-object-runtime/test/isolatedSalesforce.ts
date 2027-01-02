@@ -145,12 +145,16 @@ const forms = s.ontology({
         ],
     },
 });
-const app = implementation(forms, {
-    objects(object) {
-        object("Form", { id: "personal" });
-        object("Form", { id: "shared", shared: "issuer" });
-    },
-});
+const { app } = provide(
+    module({
+        build(_, { object }) {
+            const app = implementation(forms);
+            object(app, "Form", { id: "personal" });
+            object(app, "Form", { id: "shared", shared: "issuer" });
+            return { app };
+        },
+    })
+);
 const deployment = provide(owned(compose({ id: "office", imports: { connections, app } })), { crm });
 // Re-export Connect's callback on the composed ontology. The server
 // chooses its own public origin and supplies the session at mount time.

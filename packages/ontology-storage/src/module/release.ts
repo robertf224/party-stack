@@ -7,6 +7,8 @@ import {
     activityOwner,
     usesActionState,
     type JavaScriptActionSource,
+    type TypeDef,
+    handlerSlots,
     type JavaScriptArtifact,
     exportedOntology,
     functionId,
@@ -56,7 +58,7 @@ const versionOf = (
     fn: FunctionDef,
     artifact: string,
     entry: string,
-    imports?: readonly string[]
+    imports?: Readonly<Record<string, TypeDef>>
 ) =>
     fingerprint({
         function: functionId(fn),
@@ -69,7 +71,7 @@ const versionOf = (
 
 const text = Schema.NonEmptyString;
 const external = Schema.Struct({ external: text, version: text });
-const uses = Schema.Array(text);
+const uses = Schema.Record(text, TypeDefSchema);
 const handlerImports = Schema.optional(uses);
 const runAs = Schema.optional(Schema.Union([text, Schema.Int]));
 const stateAccess = {
@@ -87,7 +89,7 @@ function checkStateAccess(
     stateOwner(manifest, { actionType });
     if (action.mode === "effect" && action.afterCommit)
         throw new TypeError("Only atomic actions can schedule cleanup.");
-    if (action.mode === "atomic" && !action.afterCommit && action.imports?.length)
+    if (action.mode === "atomic" && !action.afterCommit && action.imports)
         throw new TypeError("An atomic action can only import egress for post-commit cleanup.");
 }
 
@@ -369,7 +371,7 @@ export function objectSelection(contract: ModuleContract) {
     };
 }
 
-function validateEgress(
+function validateImports(
     ir: OntologyIR,
     imports: object | undefined,
     handlers: Readonly<Record<string, object>> | undefined,
@@ -381,12 +383,11 @@ function validateEgress(
     const has = (slot: string) => targets.has(slot) || Object.hasOwn(imports ?? {}, slot);
     for (const [name, handler] of Object.entries(handlers ?? {})) {
         if (!("imports" in handler) || handler.imports === undefined) continue;
-        const uses = handler.imports as readonly string[];
-        if (!names.has(name)) throw new TypeError("Unknown function for egress " + name + ".");
-        const seen = new Set<string>();
-        for (const use of uses) {
-            if (seen.has(use)) throw new TypeError("Duplicate egress declaration on " + name + ".");
-            seen.add(use);
+        const uses = handler.imports;
+        if (!names.has(name)) throw new TypeError("Unknown function for imports " + name + ".");
+        if (!uses || Array.isArray(uses) || typeof uses !== "object" || !Object.keys(uses).length)
+            throw new TypeError("Expected typed imports on " + name + ".");
+        for (const use of Object.keys(uses)) {
             if (!use.trim() || use.trim() !== use || has(use) || references.has(use))
                 throw new TypeError("Invalid or conflicting egress name " + use + ".");
         }
@@ -573,8 +574,8 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     const { ontology, migrations, indexes } = module;
     const objects = canonicalObjects(module);
     const sources = module.functions ?? {};
-    validateEgress(ontology, module.imports, sources);
-    validateEgress(ontology, module.imports, module.actionTypes, true);
+    validateImports(ontology, module.imports, sources);
+    validateImports(ontology, module.imports, module.actionTypes, true);
     requireKeys(named(ontology.functions, "functions").names, Object.keys(sources), "function");
     const bindings = new Map<string, FunctionBinding>();
     const artifacts = new Map<string, JavaScriptArtifact>();
@@ -592,7 +593,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
     for (const fn of ontology.functions) {
         const source = Object.hasOwn(sources, fn.name) ? sources[fn.name] : undefined;
         if (!source) throw new TypeError("Missing function binding " + fn.name + ".");
-        const grants = source.imports?.length ? { imports: source.imports } : {};
+        const grants = source.imports ? { imports: source.imports } : {};
         if ("external" in source) {
             bindings.set(fn.name, { ...source, ...grants });
         } else {
@@ -640,7 +641,7 @@ export function buildModule<IR extends OntologyIR>(input: OntologyImplementation
                         ...(handler.runAs !== undefined && { runAs: handler.runAs }),
                         artifact,
                         export: handler.export ?? name,
-                        ...(handler.imports?.length && { imports: handler.imports }),
+                        ...(handler.imports && { imports: handler.imports }),
                     },
                 ];
             }
@@ -711,7 +712,7 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
     const { id, manifest, artifacts } = decoded;
     if (expectedId !== undefined && id !== expectedId) throw new TypeError("Unexpected release ID.");
     const bindings = manifest.implementation.functions;
-    validateEgress(manifest.ontology, manifest.imports, bindings);
+    validateImports(manifest.ontology, manifest.imports, bindings);
     const referenced = new Set<string>();
     for (const fn of manifest.ontology.functions) {
         if (!Object.hasOwn(bindings, fn.name)) throw new TypeError("Missing binding " + fn.name + ".");
@@ -729,7 +730,8 @@ export function verifyRelease(value: unknown, expectedId?: string): ModuleReleas
             throw new TypeError("Function version mismatch for " + fn.name + ".");
     }
     const actions = manifest.implementation.actionTypes;
-    validateEgress(manifest.ontology, manifest.imports, actions, true);
+    validateImports(manifest.ontology, manifest.imports, actions, true);
+    handlerSlots(manifest.implementation);
     const entries = new Map<string, PrivateSource>();
     for (const [name, binding] of Object.entries(actions ?? {})) {
         if ("external" in binding) continue;

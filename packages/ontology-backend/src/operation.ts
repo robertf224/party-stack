@@ -1,4 +1,10 @@
-import { type ActionBinding, type EgressHandler, type ReleaseManifest } from "@party-stack/ontology-spec";
+import {
+    Type,
+    type TypeDef,
+    type ActionBinding,
+    type EgressHandler,
+    type ReleaseManifest,
+} from "@party-stack/ontology-spec";
 import { handlerIdentity, handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema, withObjectSources } from "@party-stack/ontology-storage";
 import {
@@ -119,7 +125,9 @@ export function outboundHandler(manifest: ReleaseManifest, binding: EgressHandle
         stateOwner(manifest, binding.source),
         {
             runAs: binding.runAs,
-            imports: binding.imports,
+            imports: Object.fromEntries(
+                (binding.imports ?? []).map((name) => [name, Type.egressReference({ egress: name })])
+            ),
             additionalObjects: binding.additionalObjects,
         },
         run
@@ -184,7 +192,7 @@ function operation(
     owner: ReturnType<typeof stateOwner>,
     binding: {
         readonly runAs?: string | number;
-        readonly imports?: readonly string[];
+        readonly imports?: Readonly<Record<string, TypeDef>>;
         readonly additionalObjects?: EgressHandler["additionalObjects"];
     },
     run: ActionEntry,
@@ -316,15 +324,17 @@ function operation(
         });
         const invocation = yield* CurrentInvocation;
         const http = call.phase === "egress" ? call.http : undefined;
-        const issued = phase === "atomic" ? [] : (binding.imports ?? []);
+        const imports = phase === "atomic" ? {} : (binding.imports ?? {});
+        const issued = Object.keys(imports).filter((name) => imports[name]!.kind === "egressReference");
         const scope = yield* Effect.scope;
         const bound = yield* bindInvocation(invocation, {
+            inputs: imports,
             serviceAction: binding.runAs !== undefined ? actionType : undefined,
         });
         const network = networkPort<BackendError>(scope, denied, ({ port, slot, reference }) => {
             if (port !== 0) return Effect.fail(denied());
             if (slot !== undefined) {
-                const fixed = Object.hasOwn(bound.env, slot) && bound.env[slot];
+                const fixed = Object.hasOwn(bound.grants, slot) && bound.grants[slot];
                 return fixed && "egress" in fixed && issued.includes(slot)
                     ? bound.egress.open(fixed)
                     : Effect.fail(denied());
@@ -493,6 +503,7 @@ function operation(
             user,
             invokedBy: caller,
             imports: issued,
+            values: bound.values,
             ...(call.phase === "egress"
                 ? { phase: call.phase, event: call.http.event }
                 : {

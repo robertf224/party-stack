@@ -1,4 +1,5 @@
 import {
+    Type,
     type InlineActionSource,
     type InlineFunctionSource,
     type FunctionSource,
@@ -15,7 +16,7 @@ import {
     router,
     validate,
 } from "@party-stack/ontology-spec";
-import { OntologyIRSchema, QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
+import { TypeDefSchema, OntologyIRSchema, QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import {
     referenceTargets,
     egressTargets,
@@ -32,6 +33,7 @@ import {
     type CompositionPlan,
     type ReferenceOrigin,
 } from "./composition.js";
+import { sameType } from "./fields.js";
 import { fingerprint } from "./identity.js";
 import {
     describeModule,
@@ -189,6 +191,7 @@ const instance = Schema.Struct({
                     objectType: text,
                     primaryKey: Schema.Union([Schema.String, Schema.Int]),
                     path: Schema.NonEmptyArray(text),
+                    type: Schema.optionalKey(TypeDefSchema),
                 })
             ),
             scope: Schema.optional(text),
@@ -230,7 +233,7 @@ export function compositionPlan(node: ReleaseNode): CompositionPlan {
 
 /** A selected object's public type fixes the issuer slot. The value of
  * the property, and the caller's right to use it, are resolved on use. */
-function egressPropertySlot(
+function checkProperty(
     surface: OntologyIR,
     source: NonNullable<ReleaseNode["imports"][string]["source"]>,
     slot: string
@@ -248,9 +251,16 @@ function egressPropertySlot(
     const grant = type?.kind === "optional" ? resolveType(surface, type.value.type) : type;
     if (
         !key ||
-        grant?.kind !== "egressReference" ||
+        !grant ||
         (resolveType(surface, key.type).kind === "integer") !== (typeof primaryKey === "number")
     )
+        throw new TypeError("Expected a public " + (source.type ? "" : "egress ") + "property for " + slot);
+    if (source.type) {
+        if (grant.kind === "egressReference" || !sameType(surface, surface, grant, source.type))
+            throw new TypeError("Incompatible public property for " + slot);
+        return;
+    }
+    if (grant.kind !== "egressReference")
         throw new TypeError("Expected a public egress property for " + slot);
     return grant.value.egress;
 }
@@ -261,7 +271,8 @@ export function egressPropertyIssuer(graph: ReleaseGraph, owner: string, name: s
     const edge = graph.nodes[owner]?.imports[name];
     if (!edge?.source) return;
     const source = edge.source;
-    const slot = egressPropertySlot(nodeContract(graph, edge.target).ontology, source, name);
+    const slot = checkProperty(nodeContract(graph, edge.target).ontology, source, name);
+    if (slot === undefined) return;
     let id = edge.target;
     let object = source.objectType;
     const seen = new Set<string>();
@@ -501,16 +512,23 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
             impl.kind === "owned" || impl.kind === "adapter" ? egressTargets(ir) : new Set<string>();
         const destinations = handlerSlots(manifest?.implementation ?? {});
         for (const edge of Object.values(node.egress ?? {}))
-            for (const slot of edge.handler?.imports ?? []) destinations.add(slot);
+            for (const slot of edge.handler?.imports ?? []) {
+                if (destinations.has(slot) && destinations.get(slot)?.kind !== "egressReference")
+                    throw new TypeError("Invalid egress handler input " + slot);
+                destinations.set(slot, Type.egressReference({ egress: slot }));
+            }
         if (manifest && node.parameters) {
             for (const { name, type } of node.parameters.imports)
                 if (
-                    type.kind !== "egressReference" ||
+                    !destinations.has(name) ||
+                    (type.kind === "egressReference"
+                        ? destinations.get(name)?.kind !== "egressReference"
+                        : fingerprint(type) !== fingerprint(destinations.get(name))) ||
                     egressProperties.has(name) ||
                     expected.has(name) ||
                     !destinations.delete(name)
                 )
-                    throw new TypeError("Expected a declared handler egress input " + name + ".");
+                    throw new TypeError("Expected a declared handler input " + name + ".");
         }
         for (const [slot, binding] of Object.entries(node.egress ?? {})) {
             const byRow = egressProperties.delete(slot);
@@ -548,7 +566,9 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 Object.hasOwn(node.imports, slot) ||
                 expected.has(slot) ||
                 byRow !== !!binding.reference ||
-                (!byRow && !!manifest && !destinations.delete(slot)) ||
+                (!byRow &&
+                    !!manifest &&
+                    (destinations.get(slot)?.kind !== "egressReference" || !destinations.delete(slot))) ||
                 checked.origin !== binding.origin ||
                 checked.methods.some((method, i) => method !== binding.methods[i])
             )
@@ -565,7 +585,11 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                     requirements.has(slot) ||
                     expected.has(slot) ||
                     egressProperties.has(slot) ||
-                    (manifest && !destinations.delete(slot)))
+                    (manifest &&
+                        ((edge.source.type
+                            ? fingerprint(destinations.get(slot)) !== fingerprint(edge.source.type)
+                            : destinations.get(slot)?.kind !== "egressReference") ||
+                            !destinations.delete(slot))))
             )
                 throw new TypeError("Unexpected property dependency " + slot);
             const ref = expected.delete(slot);
@@ -643,7 +667,7 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                 nodeContract(graph, edge.target).ontology.id !== requirement.type.value.ontology
             )
                 throw new TypeError("Mismatched ontology ID for " + slot + " at " + id);
-            if (edge.source) egressPropertySlot(nodeContract(graph, edge.target).ontology, edge.source, slot);
+            if (edge.source) checkProperty(nodeContract(graph, edge.target).ontology, edge.source, slot);
             const version = graph.nodes[edge.target]!.version;
             if (!satisfiesModuleVersion(version, edge.version))
                 throw new TypeError("Unsatisfied version " + edge.version + " for " + slot + " at " + id);

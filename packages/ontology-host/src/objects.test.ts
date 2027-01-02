@@ -1,10 +1,10 @@
 import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { onSchedule } from "@party-stack/ontology-spec";
+import { onSchedule, provide } from "@party-stack/ontology-spec";
 import { implementation, schema as s } from "@party-stack/ontology-spec";
 import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
-import { build, generateMigration } from "@party-stack/ontology-storage/module";
+import { build, generateMigration, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
@@ -290,21 +290,25 @@ it.effect(
     "managed declarations return typed keys, reject abandoned targets, and release the graph",
     ({ expect }) =>
         Effect.gen(function* () {
-            const staff = implementation(directory, {
-                objects(object) {
-                    const manager = object("Employee", { id: "a", managers: [] });
-                    object("Employee", { id: "z", managers: [{ account: manager }] });
-                    if (false) {
-                        // @ts-expect-error References use the declared key type.
-                        const wrong: number = manager;
-                        // @ts-expect-error Required fields come from the destination type.
-                        object("Employee", { id: "broken" });
-                        // @ts-expect-error The destination must exist.
-                        object("Typo", { id: "no" });
-                        expect(wrong).toBe(1);
-                    }
-                },
-            });
+            const { staff } = provide(
+                module({
+                    build(_, { object }) {
+                        const staff = implementation(directory);
+                        const manager = object(staff, "Employee", { id: "a", managers: [] });
+                        object(staff, "Employee", { id: "z", managers: [{ account: manager.id }] });
+                        if (false) {
+                            // @ts-expect-error References use the declared key type.
+                            const wrong: number = manager.id;
+                            // @ts-expect-error Required fields come from the destination type.
+                            object(staff, "Employee", { id: "broken" });
+                            // @ts-expect-error The destination must exist.
+                            object(staff, "Typo", { id: "no" });
+                            expect(wrong).toBe(1);
+                        }
+                        return { staff };
+                    },
+                })
+            );
             const site = yield* host;
             yield* site.deploy("staff", build(staff), installer);
             const open = (yield* site.bind("staff", directory)).get({ user: "publisher" });

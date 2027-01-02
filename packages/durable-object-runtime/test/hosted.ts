@@ -93,6 +93,8 @@ export class HostedEgress extends DurableObject<unknown> {
                                     notify: guestAction(async (_, ctx) => {
                                         if (ctx.user !== "service" || ctx.invokedBy !== "alice")
                                             throw new Error("Unexpected identity");
+                                        const owner: unknown = ctx.env.owner;
+                                        if (owner !== "service") throw new Error("Wrong runtime import.");
                                         const api = await ctx.egress.open(ctx.env.team!);
                                         return (await api.fetch("/api/team")).text();
                                     }),

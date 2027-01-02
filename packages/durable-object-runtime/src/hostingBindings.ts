@@ -7,6 +7,7 @@ import {
 } from "@party-stack/ontology-host/projection";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpClient, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { serveEgress, receiveEgress, type RemoteEgress, type ImportedPath } from "./hostingEgress.js";
@@ -17,6 +18,8 @@ import type { OntologyReference } from "@party-stack/ontology-spec";
 
 // Each private dependency is already bound to the caller and target. Only a
 // reference read from a row needs the host to verify the source and choose a target.
+const valueCodec = Table.make<unknown>({ name: "object-import" });
+export type ReadValue = (action?: string) => Promise<string | undefined>;
 type Dispatch = (request: Request) => Promise<Response>;
 export type Follow = (
     reference: OntologyReference,
@@ -61,7 +64,19 @@ export const serveImports = Effect.fnUntraced(function* (hasEgressProperties: bo
         hasImports || hasEgressProperties || Object.keys(invocation.egress ?? {}).length
             ? yield* serveEgress(invocation)
             : undefined;
-    if (!hasImports) return { egress };
+    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    const readers: Record<string, ReadValue> = Object.create(null);
+    for (const [name, read] of Object.entries(invocation.values ?? {}))
+        readers[name] = (action) =>
+            run(
+                Effect.scoped(read(action)).pipe(
+                    Effect.map((value) => valueCodec.encode(value)),
+                    Effect.catch(() => Effect.succeed(undefined))
+                )
+            );
+    // Workers RPC accepts only plain records of callable stubs.
+    const values = Object.keys(readers).length ? { ...readers } : undefined;
+    if (!hasImports) return { egress, values };
     const server = yield* makeOntologyServer({
         bind: () => Effect.flatMap(selected, (open) => open ?? Effect.fail(missing())),
     });
@@ -95,7 +110,7 @@ export const serveImports = Effect.fnUntraced(function* (hasEgressProperties: bo
                       request
                   )
             : undefined;
-    return { imports, follow, egress };
+    return { imports, follow, egress, values };
 });
 
 type Access = Effect.Success<ReturnType<typeof receiveEgress>>["forView"];
@@ -121,8 +136,22 @@ export const receiveImports = Effect.fnUntraced(function* (
     imports: RemoteImports,
     view: () => OntologyView,
     follow?: Rpc.Stub<Follow>,
-    egress?: RemoteEgress
+    egress?: RemoteEgress,
+    supplied?: Readonly<Record<string, Rpc.Stub<ReadValue>>>
 ) {
+    const values: Record<string, (action?: string) => Effect.Effect<unknown, BackendError>> =
+        Object.create(null);
+    for (const [slot, read] of Object.entries(supplied ?? {})) {
+        const resolve = yield* retain(read);
+        values[slot] = (action) =>
+            Effect.tryPromise({ try: async () => await resolve(action), catch: missing }).pipe(
+                Effect.flatMap((value) =>
+                    value === undefined
+                        ? Effect.fail(missing())
+                        : Effect.try({ try: () => valueCodec.decode(value), catch: missing })
+                )
+            );
+    }
     const { forView, ...access } = yield* receiveEgress(view, egress);
     const entries = yield* Effect.forEach(Object.entries(imports), ([slot, binding]) =>
         Effect.gen(function* () {
@@ -157,6 +186,7 @@ export const receiveImports = Effect.fnUntraced(function* (
             }));
     return {
         ...access,
+        values: Object.freeze(values),
         imports: Object.freeze(Object.fromEntries(entries)) satisfies Readonly<
             Record<string, InvocationImport>
         >,

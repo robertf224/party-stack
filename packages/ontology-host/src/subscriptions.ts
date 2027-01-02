@@ -199,6 +199,7 @@ const activateSubscriptions = Effect.fn("Host.subscriptions")(function* (
                     context,
                     imports: Object.freeze({}),
                     egress: outbound.fixed,
+                    values: outbound.values,
                     openEgress: outbound.sourced,
                     egressIssuers: outbound.issuers,
                 });

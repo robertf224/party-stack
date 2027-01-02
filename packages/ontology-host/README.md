@@ -869,7 +869,7 @@ import {
     compose,
     egressAccessModule,
     egressAuthority,
-    fromProperty,
+    getObject,
     provide,
 } from "@party-stack/ontology/module";
 
@@ -879,11 +879,7 @@ const { access } = provide(egressAccessModule, {
     destination: boundary,
 });
 const reports = provide(reader, {
-    api: fromProperty(access, {
-        objectType: "EgressRequest",
-        primaryKey: "alice",
-        path: ["access"],
-    }),
+    api: getObject(access, "EgressRequest", "alice").access,
 });
 const workspace = compose({ id: "reporting", imports: { access, reports } });
 ```
@@ -1120,19 +1116,47 @@ compiled into this release. Bind the remaining providers with `provide`.
 Use named ontology contracts for publishing and keep credentials out of
 ordinary configuration fields.
 
-A managed declaration can refer to previously declared objects by key.
+Declare the objects a module manages in its build callback. The primary key
+is a normal value, so another object can reference it immediately.
 
 ```ts
-const team = implementation(directory, {
-    objects(object) {
-        const manager = object("Employee", { id: "lead", managers: [] });
-        object("Employee", { id: "dev", managers: [{ account: manager }] });
+const staff = module({
+    build(_, { object }) {
+        const team = implementation(directory);
+        const manager = object(team, "Employee", { id: "lead", managers: [] });
+        object(team, "Employee", { id: "dev", managers: [{ account: manager.id }] });
+        return { team };
     },
 });
+const { team } = provide(staff);
 ```
 
-The callback runs when authoring the implementation. The release contains
-ordinary values. The host infers dependencies from object references,
+Use `getObject` to depend on an object without taking over its lifecycle.
+The same field syntax works on the result of `object`. A non-key field
+describes a read to perform at runtime. It cannot supply a literal at build
+time or become part of a managed record.
+
+```ts
+const report = implementation(reports, {
+    functions: {
+        officeTimeZone: {
+            imports: { zone: s.string() },
+            run: (_, { env }) => env.zone,
+        },
+    },
+});
+const office = getObject(directoryProvider, "Office", "hq");
+const ready = provide(report, { zone: office.settings.timeZone });
+```
+
+The release contains a typed path. The host reads that path through the
+provider's public projection each time the function or effect action runs.
+A missing or inaccessible value prevents invocation. An open adapter checks
+for changes to its input before serving cached results. Reopen the adapter
+to use the new value. A read-only dependency never enters the installation
+inventory. Removing the dependency leaves the source object in place.
+
+For managed objects the host infers dependencies from object references,
 including references in lists and structs, and calls lifecycle actions as
 the installer. A reference cycle among new objects or a dangling reference
 to a removed object aborts reconciliation. Remove dependents first or remove

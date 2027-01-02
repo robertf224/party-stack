@@ -299,7 +299,7 @@ A new approval requires a new request. Updating the reviewer list changes the
 ontology policy, so include a migration when updating an existing deployment.
 
 Keep the grant on its source object. An installer can [bind an account by key](../ontology-host/README.md#selecting-a-reviewed-account)
-with `fromProperty`. When the account depends on a user's choice, supply the
+with `getObject(access, "EgressRequest", id).access`. When the account depends on a user's choice, supply the
 selected handle as an instance input. The host rechecks the original user's access to the
 source. This module grants use within one tenant and has no delegation action.
 
