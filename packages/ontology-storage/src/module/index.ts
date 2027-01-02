@@ -80,11 +80,13 @@ export {
 
 export { planComposition, type CompositionPlan } from "./composition.js";
 
+export { actionEffects, type ActionEffects } from "./effects.js";
 export { readEntry, readActivity } from "./release.js";
 export {
-    mergeActionDependencies,
+    actionDependenciesByName,
     compileActionDependencies,
     independentActions,
+    actionWaves,
     recordKey,
     type ActionAccess,
     type ObjectAccess,

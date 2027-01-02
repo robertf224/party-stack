@@ -33,9 +33,9 @@ function literal(source: SourceFile, node: Node | undefined) {
         if (Node.isIdentifier(node)) node = source.getVariableDeclaration(node.getText())?.getInitializer();
         else if (
             Node.isCallExpression(node) &&
-            ["implementation", "owned", "provide", "getObject"].includes(node.getExpression().getText())
+            ["implementOntology", "owned", "provide", "getObject"].includes(node.getExpression().getText())
         )
-            node = node.getArguments()[node.getExpression().getText() === "implementation" ? 1 : 0];
+            node = node.getArguments()[node.getExpression().getText() === "implementOntology" ? 1 : 0];
         else if (
             Node.isSatisfiesExpression(node) ||
             Node.isAsExpression(node) ||
@@ -281,8 +281,8 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                     continue;
                 }
             }
-            if (["implementation", "owned", "provide", "getObject"].includes(callee))
-                node = args[callee === "implementation" ? 1 : 0];
+            if (["implementOntology", "owned", "provide", "getObject"].includes(callee))
+                node = args[callee === "implementOntology" ? 1 : 0];
             else break;
         } else if (
             Node.isParenthesizedExpression(node) ||
@@ -612,7 +612,12 @@ const packageNode = Effect.fnUntraced(function* (
                         : { ...provider, provider: yield* packageNode(entry, target, [...route, slot]) };
                 continue;
             }
-            if ("lexical" in provider || "manifest" in provider || "signature" in provider) {
+            if (
+                "constant" in provider ||
+                "lexical" in provider ||
+                "manifest" in provider ||
+                "signature" in provider
+            ) {
                 bindings[slot] = provider;
                 continue;
             }

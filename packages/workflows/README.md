@@ -3,7 +3,7 @@
 Use the library to implement an action with a durable program. The application declares the action parameters and decides who may submit it. The library adds its own private progress log. Its only public field in the start receipt is a string called `runId`.
 
 ```ts
-import { implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, provide, schema as s } from "@party-stack/ontology-spec";
 import { workflows, workflowRun } from "@party-stack/workflows";
 
 const jobs = provide(workflows);
@@ -22,7 +22,7 @@ const ontology = s.ontology({
     }),
 });
 
-const app = implementation(ontology, {
+const app = implementOntology(ontology, {
     actionTypes: {
         schedule: jobs.workflow(({ parameters, sleep, applyAction }) => {
             sleep(60_000);
@@ -51,6 +51,16 @@ caseWhen(
 );
 applyAction("remind", { id: parameters.id });
 ```
+
+For a loop with one action per item, `forEach(packages, row => applyAction("ship", { box: row.box }), { concurrency: 4 })`
+requests bounded parallel delivery. The planner keeps conflicting or unknown accesses
+in order. The receiving backend must provide safe replay and supply its own access
+proof to overlap work. Each item commits independently. Use `atomic` when a group
+of edits must commit together. Multi-step loops run in order.
+
+Inspect `programEffects(ir, plan)` for dependencies, possible effects and declared
+failure codes across every branch. `fail("Closed")` stops the current continuation.
+A transport error remains distinct from an explicit program rejection.
 
 `forEach` reads one authorized snapshot. The compiler turns the loop into ordinary messages containing the selected rows, an index, and the values needed by later operations. After an item, a `CASE` expression compares the next index with the list length. It passes the next row to the body or continues after the loop. An empty snapshot goes straight to the continuation. Select only the columns you need and bound large queries, since the open loop carries its rows through every delivery.
 

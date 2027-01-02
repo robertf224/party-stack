@@ -21,7 +21,7 @@ versioned import that a host must satisfy. See the [authoring types](../ontology
 import { schema as s } from "@party-stack/ontology";
 import {
     buildModule,
-    implementation,
+    implementOntology,
     generateMigration,
     compileUpgradePlan,
     previewMigration,
@@ -53,7 +53,7 @@ const projection = query.fragment("Task", (t) => ({
     pinned: false,
 }));
 const change = generateMigration(first.manifest, revised, { objects: { Task: projection } });
-const tasks = implementation(revised, {
+const tasks = implementOntology(revised, {
     migrations: [change],
     indexes: ({ ordered }) => ({ byPriority: ordered("Task", (t) => [t.priority, t.id]) }),
     functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },
@@ -87,11 +87,11 @@ For a source build, export a module with statically declared functions. A functi
 be inline or imported from its own file. For example, in a trusted `module.ts` file.
 
 ```ts
-import { implementation } from "@party-stack/ontology/module";
+import { implementOntology } from "@party-stack/ontology/module";
 import { revised } from "./schema.js";
 
 const prefix = "P";
-export default implementation(revised, {
+export default implementOntology(revised, {
     functions: {
         label: ({ priority }) => prefix + priority,
     },
@@ -101,7 +101,7 @@ export default implementation(revised, {
 Run `ontology build --module module.ts` or use `yield* bundleModule("module.ts")`
 from `@party-stack/ontology/module/node`. The build evaluates the local module, extracts
 each handler with its static dependencies, and bundles each as a separate ESM artifact.
-Keep top-level helpers pure. Use a direct default object or `implementation(ontology, { ... })`, named
+Keep top-level helpers pure. Use a direct default object or `implementOntology(ontology, { ... })`, named
 imports, constants and function declarations. Spreads in the functions record, mutable
 captures and dynamic imports in an inline body are unsupported. Type-check the source
 with the project compiler. The bundler transpiles TypeScript and the host calls the
@@ -115,7 +115,7 @@ during authoring. Only the resulting expressions are stored in the release.
 ```ts
 import { length } from "@party-stack/ontology/expression";
 
-const board = implementation(tasksWithTags, {
+const board = implementOntology(tasksWithTags, {
     indexes: ({ ordered, membership }) => ({
         byPriority: ordered("Task", (t) => [t.priority, t.id]),
         byCount: ordered("Task", (t) => [length(t.tags)]),

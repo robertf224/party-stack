@@ -2,7 +2,7 @@ import { schema as s } from "@party-stack/ontology-spec";
 import { updateObject } from "@party-stack/ontology-spec/program";
 import { cast, queryBuilder } from "@party-stack/ontology-spec/query";
 import {
-    implementation,
+    implementOntology,
     buildModule,
     generateMigration,
     compileUpgradePlan,
@@ -23,7 +23,7 @@ export const original = s.ontology({
         }),
     }),
 });
-export const first = buildModule(implementation(original));
+export const first = buildModule(implementOntology(original));
 export const revised = s.ontology({
     objectTypes: {
         Task: s.objectType({
@@ -60,7 +60,7 @@ const migration = generateMigration(first.manifest, revised, {
     },
 });
 
-export const tasks = implementation(revised, {
+export const tasks = implementOntology(revised, {
     migrations: [migration],
     functions: { label: { javascript: 'export function label({priority}) { return "P" + priority; }' } },
     indexes: ({ ordered }) => ({ byPriority: ordered("Task", (t) => [t.priority, t.id]) }),

@@ -1,8 +1,9 @@
 import { it } from "@effect/vitest";
-import { defineOntology, Type } from "@party-stack/ontology-spec";
+import { defineOntology, Type, membershipCheck, Expression, type TypeDef } from "@party-stack/ontology-spec";
 import { Effect, Result, Schema } from "effect";
 import { expect } from "vitest";
 import * as Memory from "../memory/tables.js";
+import { sameType } from "../module/fields.js";
 import { compiledModel, makeStorageModel } from "./model.js";
 import { makeOntologyStorage } from "./storage.js";
 
@@ -129,5 +130,65 @@ it.effect("object reads with write intent join a writer and reject a read-only s
         );
         expect(yield* Effect.isFailure(storage.withReadTransaction(lock))).toBe(true);
         expect(yield* storage.withReadTransaction(storage.get(item, "shared"))).toEqual({ id: "shared" });
+    })
+);
+
+it.effect("primary-key lookups enforce checked integer and string domains through named references", () =>
+    Effect.gen(function* () {
+        const compile = (type: TypeDef) =>
+            makeStorageModel({
+                namespace: "keys",
+                ir: {
+                    ...ir,
+                    types: [{ name: "Key", type }],
+                    objectTypes: [
+                        {
+                            ...ir.objectTypes[0]!,
+                            properties: [{ name: "id", displayName: "Id", type: Type.reference("Key") }],
+                        },
+                    ],
+                },
+            }).pipe(Effect.map((model) => compiledModel(model).stores.get(model.objects.Item!)!.key));
+        const integer = yield* compile(Type.integer({ checks: [membershipCheck([1, 3])] }));
+        expect(integer(3)).toBe(3);
+        expect(() => integer(2)).toThrow(/check/);
+        const text = yield* compile(
+            Type.string({ checks: [membershipCheck(["one", "three"])], suggestions: [{ value: "two" }] })
+        );
+        expect(text("one")).toBe("one");
+        expect(() => text("two")).toThrow(/check/);
+    })
+);
+
+it.effect("migration and storage identity compare check expressions without rearranging literal data", () =>
+    Effect.gen(function* () {
+        const list = (items: string[], message: string) =>
+            Type.list({
+                elementType: Type.string({ suggestions: [{ value: "a", label: message }] }),
+                checks: [
+                    {
+                        message,
+                        test: Expression.eq({
+                            left: Expression.inputReference("value"),
+                            right: Expression.literal({ value: items }),
+                        }),
+                    },
+                ],
+            });
+        const stamp = (type: TypeDef) =>
+            makeStorageModel({
+                namespace: "checked",
+                ir: { ...ir, types: [{ name: "Route", type }] },
+            }).pipe(Effect.map((model) => compiledModel(model).signature));
+        const before = list(["a", "b"], "old");
+        const relabeled = list(["a", "b"], "new");
+        const changed = list(["b", "a"], "old");
+        expect(sameType(ir, ir, before, relabeled)).toBe(true);
+        expect(yield* stamp(before)).toEqual(yield* stamp(relabeled));
+        expect(sameType(ir, ir, before, changed)).toBe(false);
+        expect(yield* stamp(before)).not.toEqual(yield* stamp(changed));
+        const struct = (allowed: boolean) =>
+            Type.struct({ fields: [], checks: [{ test: Expression.literal({ value: allowed }) }] });
+        expect(sameType(ir, ir, struct(true), struct(false))).toBe(false);
     })
 );

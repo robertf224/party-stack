@@ -10,7 +10,7 @@ import { loadTrustedJavaScript, localTarget } from "./module-node.js";
 import {
     build as buildGraph,
     buildModule,
-    implementation,
+    implementOntology,
     exportedOntology,
     resolveRelease,
 } from "./module.js";
@@ -77,14 +77,14 @@ const tasks = s.ontology({
     },
 });
 test("module implementations receive the ontology's types", () => {
-    const example = implementation(tasks, {
+    const example = implementOntology(tasks, {
         functions: { label: ({ priority }) => priority.toFixed() },
     });
     expect(example.functions.label({ priority: 7 })).toBe("7");
     // @ts-expect-error labels return strings
-    implementation(tasks, { functions: { label: ({ priority }) => priority } });
+    implementOntology(tasks, { functions: { label: ({ priority }) => priority } });
     // @ts-expect-error no such parameter
-    implementation(tasks, { functions: { label: ({ missing }) => String(missing) } });
+    implementOntology(tasks, { functions: { label: ({ missing }) => String(missing) } });
 });
 
 test("the source build bundles just the code each handler reaches and rejects dynamic captures", async () => {
@@ -95,7 +95,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
             writeFile(
                 path,
                 [
-                    'import {implementation} from "@party-stack/ontology/module";',
+                    'import {implementOntology} from "@party-stack/ontology/module";',
                     'import * as s from "@party-stack/ontology/schema";',
                     'import { prefix } from "./prefix.js";',
                     'import other from "./other.js";',
@@ -105,7 +105,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
                     "function format(n: number) {return prefix + n + suffix}",
                     "const signature = s.functionSignature({parameters:{priority:s.integer()},returnType:s.string()});",
                     'const ontology=s.ontology({id:"labels",context:{type:s.struct({tenant:s.string()})},functions:{label:signature,other:signature}});',
-                    "export default implementation(ontology,{ functions:{label:" + handler + ", other}});",
+                    "export default implementOntology(ontology,{ functions:{label:" + handler + ", other}});",
                 ].join("\n")
             );
         const build = () => Effect.runPromise(bundleModule(path));
@@ -141,7 +141,7 @@ test("the source build bundles just the code each handler reaches and rejects dy
         // label function is exported, and code changes keep the same address.
         const surface = { functions: ["label"] } as const;
         const packageGraph = (release: typeof first) =>
-            buildGraph(implementation({ release, exports: surface }));
+            buildGraph(implementOntology({ release, exports: surface }));
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
@@ -188,11 +188,11 @@ test("a static module export carries its inline implementation but no assembly v
     try {
         const entry = resolve(directory, "entry.ts");
         const source = [
-            'import {implementation,module,provide,egress} from "@party-stack/ontology/module";',
+            'import {implementOntology,module,provide,egress} from "@party-stack/ontology/module";',
             'import * as s from "@party-stack/ontology/schema";',
             'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
             "const reader=module({imports:{upstream:s.egressReference(),service:s.egressReference(),label:s.string()},build({upstream:service,label}){",
-            "return {reader:provide(implementation(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ egress, env })=>{",
+            "return {reader:provide(implementOntology(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ egress, env })=>{",
             'const api=await egress.open(env.service);return (await api.fetch("/api/status")).text()',
             "}}}}),{service})};",
             "}});",
@@ -231,23 +231,25 @@ test("a field path bundles the providing implementation and preserves a live val
     try {
         const entry = resolve(directory, "entry.ts");
         const code = [
-            'import {implementation,module,provide,getObject} from "@party-stack/ontology/module";',
+            'import {implementOntology,module,provide,getObject} from "@party-stack/ontology/module";',
             'import * as s from "@party-stack/ontology/schema";',
             "const name=s.functionSignature({parameters:{},returnType:s.string()});",
             'const directory=s.ontology({id:"directory",functions:{title:name},objectTypes:{Setting:s.objectType({primaryKey:"id",properties:{id:s.string(),options:s.struct({timezone:s.string()})}})}});',
             'const reports=s.ontology({id:"reports",functions:{region:name}});',
-            'const owner=implementation(directory,{functions:{title:()=>"provider-code"}});',
-            "const app=module({build(){",
+            'const owner=implementOntology(directory,{functions:{title:()=>"provider-code"}});',
+            "const app=module({imports:{label:s.string()},build({label}){",
             'const account=getObject(owner,"Setting","office");',
-            "return {reports:provide(implementation(reports,{functions:{region:{imports:{zone:s.string()},run:(_,ctx)=>ctx.env.zone}}}),{zone:account.options.timezone})};",
+            "return {reports:provide(implementOntology(reports,{functions:{region:{imports:{zone:s.string(),label:s.string()},run:(_,ctx)=>ctx.env.label+ctx.env.zone}}}),{zone:account.options.timezone,label})};",
             "}});",
-            "export default provide(app).reports;",
+            'export default provide(app,{label:"zone-label"}).reports;',
         ].join("\n");
         await writeFile(entry, code);
         const graph = await Effect.runPromise(bundleDeployment(entry));
         if (!("nodes" in graph)) throw new Error("Expected a deployment");
         expect(Object.keys(graph.releases)).toHaveLength(2);
         expect(JSON.stringify(graph.artifacts ?? graph.releases)).toContain("provider-code");
+        expect(graph.nodes[graph.root]?.constants?.values).toEqual({ label: "zone-label" });
+        expect(JSON.stringify(graph.releases)).not.toContain("zone-label");
         expect(graph.nodes[graph.root]?.imports.zone?.source).toMatchObject({
             path: ["options", "timezone"],
             primaryKey: "office",
@@ -262,7 +264,7 @@ test("a packaged app resolves each nested module's inline functions from their o
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-package-"));
     try {
         const header = [
-            'import {implementation,provide,egress} from "@party-stack/ontology/module";',
+            'import {implementOntology,provide,egress} from "@party-stack/ontology/module";',
             'import * as s from "@party-stack/ontology/schema";',
             'import { queryBuilder } from "@party-stack/ontology/query";',
         ];
@@ -274,7 +276,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const prefix="library-";',
                 'const catalog=s.ontology({id:"catalog",objectTypes:{Book:s.objectType({primaryKey:"title",properties:{title:s.string()}})},functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
                 'const books=queryBuilder<typeof catalog.Type>().from({b:"Book"});',
-                "export default implementation(catalog,{functions:{label:(_,{ effect })=>Effect.map(effect.query(books),rows=>prefix+rows.length)}});",
+                "export default implementOntology(catalog,{functions:{label:(_,{ effect })=>Effect.map(effect.query(books),rows=>prefix+rows.length)}});",
             ].join("\n")
         );
         const entry = resolve(directory, "index.ts");
@@ -288,7 +290,7 @@ test("a packaged app resolves each nested module's inline functions from their o
                 'const status=egress("https://health.example",{pathPrefix:"/status",requestHeaders:["x-label"],handler:{run: async(request,ctx)=>{if(request.kind==="fetch") await request.forward({headers:{"x-label":marker+ctx.user}})}}});',
                 'const books=queryBuilder<typeof catalog.ontology.Type>().from({b:"Book"});',
                 'const ontology=s.ontology({id:"reader",user:s.string(),functions:{label:s.functionSignature({parameters:{},returnType:s.string()})}});',
-                'const app=implementation(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:s.egressReference()},run:async (_,{ env, user, open, egress })=>{const lib=await open(env.library);const api=await egress.open(env.api);return prefix+user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
+                'const app=implementOntology(ontology,{imports:{library:catalog.ontology},functions:{label:{imports:{api:s.egressReference()},run:async (_,{ env, user, open, egress })=>{const lib=await open(env.library);const api=await egress.open(env.api);return prefix+user+(await lib.query(books)).length+await (await api.fetch("/status")).text()}}}});',
                 "export default provide(app,()=>{const local=catalog;return {library:local,api:status}});",
             ].join("\n")
         );
@@ -358,11 +360,11 @@ test("bundleDeployment compiles workflows, inline actions and pinned provider im
         await writeFile(
             path,
             [
-                'import {implementation,workflow,workflowRun} from "@party-stack/ontology/module";',
+                'import {implementOntology,workflow,workflowRun} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const parameters={ticket:s.string()};",
                 'const ontology=s.ontology({id:"queue",actionTypes:{process:s.actionType({parameters, returnType:workflowRun()}),assign:s.actionType({parameters}),notify:s.actionType({parameters})}});',
-                'export default implementation(ontology,{actionTypes:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:workflow(({parameters,applyAction})=>{applyAction("assign",parameters)})}});',
+                'export default implementOntology(ontology,{actionTypes:{assign:()=>({edits:[]}),notify:{external:"messages",version:"v2"},process:workflow(({parameters,applyAction})=>{applyAction("assign",parameters)})}});',
             ].join("\n")
         );
         const first = await Effect.runPromise(bundleModule(path));
@@ -389,14 +391,14 @@ test("bundleDeployment isolates action phases, replays receipts and leaves no wr
         await writeFile(
             path,
             [
-                'import {implementation,provide,egress,ActionImplementationError} from "@party-stack/ontology/module";',
+                'import {implementOntology,provide,egress,ActionImplementationError} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 "const args = {parameters:{ticket:s.string()},returnType:s.string()};",
                 'const app = s.ontology({id:"support",objectTypes:{Ticket:s.objectType({primaryKey:"id",properties:{id:s.string()}})},actionTypes:{save:s.actionType(args),send:s.actionType(args)}});',
                 'const receiver=egress("https://alerts.example",{methods:["POST"]});',
                 'const prefix="/cleanup/";',
                 'const after = async(data,{env,egress})=>{await (await egress.open(env.sink)).fetch(prefix+data,{method:"POST"})};',
-                "export default provide(implementation(app,{actionTypes:{",
+                "export default provide(implementOntology(app,{actionTypes:{",
                 'save:{mode:"atomic",imports:{sink:s.egressReference()},run:async({ticket},ctx)=>{',
                 'if(Object.keys(ctx.env).length)throw Error("unexpected grant during a transaction");',
                 'await ctx.transaction(tx=>tx.put("Ticket",{id:ticket}));ctx.afterCommit(ticket);',
@@ -482,12 +484,12 @@ test("one Wasm library follows ordinary handler captures, releases, receipts and
         await writeFile(
             path,
             [
-                'import {implementation} from "@party-stack/ontology/module";',
+                'import {implementOntology} from "@party-stack/ontology/module";',
                 'import * as s from "@party-stack/ontology/schema";',
                 'import * as math from "./sum.wasm";',
                 "const args={ parameters: {n:s.integer()}, returnType:s.integer() };",
                 'const ontology=s.ontology({id:"counter", functions:{step:s.functionSignature(args), echo:s.functionSignature(args)}, actionTypes:{advance:s.actionType(args)}});',
-                "export default implementation(ontology,{functions:{step:({n})=>math.add(n,2),echo:({n})=>n},actionTypes:{advance:({n})=>({edits:[],result:math.add(n,3)})}});",
+                "export default implementOntology(ontology,{functions:{step:({n})=>math.add(n,2),echo:({n})=>n},actionTypes:{advance:({n})=>({edits:[],result:math.add(n,3)})}});",
             ].join("\n")
         );
         const compile = () => Effect.runPromise(bundleModule(path));
@@ -514,7 +516,7 @@ test("one Wasm library follows ordinary handler captures, releases, receipts and
                 Effect.gen(function* () {
                     const host = yield* makeHost({ loadJavaScript: loadTrustedJavaScript });
                     for (const [index, bundle] of [release, next].entries()) {
-                        yield* host.deploy("counter", buildGraph(implementation({ release: bundle })));
+                        yield* host.deploy("counter", buildGraph(implementOntology({ release: bundle })));
                         const { backend } = yield* (yield* host.bind(
                             "counter",
                             bundle.manifest.ontology

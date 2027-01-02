@@ -2,14 +2,23 @@ import { it } from "@effect/vitest";
 import {
     compose,
     getObject,
-    implementation,
+    owned,
+    requirements,
+    implementOntology,
     provide,
     schema as s,
     adapter,
 } from "@party-stack/ontology-spec";
 import { deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { build, guestAction, module, encodeGraph, decodeGraph } from "@party-stack/ontology-storage/module";
+import {
+    build,
+    guestAction,
+    module,
+    encodeGraph,
+    decodeGraph,
+    lockfile,
+} from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, expectTypeOf } from "vite-plus/test";
@@ -67,9 +76,9 @@ const reporting = s.ontology({
         functions: ["getZone", "plain"].map((name) => ({ function: name, check: q.literal(true) })),
     },
 });
-const source = implementation(preferences);
+const source = implementOntology(preferences);
 const localized = { javascript: "report", mode: "effect", imports: { preferences: options } } as const;
-const report = implementation(reporting, {
+const report = implementOntology(reporting, {
     functions: {
         getZone: { run: { javascript: "report" }, imports: { zone: s.string() } },
         plain: { javascript: "report" },
@@ -101,7 +110,7 @@ it("separates assembly ownership, type checks nested bindings and verifies the s
     Object.assign(dependency!, { path: ["settings", "languages"] });
     expect(() => decodeGraph(encodeGraph(invalid))).toThrow(/property/);
     const zone = getObject(source, "Preference", "alice").settings.zone;
-    const handler = implementation(reporting, {
+    const handler = implementOntology(reporting, {
         functions: {
             getZone: {
                 imports: { zone: s.string() },
@@ -141,7 +150,7 @@ it("separates assembly ownership, type checks nested bindings and verifies the s
             module({
                 build(_, { object }) {
                     object(source, "Preference", { id: "alice", settings: { zone: "Paris", languages: [] } });
-                    return { other: implementation(reporting) };
+                    return { other: implementOntology(reporting) };
                 },
             })
         )
@@ -197,4 +206,80 @@ it.live(
             expect(yield* Effect.isFailure(alice.executeFunction("getZone", {}))).toBe(true);
             expect(trace).toEqual([["zone"], ["preferences"], ["zone"], ["preferences"]]);
         }).pipe(Effect.provide(platform))
+);
+
+const configured = module({
+    imports: { settings: options },
+    build({ settings }) {
+        const bound = provide(report, { zone: settings.zone });
+        return { reports: provide(bound, { preferences: settings }) };
+    },
+});
+
+it("pins public values independently of packaged code and validates every decoded slot", () => {
+    const settings = { zone: "New York", languages: ["en"] };
+    const { reports } = provide(configured, { settings });
+    settings.languages.push("es");
+    expect(requirements(reports)).toEqual([]);
+    const graph = decodeGraph(encodeGraph(build(reports)));
+    expect(graph.nodes[graph.root]?.constants?.values).toEqual({
+        zone: "New York",
+        preferences: { zone: "New York", languages: ["en"] },
+    });
+    expect(graph.nodes[graph.root]?.imports).toEqual({});
+    const local = owned(compose({ id: "local", imports: { reports } }));
+    const combined = build(local);
+    expect(combined.nodes[combined.root]?.constants).toEqual(graph.nodes[graph.root]?.constants);
+    const changed = provide(configured, { settings }).reports;
+    expect(Object.keys(build(changed).releases)).toEqual(Object.keys(graph.releases));
+    expect(() => build(changed, { lock: lockfile(graph) })).toThrow(/lockfile/);
+    const modified = structuredClone(graph);
+    Object.assign(modified.nodes[modified.root]!.constants!.values, { preferences: { zone: "en" } });
+    expect(() => encodeGraph(modified)).toThrow(/input values/);
+    // Caller-provided JSON cannot bypass the declaration, even via an adapter.
+    const restricted = adapter(reporting, { imports: { region: s.oneOf(["us", "eu"]) }, run: "lookup" });
+    const injected = adapter(reporting, {
+        imports: { data: s.struct({ token: s.encrypted(s.string()) }) },
+        run: "lookup",
+    });
+    expect(() => build(provide(injected, { data: { token: "secret" as never } }))).toThrow(/constant/);
+    // @ts-expect-error The install form and implementation both require the declared literal.
+    expect(() => build(provide(restricted, { region: "x" }))).toThrow(/input values/);
+    if (false) {
+        // @ts-expect-error A literal cannot override the scalar type.
+        provide(report, { zone: 123 });
+        // @ts-expect-error Type-check nested list items in structured imports.
+        provide(report, { preferences: { zone: "UTC", languages: [true] } });
+    }
+});
+
+it.live("declared constants reach only their handler, including service actions", () =>
+    Effect.gen(function* () {
+        const { reports } = provide(configured, { settings: { zone: "UTC", languages: ["en"] } });
+        const graph = decodeGraph(encodeGraph(build(reports)));
+        const guest = guestAction((_, { env }) => {
+            expect(Object.keys(env)).toEqual(["preferences"]);
+            expect(env.preferences).toEqual({ zone: "UTC", languages: ["en"] });
+            return Reflect.get(env.preferences!, "zone");
+        });
+        const site = yield* authenticatedHost({
+            loadJavaScript: () =>
+                Effect.succeed({
+                    getZone: (_: {}, { env }: { env: Record<string, unknown> }) => {
+                        expect(Object.keys(env)).toEqual(["zone"]);
+                        return env.zone;
+                    },
+                    plain: (_: {}, { env }: { env: Record<string, unknown> }) => Object.keys(env).join(","),
+                    asCaller: guest,
+                    asInstaller: guest,
+                }),
+        });
+        yield* site.deploy("reports", graph, session("alice"));
+        const ref = yield* site.bind("reports", reporting);
+        const bob = (yield* ref.get({ user: "bob" })).backend;
+        expect(yield* bob.executeFunction("getZone", {})).toBe("UTC");
+        expect(yield* bob.executeFunction("plain", {})).toBe("");
+        for (const name of ["asCaller", "asInstaller"])
+            expect((yield* bob.applyAction({ id: name, name, parameters: {} })).result).toBe("UTC");
+    }).pipe(Effect.provide(platform))
 );

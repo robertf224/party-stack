@@ -1,4 +1,4 @@
-import { implementation } from "@party-stack/ontology/module";
+import { implementOntology } from "@party-stack/ontology/module";
 import { unpackWebApp } from "@party-stack/web-apps/archive";
 import { webAppDocument, webDigest } from "@party-stack/web-apps/release";
 import { assetId, catalog } from "./catalog";
@@ -6,21 +6,13 @@ import { indexFiles } from "./parts";
 
 // The uploader commits an immutable ZIP first. Expansion and hashing can be
 // retried without holding a transaction open or publishing a partial version.
-export default implementation(catalog, {
+export default implementOntology(catalog, {
     actionTypes: {
         publishWeb: {
             mode: "effect",
             run: async ({ id }, ctx) => {
                 const input = await ctx.transaction((tx) => tx.get("Upload", id));
-                if (
-                    !input?.archive ||
-                    !input.app ||
-                    !input.version ||
-                    input.version < 1 ||
-                    !/^[a-z][a-z0-9-]{0,63}$/.test(input.app) ||
-                    input.contract === undefined
-                )
-                    throw new Error("Invalid publication.");
+                if (!input) throw new Error("Upload not found.");
                 const { app, version, contract, archive } = input;
                 const revision = app + "@" + version;
                 const files = await unpackWebApp(await ctx.attachments.blob(archive));

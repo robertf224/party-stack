@@ -3,6 +3,7 @@ export * from "./ir/index.js";
 export * from "./definition.js";
 export * from "./lenses.js";
 export * from "./records.js";
+export { compileCheck, compileSubmission, visibleChecks } from "./checks.js";
 export * from "./module.js";
 export * from "./action.js";
 export * from "./router.js";
@@ -49,9 +50,16 @@ export {
     type EgressOptions,
     type HttpMethod,
 } from "./egress.js";
-export type { OntologyDefinition, OntologyObject, ObjectOf, PrimaryKeyOf, ParametersOf } from "./model.js";
+export type {
+    OntologyDefinition,
+    OntologyObject,
+    ObjectOf,
+    PrimaryKeyOf,
+    ParametersOf,
+    ActionErrorCode,
+} from "./model.js";
 export { certain, uncertain, type Uncertain } from "./utils/uncertain.js";
-export type { ValidationIssue } from "./utils/validation.js";
+export { domainIssue, type ValidationIssue } from "./utils/validation.js";
 export * as schema from "./author.js";
 export type { OntologyReference, EgressReference, Subscription } from "./utils/values.js";
 export type { TypedOntology } from "./author.js";

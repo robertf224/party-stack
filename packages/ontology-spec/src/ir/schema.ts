@@ -1,20 +1,47 @@
 import { IconNames } from "@party-stack/icons";
-import { TypeDef as IRType, StringConstraint as IRStringConstraint } from "./generated/builders.js";
+import { stringChoices } from "./choices.js";
+import { TypeDef as IRType } from "./generated/builders.js";
 import { policyTypes } from "./policy-schema.js";
 import { queryExpressionVariants, queryTypes } from "./query-schema.js";
 import type { OntologyIR } from "./generated/types.js";
+
+const checks = {
+    name: "checks",
+    displayName: "Checks",
+    description:
+        "All predicates must hold. A value provides the input value, an action provides its parameters.",
+    type: IRType.optional({ type: IRType.list({ elementType: IRType.reference({ name: "Check" }) }) }),
+};
 
 export default {
     types: [
         ...queryTypes,
         ...policyTypes,
         {
+            name: "Check",
+            description: "A deterministic predicate and optional public validation diagnostics.",
+            type: IRType.struct({
+                fields: [
+                    { name: "test", displayName: "Test", type: IRType.reference({ name: "Expression" }) },
+                    { name: "code", displayName: "Code", type: IRType.optional({ type: IRType.string() }) },
+                    {
+                        name: "message",
+                        displayName: "Message",
+                        type: IRType.optional({ type: IRType.string() }),
+                    },
+                    {
+                        name: "path",
+                        displayName: "Path",
+                        type: IRType.optional({ type: IRType.list({ elementType: IRType.string() }) }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "IconName",
             description: "A renderer-independent icon name from @party-stack/icons.",
             type: IRType.string({
-                constraint: IRStringConstraint.enum({
-                    options: IconNames.map((value) => ({ value })),
-                }),
+                ...stringChoices(IconNames.map((value) => ({ value }))),
             }),
         },
         {
@@ -73,53 +100,11 @@ export default {
             }),
         },
         {
-            name: "StringEnumConstraint",
-            description: "Constrains a string to a set of allowed values.",
-            type: IRType.struct({
-                fields: [
-                    {
-                        name: "options",
-                        displayName: "Options",
-                        type: IRType.list({
-                            elementType: IRType.reference({ name: "StringSuggestion" }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "StringRegexConstraint",
-            description: "Constrains a string to a regex.",
-            type: IRType.struct({
-                fields: [
-                    {
-                        name: "regex",
-                        displayName: "Regex",
-                        type: IRType.string({}),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "StringConstraint",
-            description: "A constraint that can be applied to a string type.",
-            type: IRType.union({
-                variants: [
-                    { name: "enum", type: IRType.reference({ name: "StringEnumConstraint" }) },
-                    { name: "regex", type: IRType.reference({ name: "StringRegexConstraint" }) },
-                ],
-            }),
-        },
-        {
             name: "StringTypeDef",
             description: "A string type with optional constraints.",
             type: IRType.struct({
                 fields: [
-                    {
-                        name: "constraint",
-                        displayName: "Constraint",
-                        type: IRType.optional({ type: IRType.reference({ name: "StringConstraint" }) }),
-                    },
+                    checks,
                     {
                         name: "suggestions",
                         displayName: "Suggestions",
@@ -135,38 +120,38 @@ export default {
         {
             name: "BooleanTypeDef",
             description: "A boolean type.",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "IntegerTypeDef",
             description: "A 32-bit integer type.",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         // TODO: Add a 64-bit integer ("long") type for integral values such as byte sizes.
         {
             name: "FloatTypeDef",
             description: "A 32-bit floating point type.",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "DoubleTypeDef",
             description: "A 64-bit floating point type.",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "DateTypeDef",
             description: "A date type (no time component).",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "TimestampTypeDef",
             description: "A timestamp type (instant in time).",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "GeopointTypeDef",
             description: "A geographic point (lat/lon).",
-            type: IRType.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "SubscriptionTypeDef",
@@ -183,6 +168,7 @@ export default {
             description: "A list/array type.",
             type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "elementType",
                         displayName: "Element Type",
@@ -211,6 +197,7 @@ export default {
             description: "A map/record type.",
             type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "keyType",
                         displayName: "Key Type",
@@ -268,6 +255,7 @@ export default {
             description: "A struct type with named fields.",
             type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "fields",
                         displayName: "Fields",
@@ -301,6 +289,7 @@ export default {
             description: "A discriminated union type.",
             type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "variants",
                         displayName: "Variants",
@@ -455,19 +444,17 @@ export default {
             name: "ImageMediaType",
             description: "A supported image media type.",
             type: IRType.string({
-                constraint: IRStringConstraint.enum({
-                    options: [
-                        { value: "image/bmp", label: "BMP" },
-                        { value: "image/tiff", label: "TIFF" },
-                        { value: "image/nitf", label: "NITF" },
-                        { value: "image/jp2", label: "JPEG 2000" },
-                        { value: "image/jpeg", label: "JPEG" },
-                        { value: "image/png", label: "PNG" },
-                        { value: "image/gif", label: "GIF" },
-                        { value: "image/svg+xml", label: "SVG" },
-                        { value: "image/webp", label: "WebP" },
-                    ],
-                }),
+                ...stringChoices([
+                    { value: "image/bmp", label: "BMP" },
+                    { value: "image/tiff", label: "TIFF" },
+                    { value: "image/nitf", label: "NITF" },
+                    { value: "image/jp2", label: "JPEG 2000" },
+                    { value: "image/jpeg", label: "JPEG" },
+                    { value: "image/png", label: "PNG" },
+                    { value: "image/gif", label: "GIF" },
+                    { value: "image/svg+xml", label: "SVG" },
+                    { value: "image/webp", label: "WebP" },
+                ]),
             }),
         },
         {
@@ -805,12 +792,10 @@ export default {
             name: "LinkCardinality",
             description: "The cardinality of a link from the source's perspective.",
             type: IRType.string({
-                constraint: IRStringConstraint.enum({
-                    options: [
-                        { value: "one", label: "One" },
-                        { value: "many", label: "Many" },
-                    ],
-                }),
+                ...stringChoices([
+                    { value: "one", label: "One" },
+                    { value: "many", label: "Many" },
+                ]),
             }),
         },
         {
@@ -845,12 +830,10 @@ export default {
                         name: "cardinality",
                         displayName: "Cardinality",
                         type: IRType.string({
-                            constraint: IRStringConstraint.enum({
-                                options: [
-                                    { value: "one", label: "One" },
-                                    { value: "many", label: "Many" },
-                                ],
-                            }),
+                            ...stringChoices([
+                                { value: "one", label: "One" },
+                                { value: "many", label: "Many" },
+                            ]),
                         }),
                         description: "How many sources are linked to the target.",
                     },
@@ -1322,7 +1305,7 @@ export default {
                         name: "kind",
                         displayName: "Kind",
                         type: IRType.string({
-                            constraint: IRStringConstraint.enum({ options: [{ value: "atomic" }] }),
+                            ...stringChoices([{ value: "atomic" }]),
                         }),
                     },
                     {
@@ -1338,6 +1321,7 @@ export default {
             description: "An action type in the ontology.",
             type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "id",
                         displayName: "ID",

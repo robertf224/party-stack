@@ -1,8 +1,9 @@
 import { connectModule } from "@party-stack/connect/server";
-import { compose, implementation, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
+import { compose, implementOntology, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
 import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
 import { moduleReference, module } from "@party-stack/ontology/module";
+import type { ModuleNode } from "@party-stack/ontology-spec";
 
 const origin = "https://forms.example.my.salesforce.com";
 const admin = eq(user(), literal("issuer"));
@@ -148,7 +149,7 @@ const forms = s.ontology({
 const { app } = provide(
     module({
         build(_, { object }) {
-            const app = implementation(forms);
+            const app = implementOntology(forms);
             object(app, "Form", { id: "personal" });
             object(app, "Form", { id: "shared", shared: "issuer" });
             return { app };
@@ -158,6 +159,5 @@ const { app } = provide(
 const deployment = provide(owned(compose({ id: "office", imports: { connections, app } })), { crm });
 // Re-export Connect's callback on the composed ontology. The server
 // chooses its own public origin and supplies the session at mount time.
-export default { ...deployment, router: router(deployment.ontology, callbackRouter.routes) } as ReturnType<
-    typeof provide
->;
+const fixture: ModuleNode = { ...deployment, router: router(deployment.ontology, callbackRouter.routes) };
+export default fixture;

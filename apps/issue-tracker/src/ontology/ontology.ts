@@ -541,29 +541,40 @@ const ontology: OntologyIR = {
                     type: {
                         kind: "string",
                         value: {
-                            constraint: {
-                                kind: "enum",
-                                value: {
-                                    options: [
-                                        {
-                                            value: "Open",
-                                            label: "Open",
+                            checks: [
+                                {
+                                    test: {
+                                        kind: "in",
+                                        value: {
+                                            left: { kind: "inputReference", value: { name: "value" } },
+                                            right: {
+                                                kind: "literal",
+                                                value: {
+                                                    value: ["Open", "In Progress", "Waiting", "Completed"],
+                                                },
+                                            },
                                         },
-                                        {
-                                            value: "In Progress",
-                                            label: "In Progress",
-                                        },
-                                        {
-                                            value: "Waiting",
-                                            label: "Waiting",
-                                        },
-                                        {
-                                            value: "Completed",
-                                            label: "Completed",
-                                        },
-                                    ],
+                                    },
                                 },
-                            },
+                            ],
+                            suggestions: [
+                                {
+                                    value: "Open",
+                                    label: "Open",
+                                },
+                                {
+                                    value: "In Progress",
+                                    label: "In Progress",
+                                },
+                                {
+                                    value: "Waiting",
+                                    label: "Waiting",
+                                },
+                                {
+                                    value: "Completed",
+                                    label: "Completed",
+                                },
+                            ],
                         },
                     },
                     description: "Initial workflow state for the issue.",
@@ -745,12 +756,25 @@ const ontology: OntologyIR = {
                             type: {
                                 kind: "string",
                                 value: {
-                                    constraint: {
-                                        kind: "regex",
-                                        value: {
-                                            regex: "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$",
+                                    checks: [
+                                        {
+                                            test: {
+                                                kind: "matches",
+                                                value: {
+                                                    left: {
+                                                        kind: "inputReference",
+                                                        value: { name: "value" },
+                                                    },
+                                                    right: {
+                                                        kind: "literal",
+                                                        value: {
+                                                            value: "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$",
+                                                        },
+                                                    },
+                                                },
+                                            },
                                         },
-                                    },
+                                    ],
                                 },
                             },
                         },
@@ -1194,29 +1218,40 @@ const ontology: OntologyIR = {
                     type: {
                         kind: "string",
                         value: {
-                            constraint: {
-                                kind: "enum",
-                                value: {
-                                    options: [
-                                        {
-                                            value: "Open",
-                                            label: "Open",
+                            checks: [
+                                {
+                                    test: {
+                                        kind: "in",
+                                        value: {
+                                            left: { kind: "inputReference", value: { name: "value" } },
+                                            right: {
+                                                kind: "literal",
+                                                value: {
+                                                    value: ["Open", "In Progress", "Waiting", "Completed"],
+                                                },
+                                            },
                                         },
-                                        {
-                                            value: "In Progress",
-                                            label: "In Progress",
-                                        },
-                                        {
-                                            value: "Waiting",
-                                            label: "Waiting",
-                                        },
-                                        {
-                                            value: "Completed",
-                                            label: "Completed",
-                                        },
-                                    ],
+                                    },
                                 },
-                            },
+                            ],
+                            suggestions: [
+                                {
+                                    value: "Open",
+                                    label: "Open",
+                                },
+                                {
+                                    value: "In Progress",
+                                    label: "In Progress",
+                                },
+                                {
+                                    value: "Waiting",
+                                    label: "Waiting",
+                                },
+                                {
+                                    value: "Completed",
+                                    label: "Completed",
+                                },
+                            ],
                         },
                     },
                     description: "New workflow state for the issue.",
@@ -1374,12 +1409,25 @@ const ontology: OntologyIR = {
                             type: {
                                 kind: "string",
                                 value: {
-                                    constraint: {
-                                        kind: "regex",
-                                        value: {
-                                            regex: "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$",
+                                    checks: [
+                                        {
+                                            test: {
+                                                kind: "matches",
+                                                value: {
+                                                    left: {
+                                                        kind: "inputReference",
+                                                        value: { name: "value" },
+                                                    },
+                                                    right: {
+                                                        kind: "literal",
+                                                        value: {
+                                                            value: "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$",
+                                                        },
+                                                    },
+                                                },
+                                            },
                                         },
-                                    },
+                                    ],
                                 },
                             },
                         },

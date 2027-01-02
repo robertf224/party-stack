@@ -1,7 +1,7 @@
 import {
     resolveQuerySources,
     validatePolicy,
-    selectedProperty,
+    policyProperties,
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
 import { field as ref, eq, evaluateQuery, fieldValues } from "@party-stack/ontology-storage";
@@ -13,7 +13,7 @@ import { requiredFields } from "../readFields.js";
 import { authorizationPlans, inheritedGrants } from "./planner.js";
 import type { OwnedReadTransaction } from "../owned.js";
 import type { QueryEntity, QueryReader } from "../query.js";
-import type { OntologyIR, Query, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Query as Scan, Key, Row } from "@party-stack/ontology-storage";
 
 export const denied = (operation: string) =>
@@ -26,73 +26,7 @@ export const denied = (operation: string) =>
     });
 const keyOf = (type: string, key: Key) => JSON.stringify([type, key]);
 
-export function policyProperties(ir: OntologyIR) {
-    const allowed = new Map<string, Set<string>>();
-    const guaranteed = new Map<string, Set<string>>();
-    const universal = new Map<string, Set<string>>();
-    type Scope = ReadonlyMap<string, Set<string>>;
-    function query(q: Query, parent: Scope, root = false) {
-        if (q.from.source.ontology) return;
-        const object = ir.objectTypes.find((t) => t.name === q.from.source.objectType);
-        if (!object) return;
-        const upper = allowed.get(object.name) ?? new Set<string>();
-        // Publish before descending: another binding of this type must extend
-        // the same set, rather than have its grants overwritten on return.
-        allowed.set(object.name, upper);
-        const scope = new Map([...parent, [q.from.binding, upper]]);
-        const always = new Set([object.primaryKey]);
-        upper.add(object.primaryKey);
-        function selections(items: readonly QuerySelection[], conditional: boolean) {
-            for (const item of items) {
-                if (item.kind === "sub") query(item.value.query, scope);
-                else if (item.kind === "selectCase") {
-                    for (const branch of item.value.branches) selections(branch.select, true);
-                    selections(item.value.else ?? [], true);
-                } else {
-                    const p = selectedProperty(item.value.expression);
-                    if (p) {
-                        scope.get(p.binding)?.add(p.property);
-                        // An ancestor field selected inside a child query is
-                        // conditional on that child having a matching row.
-                        if (!conditional && p.binding === q.from.binding) always.add(p.property);
-                    }
-                }
-            }
-        }
-        selections(q.select, false);
-        // A field selected for every row survives the union with any other
-        // grant. Conditional roots, child queries and bounded windows cannot
-        // provide this proof, even when the projection itself is static.
-        if (
-            root &&
-            !q.from.source.related &&
-            !q.where &&
-            !q.page &&
-            !q.groupBy &&
-            q.accuracy !== "approximate"
-        )
-            universal.set(object.name, new Set([...(universal.get(object.name) ?? []), ...always]));
-        const existing = guaranteed.get(object.name);
-        guaranteed.set(object.name, existing ? new Set([...existing].filter((p) => always.has(p))) : always);
-    }
-    function roots(items: readonly QuerySelection[], unconditional = false) {
-        for (const item of items) {
-            if (item.kind === "sub")
-                query(item.value.query, new Map(), unconditional && item.value.cardinality === "many");
-            else if (item.kind === "selectCase") {
-                item.value.branches.forEach((b) => roots(b.select));
-                roots(item.value.else ?? []);
-            }
-        }
-    }
-    if (ir.policy) roots(resolveQuerySources(ir, ir.policy.objects).select, true);
-    for (const [type, fields] of universal) for (const field of fields) guaranteed.get(type)!.add(field);
-    const unrestricted = (objectType: string) => {
-        const all = universal.get(objectType);
-        return all && all.size === allowed.get(objectType)?.size ? all : undefined;
-    };
-    return { allowed, guaranteed, universal, unrestricted };
-}
+export { policyProperties };
 function filterFields(query: Scan): Set<string> {
     const result = requiredFields(query.where);
     query.orderBy?.forEach((o) => result.add(o.field.path[0]!));

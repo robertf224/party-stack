@@ -1,6 +1,7 @@
 import { BackendError, BackendErrorKindSchema } from "@party-stack/ontology-backend";
 import { ActionRequestSchema } from "@party-stack/ontology-backend/protocol";
-import { Type, StringConstraint } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Table, eq, field } from "@party-stack/ontology-storage/tables";
@@ -165,12 +166,12 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
             "authentication",
             Type.optional({
                 type: Type.string({
-                    constraint: StringConstraint.enum({
-                        options: ["pending", "active", "inactive", "needs-auth", "error"].map((value) => ({
+                    ...stringChoices(
+                        ["pending", "active", "inactive", "needs-auth", "error"].map((value) => ({
                             value,
                             label: value,
-                        })),
-                    }),
+                        }))
+                    ),
                 }),
             })
         ),

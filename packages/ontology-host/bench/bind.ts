@@ -1,7 +1,7 @@
 import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 // After building the package, run node packages/ontology-host/bench/bind.ts.
 // This isolates binding costs from database queries, transport and provider startup.
-import { adapter, implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import { adapter, implementOntology, provide, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -37,7 +37,7 @@ for (const [types, fields] of [
     });
     const source = adapter(ontology, "catalog");
     const release = build(source);
-    const app = implementation(
+    const app = implementOntology(
         s.ontology({
             id: "app",
             user: s.string(),

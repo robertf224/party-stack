@@ -286,7 +286,15 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
             })
         );
         if (output._tag === "Failure") return yield* fail("InvalidResponse");
-        const { subscription, result, metadata } = output.success;
+        const { subscription, result, metadata, errorCode } = output.success;
+        if (errorCode !== undefined) {
+            return yield* store.commitClaim(prior, {
+                ...completed,
+                status: "failed",
+                failure: "ValidationFailed",
+                errorCode,
+            });
+        }
         const changes = subscription
             ? {
                   ...completed,

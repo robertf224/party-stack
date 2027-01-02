@@ -1,4 +1,5 @@
-import { Type, StringConstraint } from "@party-stack/ontology-spec";
+import { patternCheck } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { Effect, Exit } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { convertFoundryMetaObjectType } from "../meta/convertMetaObjectType.js";
@@ -172,7 +173,7 @@ describe("Foundry encrypted properties", () => {
         calls.decrypt.mockResolvedValue({ plaintext: "sensitive invalid plaintext" });
         const strict = structuredClone(ir);
         strict.objectTypes[0]!.properties.find((property) => property.name === "ssn")!.type = Type.encrypted({
-            type: Type.string({ constraint: StringConstraint.regex({ regex: "^[0-9-]+$" }) }),
+            type: Type.string({ checks: [patternCheck("^[0-9-]+$")] }),
         });
         const exit = await Effect.runPromiseExit(
             makeFoundryEncryptedValues(client, strict).decrypt({ ciphertext: cipher, source })

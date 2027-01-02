@@ -5,7 +5,7 @@ import { functionProvider, makeHost } from "@party-stack/ontology-host";
 import { loadTrustedJavaScript } from "@party-stack/ontology-host/node";
 import {
     adapter,
-    implementation,
+    implementOntology,
     provide,
     router,
     ingressAuthority,
@@ -72,7 +72,7 @@ const events = s.ontology({
         record: s.actionType({ parameters: fields, program: (p) => [createObject("Event", p)] }),
     }),
 });
-const graph = build(implementation(events));
+const graph = build(implementOntology(events));
 test("HTTP review and activation each authenticate, reject caller identities, and pin the reviewer and generation", () =>
     run(
         Effect.gen(function* () {
@@ -137,7 +137,7 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
                 },
             });
             const parent = build(
-                provide(implementation(app), { directory: module({ exports: { ontology: provider } }) })
+                provide(implementOntology(app), { directory: module({ exports: { ontology: provider } }) })
             );
             const token = login("admin");
             for (const name of ["first", "second"])
@@ -409,7 +409,7 @@ test("function routes validate against the current bound projection and encode a
             yield* host.deploy(
                 "pricing",
                 build(
-                    implementation(functions, {
+                    implementOntology(functions, {
                         functions: { price: { external: "double", version: "1" } },
                     })
                 )
@@ -455,7 +455,7 @@ test("published route parameters, trusted location, and the invoking user are in
                     idempotencyKey: { path: "key" },
                 },
             });
-            const release = build({ ...implementation(events), router: declaration });
+            const release = build({ ...implementOntology(events), router: declaration });
             yield* host.deploy("test", release);
             const app = yield* host.bind("test", events);
             let published = true;
@@ -545,7 +545,7 @@ test("a stream projection holds the caller's view until the last frame, cancella
             yield* host.deploy(
                 "chat",
                 build({
-                    ...implementation(definition, {
+                    ...implementOntology(definition, {
                         functions: { messages: { external: "messages", version: "1" } },
                     }),
                     router: routes,

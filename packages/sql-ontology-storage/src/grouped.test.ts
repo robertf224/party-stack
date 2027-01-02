@@ -6,7 +6,7 @@ import { boundedReader, executeQuery } from "@party-stack/ontology-backend/query
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     inputPath,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     Type,
     type OntologyIR,
     type QueryDocument,

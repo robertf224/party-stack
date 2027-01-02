@@ -7,7 +7,7 @@ import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost, makeReplicaHost } from "@party-stack/ontology-host";
 import {
     adapter,
-    implementation,
+    implementOntology,
     provide,
     schema as s,
     type OntologyReference,
@@ -74,8 +74,8 @@ const library = s.ontology({
     }),
 });
 const storage = adapter(media, "media");
-const albums = provide(implementation(album), { media: storage });
-const app = provide(implementation(library), { album: albums });
+const albums = provide(implementOntology(album), { media: storage });
+const app = provide(implementOntology(library), { album: albums });
 const data = (objectType: string) => ({
     select: [
         sub("rows", {

@@ -1,4 +1,5 @@
-import { TypeDef as IRType, StringConstraint, AttachmentContentConstraint } from "./ir/generated/builders.js";
+import { membershipCheck, stringChoices } from "./ir/choices.js";
+import { TypeDef as IRType, AttachmentContentConstraint } from "./ir/generated/builders.js";
 import { moduleReferenceType, referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
 import { atomicProgram, createFor, type ObjectParameter, type UserReference } from "./program.js";
@@ -20,9 +21,11 @@ import type {
     ObjectTypeDef,
     OntologyIR,
     StringTypeDef,
+    Check,
     TypeDef,
 } from "./ir/generated/types.js";
 import type { OntologyDefinition } from "./model.js";
+import type { Readable } from "./query/readable.js";
 import type * as v from "./utils/values.js";
 
 // Each combinator knows its result immediately. No type-level traversal of
@@ -45,24 +48,61 @@ const value = <A, Input = A>(ir: TypeDef, children: Value[] = []): Value<A, Inpu
     return { ir, dependencies } as Value<A, Input>;
 };
 
-type StringValue<T> = T extends {
-    constraint: { kind: "enum"; value: { options: Array<{ value: infer S extends string }> } };
+type Test<Input> = Omit<Check, "test" | "path"> & {
+    path?: readonly string[];
+    test: ((input: Input) => Expr<boolean, "row">) | Expression;
+};
+type Options<T> = { checks?: readonly Test<Ref<T>>[] };
+function lowerChecks<Input>(checks: readonly Test<Input>[], inputs: Input): Check[] {
+    return checks.map(({ test, path, ...issue }) => ({
+        ...issue,
+        ...(path && { path: [...path] }),
+        test: typeof test === "function" ? test(inputs)[exprIr] : test,
+    }));
 }
-    ? S
-    : string;
-export const string = <const T extends StringTypeDef = {}>(options?: T) =>
-    value<StringValue<T>>(IRType.string(options ?? {}));
-export const oneOf = <const S extends string>(values: readonly [S, ...S[]]) =>
-    value<S>(
-        IRType.string({ constraint: StringConstraint.enum(values.map((value) => ({ value, label: value }))) })
-    );
-export const integer = () => value<number>(IRType.integer());
-export const float = () => value<number>(IRType.float());
-export const double = () => value<number>(IRType.double());
-export const boolean = () => value<boolean>(IRType.boolean());
-export const date = () => value<v.date>(IRType.date());
-export const timestamp = () => value<v.timestamp>(IRType.timestamp());
-export const geopoint = () => value<v.geopoint>(IRType.geopoint());
+function checked<T>({ checks }: Options<T> = {}) {
+    return checks?.length
+        ? { checks: lowerChecks(checks, inputReferences<{ value: T }>(["value"]).value as Ref<T>) }
+        : {};
+}
+export function string({ suggestions, checks }: Pick<StringTypeDef, "suggestions"> & Options<string> = {}) {
+    return value<string>(IRType.string({ ...checked({ checks }), ...(suggestions && { suggestions }) }));
+}
+export function oneOf<const S extends string | number>(
+    values: readonly [S, ...S[]] & (readonly string[] | readonly number[]),
+    options?: { labels?: Partial<Record<Extract<NoInfer<S>, string>, string>> }
+) {
+    const members: readonly (string | number)[] = values;
+    if (members.every((item): item is string => typeof item === "string")) {
+        return value<S>(
+            IRType.string(
+                stringChoices(
+                    members.map((value) => ({
+                        value,
+                        label: options?.labels?.[value as Extract<S, string>] ?? value,
+                    }))
+                )
+            )
+        );
+    }
+    if (
+        !members.every(
+            (item): item is number =>
+                Number.isInteger(item) && Number(item) >= -2147483648 && Number(item) <= 2147483647
+        )
+    )
+        throw new TypeError("oneOf expects strings or 32-bit integers.");
+    return value<S>(IRType.integer({ checks: [membershipCheck(values)] }));
+}
+export const integer = (options?: Options<number>) => value<number>(IRType.integer(checked(options)));
+export const float = (options?: Options<number>) => value<number>(IRType.float(checked(options)));
+export const double = (options?: Options<number>) => value<number>(IRType.double(checked(options)));
+export const boolean = (options?: Options<boolean>) => value<boolean>(IRType.boolean(checked(options)));
+export const date = (options?: Options<v.date>) => value<v.date>(IRType.date(checked(options)));
+export const timestamp = (options?: Options<v.timestamp>) =>
+    value<v.timestamp>(IRType.timestamp(checked(options)));
+export const geopoint = (options?: Options<v.geopoint>) =>
+    value<v.geopoint>(IRType.geopoint(checked(options)));
 export const subscription = () => value<v.Subscription>(IRType.subscription());
 export const unknown = () => value<unknown>(IRType.unknown());
 export const attachment = (options: AttachmentTypeDef = {}) =>
@@ -162,7 +202,8 @@ export const stream = <A>(item: Value<A, unknown>): StreamResult<A> =>
         ir: IRType.stream(item.ir),
         dependencies: item.dependencies,
     }) as StreamResult<A>;
-export const list = <A, I>(item: Value<A, I>) => value<A[], I[]>(IRType.list(item.ir), [item]);
+export const list = <A, I>(item: Value<A, I>, options?: Options<A[]>) =>
+    value<A[], I[]>(IRType.list({ elementType: item.ir, ...checked(options) }), [item]);
 export const map = <A, I>(item: Value<A, I>, key: Value<string> = string()) =>
     value<Record<string, A>, Record<string, I>>(IRType.map({ keyType: key.ir, valueType: item.ir }), [
         key,
@@ -253,10 +294,13 @@ function fields(source: Fields, action = false) {
         return { name, displayName: name, ...item.options, type: item.ir };
     });
 }
-export function struct<const F extends Entries>(members: F & Checked<NoInfer<F>>) {
+export function struct<const F extends Entries>(
+    members: F & Checked<NoInfer<F>>,
+    options?: Options<Shape<Normalized<NoInfer<F>>>>
+) {
     const normalized = normalize<F>(members);
     return value<Shape<Normalized<F>>, Shape<Normalized<F>, "Input">>(
-        IRType.struct(fields(normalized)),
+        IRType.struct({ fields: fields(normalized), ...checked(options) }),
         Object.values(normalized)
     );
 }
@@ -358,23 +402,30 @@ type Program<F extends Fields> = (inputs: Inputs<F>) => readonly ObjectEdit[];
 /** The callback builds portable steps once. No user callback is sent to the replica. */
 export function actionType<
     const F extends Entries,
-    const O extends Omit<ActionOptions, "program" | "prediction">,
+    const O extends Omit<ActionOptions, "program" | "prediction" | "checks">,
+    const Code extends string = never,
 >({
     parameters,
     program,
     prediction,
+    checks,
     ...options
 }: O & {
     parameters: F & Checked<NoInfer<F>, true>;
     program?: Program<Normalized<NoInfer<F>>>;
     prediction?: Program<Normalized<NoInfer<F>>>;
+    checks?: readonly (Omit<Test<Inputs<Normalized<NoInfer<F>>>>, "code"> & { code?: Code })[];
 }) {
     const fields = normalize<F>(parameters);
     const compile = (build: Program<Normalized<NoInfer<F>>>) =>
         atomicProgram(build(inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>));
+    const rules = checks?.length
+        ? lowerChecks(checks, inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>)
+        : undefined;
     return {
         fields,
         options: {
+            ...(rules && { checks: rules as (Omit<Check, "code"> & { code?: NoInfer<Code> })[] }),
             ...options,
             ...(program && { program: compile(program) }),
             ...(prediction && { prediction: compile(prediction) }),
@@ -394,6 +445,11 @@ type ReferenceTargets<F extends Fields> = {
         ? N
         : never;
 };
+type DomainCode<O> = O extends { checks?: (infer C)[] }
+    ? C extends { code?: infer K }
+        ? Extract<K, string>
+        : never
+    : never;
 type CallSignature<C extends Calls<ActionOptions | FunctionOptions>[string], A extends boolean> = {
     parameters: Shape<C["fields"], "Type", A>;
     returnType: C["options"] extends { returnType: StreamResult<infer R> }
@@ -401,11 +457,12 @@ type CallSignature<C extends Calls<ActionOptions | FunctionOptions>[string], A e
         : C["options"] extends { returnType: Value<infer R, unknown> }
           ? R
           : void;
-} & (A extends true
-    ? keyof ReferenceTargets<C["fields"]> extends never
-        ? {}
-        : { objectParameters: ReferenceTargets<C["fields"]> }
-    : {}) &
+} & ([DomainCode<C["options"]>] extends [never] ? {} : { errorCode: DomainCode<C["options"]> }) &
+    (A extends true
+        ? keyof ReferenceTargets<C["fields"]> extends never
+            ? {}
+            : { objectParameters: ReferenceTargets<C["fields"]> }
+        : {}) &
     (C["options"] extends { returnType: StreamResult<unknown> } ? { stream: true } : {}) &
     (Shape<C["fields"], "Input", A> extends Shape<C["fields"], "Type", A>
         ? {}
@@ -485,12 +542,14 @@ type Definition<
     F extends Calls<FunctionOptions>,
     L extends readonly LinkTypeDef[],
     C extends Record<string, unknown>,
+    P extends OntologyIR["policy"],
 > = {
     context: C;
     objectTypes: {
         -readonly [K in keyof B]: {
             primaryKey: B[K]["options"]["primaryKey"];
             properties: Shape<B[K]["fields"]>;
+            readable: Readable<P, K, B[K]["fields"]> | B[K]["options"]["primaryKey"];
         };
     };
     linkTypes: LinkModel<L, keyof B>;
@@ -506,6 +565,7 @@ export function ontology<
     const L extends readonly LinkTypeDef[] = [],
     C extends Record<string, unknown> = Record<never, never>,
     U extends Account = never,
+    const P extends OntologyIR["policy"] = undefined,
 >(options: {
     /** Stable identity of this logical ontology across revisions and deployments. */
     id?: Id;
@@ -517,11 +577,11 @@ export function ontology<
     /** The authenticated caller's stable id or object reference. */
     user?: U;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
-    policy?: OntologyIR["policy"];
+    policy?: P;
     displayName?: string;
     description?: string;
 }): TypedOntology<
-    Definition<B, A, F, L, Caller<C, U["Type"]>>,
+    Definition<B, A, F, L, Caller<C, U["Type"]>, P>,
     { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
     Id,
     L
@@ -619,7 +679,7 @@ export function ontology<
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
     return definition as TypedOntology<
-        Definition<B, A, F, L, Caller<C, U["Type"]>>,
+        Definition<B, A, F, L, Caller<C, U["Type"]>, P>,
         { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
         Id,
         L

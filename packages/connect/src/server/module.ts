@@ -1,6 +1,6 @@
 import { egressAuthority } from "@party-stack/ontology-spec";
 import {
-    implementation,
+    implementOntology,
     provide,
     router,
     httpMethods,
@@ -509,7 +509,7 @@ function buildConnect<const Options extends ConnectModuleOptions>(options: Optio
             },
         ])
     );
-    const connections = implementation(ontology, {
+    const connections = implementOntology(ontology, {
         indexes: ({ ordered }) => ({
             byOwner: ordered("OAuthConnection", (c) => [c.owner]),
         }),

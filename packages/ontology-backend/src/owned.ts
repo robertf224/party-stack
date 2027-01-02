@@ -31,6 +31,7 @@ import {
 import { configurationError, compiledModel } from "@party-stack/ontology-storage/driver";
 import { makeEncryptedValues, type EncryptedValuesService } from "@party-stack/ontology-storage/encrypted";
 import {
+    actionEffects,
     installModuleIn,
     moduleInventory,
     readModuleState,
@@ -51,8 +52,12 @@ import {
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { analyzeActionAccess } from "./actionAccess.js";
-import { executeAction, resolveReadActionParameters } from "./actions.js";
+import {
+    executeAction,
+    preflightInputs,
+    resolveReadActionParameters,
+    validateActionSubmission,
+} from "./actions.js";
 import { attachmentReader, sourcedAttachment } from "./attachments.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { openHistory } from "./history.js";
@@ -1041,32 +1046,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         const authorize = yield* CurrentActionAuthorization;
         const authorization = authorize ? yield* authorize.apply(reader, invocation) : undefined;
         const permittedRead = authorization?.read ?? reader;
-        const parameters = yield* Schema.decodeUnknownEffect(
-            Schema.toEncoded(schemas.actionParameterSchemas[invocation.name]!),
-            { onExcessProperty: "error" }
-        )(authorization?.parameters ?? invocation.parameters).pipe(
-            Effect.mapError(
-                (error) =>
-                    new BackendError({
-                        operation: "applyAction",
-                        kind: "ValidationFailed",
-                        message: "Action parameters do not match their definition.",
-                        retryable: false,
-                        actionOutcome: "not-committed",
-                        issues: schemaValidationIssues(error),
-                    })
-            )
-        );
-        const issues = yield* actionReferenceIssues(options.ir, action.parameters, parameters, permittedRead);
-        if (issues.length)
-            return yield* new BackendError({
-                operation: "applyAction",
-                kind: "ValidationFailed",
-                message: "Submission failed validation.",
-                retryable: false,
-                actionOutcome: "not-committed",
-                issues,
-            });
+        const parameters = yield* validateActionSubmission({
+            ir: options.ir,
+            action,
+            schemas,
+            read: permittedRead,
+            context: (yield* CurrentExecutionContext) ?? options.context,
+            request: authorization ? { ...invocation, parameters: authorization.parameters } : invocation,
+        });
         return { parameters, permittedRead };
     });
     const actionResult = Effect.fnUntraced(function* (
@@ -1472,7 +1459,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const capabilities = options.ir.actionTypes.map((action) => {
         const access = options.customActions.has(action.name)
             ? undefined
-            : analyzeActionAccess(options.ir, action);
+            : actionEffects(options.ir, action).access;
         return {
             name: action.name,
             supportsIdempotency: !external.has(action.name),
@@ -1677,6 +1664,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         certain: true as const,
                         value: { kind: "err" as const, value: schemaValidationIssues(result.failure) },
                     };
+                const failures = schemas.submissionIssues(
+                    name,
+                    result.success,
+                    preflightInputs(definition.parameters, result.success)
+                );
+                if (failures.length)
+                    return { certain: true as const, value: { kind: "err" as const, value: failures } };
                 const referenceIssues = yield* boundary(
                     storage.read((native) =>
                         actionReferenceIssues(options.ir, definition.parameters, result.success, read(native))

@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectDocument, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { compose, owned, implementation, schema as s, onEnter } from "@party-stack/ontology-spec";
+import { compose, owned, implementOntology, schema as s, onEnter } from "@party-stack/ontology-spec";
 import { deleteObject, updateObject, subscribe } from "@party-stack/ontology-spec/program";
 import { queryBuilder, eq as same } from "@party-stack/ontology-spec/query";
 import { eq, field, literal, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
@@ -99,8 +99,8 @@ const membership = owned(
     compose({
         id: "membership",
         imports: {
-            directory: implementation(directory),
-            tasks: implementation(tasks, {
+            directory: implementOntology(directory),
+            tasks: implementOntology(tasks, {
                 actionTypes: {
                     schedule: workflow(({ sleep, applyAction, parameters }) => {
                         sleep(100);
@@ -196,12 +196,12 @@ it.effect("an unprovisioned installer cannot create managed objects on first ope
                 .select(({ t }) => ({ task: t.id })),
             { actionType: "finish" }
         );
-        const install = build(implementation(app, { objects: { Rule: [{ id: "installed", trigger }] } }));
+        const install = build(implementOntology(app, { objects: { Rule: [{ id: "installed", trigger }] } }));
         const installer = session("alice");
         yield* host.deploy("tenant", install, installer);
         const binding = yield* host.bind("tenant", app);
         expect(yield* Effect.isFailure(binding.get({}))).toBe(true);
-        yield* host.deploy("tenant", build(implementation(app)), installer);
+        yield* host.deploy("tenant", build(implementOntology(app)), installer);
         const signup = yield* binding.get({});
         yield* signup.backend.applyAction({ id: "signup", name: "signup", parameters: { id: "alice" } });
         yield* host.deploy("tenant", install, installer);

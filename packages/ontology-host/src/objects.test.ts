@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { onSchedule, provide } from "@party-stack/ontology-spec";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { updateObject, deleteObject, subscribe } from "@party-stack/ontology-spec/program";
 import { build, generateMigration, module } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -62,7 +62,7 @@ const ontology = s.ontology({
 });
 const configuration = (label: string, minutes = 10) =>
     build(
-        implementation(ontology, {
+        implementOntology(ontology, {
             objects: {
                 Preference: [{ id: "config", label }],
                 Job: [
@@ -78,7 +78,7 @@ const configuration = (label: string, minutes = 10) =>
             },
         })
     );
-const empty = build(implementation(ontology));
+const empty = build(implementOntology(ontology));
 const platform = Platform.layer(MemoryRuntime.layer);
 const installer = session("publisher");
 const host = authenticatedHost();
@@ -216,7 +216,7 @@ it.effect(
             });
             yield* site.deploy(
                 "timers",
-                build(implementation(after, { migrations: [migration] })),
+                build(implementOntology(after, { migrations: [migration] })),
                 installer
             );
             const second = yield* (yield* site.bind("timers", after)).get({ user: "publisher" });
@@ -255,7 +255,7 @@ const directory = s.ontology({
 });
 const employees = (cycle: boolean) =>
     build(
-        implementation(directory, {
+        implementOntology(directory, {
             objects: {
                 Employee: [
                     { id: "a", managers: [{ account: "b" }, { account: "c" }] },
@@ -293,7 +293,7 @@ it.effect(
             const { staff } = provide(
                 module({
                     build(_, { object }) {
-                        const staff = implementation(directory);
+                        const staff = implementOntology(directory);
                         const manager = object(staff, "Employee", { id: "a", managers: [] });
                         object(staff, "Employee", { id: "z", managers: [{ account: manager.id }] });
                         if (false) {
@@ -316,14 +316,14 @@ it.effect(
                 readObjects(backend, objectSubset("Employee"))
             );
             expect((yield* query).rows).toHaveLength(2);
-            const dangling = implementation(directory, {
+            const dangling = implementOntology(directory, {
                 objects: { Employee: [{ id: "z", managers: [{ account: "a" }] }] },
             });
             yield* site.deploy("staff", build(dangling), installer);
             expect((yield* Effect.flip(open)).message).toContain("dangling");
             yield* site.deploy("staff", build(staff), installer);
             expect((yield* query).rows).toHaveLength(2);
-            yield* site.deploy("staff", build(implementation(directory)), installer);
+            yield* site.deploy("staff", build(implementOntology(directory)), installer);
             expect((yield* query).rows).toHaveLength(0);
         }).pipe(Effect.provide(platform))
 );
@@ -366,7 +366,7 @@ it.effect(
             yield* site.deploy(
                 "jobs",
                 build(
-                    implementation(after, {
+                    implementOntology(after, {
                         migrations: [migration],
                         objects: {
                             Preference: [{ id: "config", label: "first" }],

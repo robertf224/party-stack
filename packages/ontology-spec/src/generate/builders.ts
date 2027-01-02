@@ -25,8 +25,12 @@ function builderFor(types: Map<string, TypeDef>, name: string, variant: UnionTyp
         if (fields.every((field) => field.type.kind === "optional")) {
             return `emptyVariant<${kind}, ${shape}>(${kind})`;
         }
-        if (fields.length === 1) {
-            const field = fields[0]!;
+        const required = fields.filter((field) => field.type.kind !== "optional");
+        if (
+            required.length === 1 &&
+            (fields.length === 1 || fields.every((f) => f === required[0] || f.name === "checks"))
+        ) {
+            const field = required[0]!;
             const inner = resolve(field.type)?.kind;
             const key = JSON.stringify(field.name);
             if (

@@ -1,3 +1,4 @@
+import { allowedValues, compileCheck, valueChecks } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { invalid } from "./random.js";
 import type { SeedGenerator } from "./description.js";
@@ -22,16 +23,12 @@ export function recipe(
 ): (index: number) => unknown {
     switch (override.kind) {
         case "choice": {
-            const constraint = value.kind === "string" ? value.value.constraint : undefined;
-            const allowed =
-                constraint?.kind === "enum"
-                    ? new Set(constraint.value.options.map((o) => o.value))
-                    : undefined;
-            const regex = constraint?.kind === "regex" ? new RegExp(constraint.value.regex) : undefined;
+            const members = allowedValues(value);
+            const allowed = members && new Set<unknown>(members);
+            const checks = valueChecks(value)?.map(compileCheck);
             for (const option of override.values) {
-                if (allowed && (typeof option !== "string" || !allowed.has(option)))
-                    return invalid(path, "choice outside the enum");
-                if (regex && (typeof option !== "string" || !regex.test(option)))
+                if (allowed && !allowed.has(option)) return invalid(path, "choice outside the enum");
+                if (checks?.some((check) => !check.passes({ value: option })))
                     return invalid(path, "choice does not match the regex");
                 if (
                     (value.kind === "string" && typeof option === "string") ||

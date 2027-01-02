@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-    TypeDef as Type,
-    AttachmentContentConstraint,
-    StringConstraint,
-    Expression,
-} from "../ir/generated/builders.js";
+import { stringChoices } from "../ir/choices.js";
+import { TypeDef as Type, AttachmentContentConstraint, Expression } from "../ir/generated/builders.js";
 import { generateConstants } from "./constants.js";
 import { generateTypeDefinitions, generateTypes } from "./types.js";
 import type { OntologyIR } from "../ir/generated/types.js";
@@ -189,12 +185,10 @@ describe("generateTypes", () => {
                     name: "Status",
                     description: "A workflow status.",
                     type: Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [
-                                { value: "open", label: "Open" },
-                                { value: "closed", label: "Closed" },
-                            ],
-                        }),
+                        ...stringChoices([
+                            { value: "open", label: "Open" },
+                            { value: "closed", label: "Closed" },
+                        ]),
                     }),
                 },
                 {
@@ -212,9 +206,7 @@ describe("generateTypes", () => {
                 {
                     name: "Priority",
                     type: Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [{ value: "high", label: "High" }],
-                        }),
+                        ...stringChoices([{ value: "high", label: "High" }]),
                     }),
                 },
             ],
@@ -356,6 +348,11 @@ describe("generateTypes", () => {
             actionTypes: [
                 {
                     name: "createPost",
+                    checks: [
+                        { test: Expression.literal({ value: true }), code: "AlreadyPublished" },
+                        { test: Expression.literal({ value: true }), code: "Closed" },
+                        { test: Expression.literal({ value: true }) },
+                    ],
                     displayName: "Create Post",
                     parameters: [
                         {
@@ -367,9 +364,7 @@ describe("generateTypes", () => {
                             name: "status",
                             displayName: "Status",
                             type: Type.string({
-                                constraint: StringConstraint.enum({
-                                    options: [{ value: "draft" }, { value: "published" }],
-                                }),
+                                ...stringChoices([{ value: "draft" }, { value: "published" }]),
                             }),
                         },
                         {
@@ -393,6 +388,7 @@ describe("generateTypes", () => {
         expect(output).toContain("actionTypes: {");
         expect(output).toContain("createPost: {");
         expect(output).toContain("parameters: CreatePostParameters;");
+        expect(output).toContain('errorCode: "AlreadyPublished" | "Closed";');
         expect(output).toContain("export type TestOntology = {");
     });
 

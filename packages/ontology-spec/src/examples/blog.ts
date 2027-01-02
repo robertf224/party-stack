@@ -1,3 +1,4 @@
+import { stringChoices } from "../ir/choices.js";
 /**
  * Example: Blog ontology with Authors, Posts, and Comments.
  *
@@ -9,8 +10,7 @@
  * - String enum constraints (e.g. post status)
  * - Optional properties and timestamps
  */
-
-import { Type, StringConstraint, Expression, ObjectEdit } from "../ir/index.js";
+import { Type, Expression, ObjectEdit } from "../ir/index.js";
 import type { OntologyIR } from "../ir/index.js";
 
 export default {
@@ -111,13 +111,11 @@ export default {
                     name: "status",
                     displayName: "Status",
                     type: Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [
-                                { value: "draft", label: "Draft" },
-                                { value: "published", label: "Published" },
-                                { value: "archived", label: "Archived" },
-                            ],
-                        }),
+                        ...stringChoices([
+                            { value: "draft", label: "Draft" },
+                            { value: "published", label: "Published" },
+                            { value: "archived", label: "Archived" },
+                        ]),
                     }),
                 },
                 {
@@ -256,13 +254,11 @@ export default {
                     name: "status",
                     displayName: "Status",
                     type: Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [
-                                { value: "draft", label: "Draft" },
-                                { value: "published", label: "Published" },
-                                { value: "archived", label: "Archived" },
-                            ],
-                        }),
+                        ...stringChoices([
+                            { value: "draft", label: "Draft" },
+                            { value: "published", label: "Published" },
+                            { value: "archived", label: "Archived" },
+                        ]),
                     }),
                 },
                 {

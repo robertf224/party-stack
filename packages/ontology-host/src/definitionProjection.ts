@@ -1,3 +1,4 @@
+import { visibleChecks } from "@party-stack/ontology-spec";
 import { publicUserType, projectLifecycle } from "@party-stack/ontology-spec/utils";
 import {
     bindLookupScope,
@@ -361,6 +362,7 @@ function projectExpression(opts: {
         case "contains":
         case "elementAt":
         case "like":
+        case "matches":
         case "ilike":
         case "add":
         case "subtract":
@@ -650,7 +652,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
             );
             // Only a replica prediction belongs to this view. Never fall
             // back to a private body after filtering an explicit prediction.
-            const { program, prediction, ...contract } = actionType;
+            const { program, prediction, checks, ...contract } = actionType;
             const candidate = prediction ?? program;
             // Dropping just the grant assignment could create an invalid partial object.
             const edits = projectEdits(derivedEgress(candidate).size ? [] : (candidate?.edits ?? []), {
@@ -664,6 +666,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
             });
             return {
                 ...contract,
+                ...(checks && { checks: visibleChecks(checks, visibleParameters) }),
                 parameters: actionType.parameters
                     .filter((parameter) => visibleParameters.has(parameter.name))
                     .map((parameter) => ({

@@ -6,7 +6,9 @@ import {
     type OptionalKind,
     type TypeAliasDeclarationStructure,
 } from "ts-morph";
+import { allowedValues } from "../ir/choices.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { actionReadProperties } from "../query/visibility.js";
 import { callerType } from "../utils/context.js";
 import { hasAttachments, unwrapType } from "../utils/types.js";
 import { buildJsDocs } from "./utils/buildJsDocs.js";
@@ -56,15 +58,11 @@ interface GenerateTypeContext {
 }
 
 export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {}): string {
+    const values = allowedValues(type);
+    if (values) return union(values.map((value) => JSON.stringify(value)));
     switch (type.kind) {
-        case "string": {
-            if (type.value.constraint?.kind === "enum") {
-                const options = type.value.constraint.value.options;
-                return union(options.map((option) => JSON.stringify(option.value)));
-            }
+        case "string":
             return "string";
-        }
-
         case "boolean":
             return "boolean";
 
@@ -320,6 +318,7 @@ function addOntologyAggregateType(
     inputAliases: InputAliases,
     names: ModelNames
 ): void {
+    const readable = ir.policy && actionReadProperties(ir);
     const properties = [
         {
             name: "context",
@@ -337,6 +336,16 @@ function addOntologyAggregateType(
                                   properties: [
                                       { name: "primaryKey", type: JSON.stringify(objectType.primaryKey) },
                                       { name: "properties", type: names.objects.get(objectType.name)! },
+                                      {
+                                          name: "readable",
+                                          type: readable
+                                              ? union(
+                                                    Array.from(readable.get(objectType.name)!, (name) =>
+                                                        JSON.stringify(name)
+                                                    )
+                                                )
+                                              : "keyof " + names.objects.get(objectType.name)!,
+                                      },
                                   ],
                               }),
                           })),
@@ -374,6 +383,13 @@ function addOntologyAggregateType(
                           properties: calls.map((call) => {
                               const alias = names.calls.get(call)!;
                               const input = inputAliases.get(call);
+                              const codes = new Set(
+                                  "checks" in call
+                                      ? call.checks?.flatMap((check) =>
+                                            check.code === undefined ? [] : [JSON.stringify(check.code)]
+                                        )
+                                      : []
+                              );
                               const references =
                                   name === "actionTypes"
                                       ? call.parameters.flatMap((p) =>
@@ -392,6 +408,9 @@ function addOntologyAggregateType(
                                   type: Writers.objectType({
                                       properties: [
                                           { name: "parameters", type: alias.parameters },
+                                          ...(codes.size
+                                              ? [{ name: "errorCode", type: [...codes].join(" | ") }]
+                                              : []),
                                           ...(references.length
                                               ? [
                                                     {

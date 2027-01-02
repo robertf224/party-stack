@@ -1,10 +1,18 @@
 import { connectModule } from "@party-stack/connect/server";
 import { makeFoundryAdapter } from "@party-stack/foundry-ontology";
-import { compose, implementation, isolated, owned, provide, schema as s } from "@party-stack/ontology-spec";
+import {
+    compose,
+    implementOntology,
+    isolated,
+    owned,
+    provide,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { adapter } from "@party-stack/ontology/module";
 import { Effect } from "effect";
+import type { ModuleNode } from "@party-stack/ontology-spec";
 
 const upstream = provide(connectModule, {
     manage: eq(user(), literal("operator")),
@@ -67,11 +75,12 @@ const deployment = provide(
     owned(
         compose({
             id: "workspace",
-            imports: { connections: upstream.connections, directory: implementation(directory) },
+            imports: { connections: upstream.connections, directory: implementOntology(directory) },
         }),
         { storage: isolated("account") }
     ),
     { foundry: remote }
 );
 
-export default deployment as ReturnType<typeof provide>;
+const fixture: ModuleNode = deployment;
+export default fixture;

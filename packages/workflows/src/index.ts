@@ -3,3 +3,4 @@ export { workflowOntology, workflowActivity, type WorkflowRun } from "./workflow
 export { programAction, type ActionBody } from "./programAction.js";
 export { program, type ProgramScope } from "./deliveryProgram.js";
 export { compileWorkflow, type DeliveryPlan } from "./compiler.js";
+export { programEffects } from "./effects.js";

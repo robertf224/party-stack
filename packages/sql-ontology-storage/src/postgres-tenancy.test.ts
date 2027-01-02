@@ -3,7 +3,7 @@ import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import {
-    implementation,
+    implementOntology,
     privateAction,
     recordExpression,
     ObjectEdit,
@@ -63,12 +63,12 @@ const directory = s.ontology({
         }),
     }),
 });
-const home = implementation(directory);
-const v1 = build(provide(home, { pad: owned(implementation(first), { storage: pooled() }) }));
+const home = implementOntology(directory);
+const v1 = build(provide(home, { pad: owned(implementOntology(first), { storage: pooled() }) }));
 const v2 = build(
     provide(home, {
         pad: owned(
-            implementation(second, {
+            implementOntology(second, {
                 migrations: [generateMigration(first, second)],
                 indexes: ({ ordered }) => ({ byBody: ordered("Entry", (entry) => [entry.body]) }),
             }),
@@ -330,9 +330,9 @@ test("one catalog deployment isolates workspace schemas and shares each workspac
             }),
         }),
     });
-    const app = provide(implementation(catalog), {
+    const app = provide(implementOntology(catalog), {
         directory: provide(owned(home, { storage: isolated() }), {
-            pad: owned(implementation(first), { storage: pooled() }),
+            pad: owned(implementOntology(first), { storage: pooled() }),
         }),
     });
     await Effect.runPromise(
@@ -430,7 +430,7 @@ test("object-owned continuations share a wait and resume across a cold PostgreSQ
     const history = exportedOntology(log, selection);
     const printer = {
         name: "printer",
-        state: implementation(log),
+        state: implementOntology(log),
         exports: selection,
         receive: { accepted: "accepted", changed: "changed" },
     };
@@ -460,7 +460,7 @@ test("object-owned continuations share a wait and resume across a cold PostgreSQ
         }),
     });
     const graph = build(
-        implementation(queue, {
+        implementOntology(queue, {
             actionTypes: {
                 submit: privateAction(
                     printer,

@@ -1,6 +1,7 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { Expression as IRExpression } from "./ir/generated/builders.js";
 import { booleanValue, evaluateOperator } from "./query/operators.js";
+import { regex } from "./query/regex.js";
 import { analyzeQueryDocument } from "./query/validate.js";
 import { getAtPath } from "./utils/paths.js";
 import { certain } from "./utils/uncertain.js";
@@ -8,7 +9,7 @@ import type { Expression, FieldDef, OntologyIR } from "./ir/index.js";
 
 export type RecordExpression = Extract<Expression, { kind: "struct" }>;
 type Values = Record<string, unknown>;
-type Compute = (input: Values) => unknown;
+type Compute = (input: Values, locals?: readonly unknown[]) => unknown;
 
 /** Read a property or parameter, using the same expression syntax as an action. */
 export function inputPath(name: string, ...path: string[]): Expression {
@@ -55,9 +56,19 @@ export function analyzeRecord(
 export function compileRecord(expression: RecordExpression) {
     const inputs = new Set<string>();
     let remaining = 10_000;
-    function compile(e: Expression, depth: number): Compute {
+    function compile(e: Expression, depth: number, names: readonly string[] = []): Compute {
         if (--remaining < 0 || depth > 64) throw new Error("Record expression exceeds its budget.");
-        const child = (node: Expression) => compile(node, depth + 1);
+        const child = (node: Expression) => compile(node, depth + 1, names);
+        // A closed set of scalar literals is common to both authoring
+        // checks and provider imports. Build it once per compiled plan.
+        if (e.kind === "in" && e.value.right.kind === "literal") {
+            const values = e.value.right.value.value;
+            if (Array.isArray(values) && values.every((v) => typeof v === "string" || Number.isFinite(v))) {
+                const read = child(e.value.left);
+                const members = new Set<unknown>(values);
+                return (input, locals) => members.has(read(input, locals));
+            }
+        }
         switch (e.kind) {
             case "literal": {
                 const value = cloneDefinition(e.value.value);
@@ -71,7 +82,7 @@ export function compileRecord(expression: RecordExpression) {
             case "getAt": {
                 const read = child(e.value.source);
                 const path = [...e.value.path];
-                return (input) => getAtPath(read(input), path);
+                return (input, locals) => getAtPath(read(input, locals), path);
             }
             case "struct": {
                 const names = new Set<string>();
@@ -81,10 +92,10 @@ export function compileRecord(expression: RecordExpression) {
                     names.add(name);
                     return { name, read: child(value) };
                 });
-                return (input) => {
+                return (input, locals) => {
                     const result: Values = Object.create(null);
                     for (const { name, read } of fields) {
-                        const value = read(input);
+                        const value = read(input, locals);
                         if (value !== undefined) result[name] = value;
                     }
                     return result;
@@ -96,18 +107,42 @@ export function compileRecord(expression: RecordExpression) {
                     then: child(result),
                 }));
                 const otherwise = child(e.value.else);
-                return (input) => {
+                return (input, locals) => {
                     for (const branch of branches)
-                        if (booleanValue(branch.when(input))) return branch.then(input);
-                    return otherwise(input);
+                        if (booleanValue(branch.when(input, locals))) return branch.then(input, locals);
+                    return otherwise(input, locals);
+                };
+            }
+            case "map": {
+                const source = child(e.value.source);
+                const { binding } = e.value;
+                if (!binding || names.includes(binding)) throw new Error("Invalid or shadowed map binding.");
+                const body = compile(e.value.body, depth + 1, [...names, binding]);
+                return (input, locals) => {
+                    const values = source(input, locals);
+                    if (values === undefined) return undefined;
+                    if (!Array.isArray(values)) throw new TypeError("Map source must resolve to a list.");
+                    return values.map((value) => body(input, [...(locals ?? []), value]));
+                };
+            }
+            case "localReference": {
+                const index = names.indexOf(e.value.name);
+                if (index < 0) throw new Error("Unknown record binding " + e.value.name);
+                return (_, locals) => locals![index];
+            }
+            case "matches": {
+                const read = child(e.value.left);
+                const pattern = e.value.right;
+                const compiled = regex(pattern.kind === "literal" ? pattern.value.value : undefined);
+                return (input, locals) => {
+                    const value = read(input, locals);
+                    return typeof value === "string" && compiled.test(value);
                 };
             }
             case "lookup":
             case "user":
             case "contextReference":
-            case "localReference":
             case "related":
-            case "map":
             case "subscribe":
             case "createOntology":
             case "deriveEgress":
@@ -131,10 +166,10 @@ export function compileRecord(expression: RecordExpression) {
                           ? value.expressions
                           : [value.left, value.right]
                 ).map(child);
-                return (input) => {
+                return (input, locals) => {
                     const values = [];
                     for (const arg of args) {
-                        const v = arg(input);
+                        const v = arg(input, locals);
                         if (kind === "coalesce" && v != null) return v;
                         if ((kind === "and" || kind === "or") && booleanValue(v) === (kind === "or"))
                             return v;

@@ -1,5 +1,5 @@
 import { provide } from "@party-stack/ontology-spec";
-import { egress, exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
+import { egress, exportedOntology, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, updateObject } from "@party-stack/ontology-spec/program";
 import { user, eq as equals, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user as viewer, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -48,7 +48,7 @@ export const output = exportedOntology(answers, selection);
 const reply = programAction(
     {
         name: "answers",
-        state: implementation(answers, {
+        state: implementOntology(answers, {
             indexes: ({ ordered }) => ({
                 byTurn: ordered("TextBatch", (b) => [b.requestedBy, b.id, b.offset]),
             }),
@@ -87,7 +87,7 @@ export const chat = s.ontology({
 });
 
 export default provide(
-    implementation(chat, {
+    implementOntology(chat, {
         actionTypes: {
             ask: reply(({ parameters, call }) => {
                 // The read tool and model call use the submitting user's

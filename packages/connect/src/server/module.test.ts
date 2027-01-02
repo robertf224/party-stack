@@ -11,7 +11,7 @@ import {
     type OntologyIR,
     compose,
     owned,
-    implementation,
+    implementOntology,
     schema as s,
 } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
@@ -89,6 +89,10 @@ test("an installation form can inspect the public inputs and supply different se
     );
     const fromForm = JSON.parse(JSON.stringify(input)) as typeof input;
     expect(checkModuleInputs(ir, fromForm)).toEqual(input);
+    for (const token of ["/", "/v2/oauth/token", "/~user/login", "/nested//path"]) {
+        const instances = [{ ...config, oauth: { ...config.oauth, token } }];
+        expect(checkModuleInputs(ir, { ...input, instances }).instances).toEqual(instances);
+    }
     expect(() => checkModuleInputs(ir, installationInputs)).toThrow(/Missing module input manage/);
     for (const invalid of [
         { manage: true },
@@ -407,7 +411,7 @@ test("an install cannot carry a client secret even from an untyped caller", () =
     ).toThrow(/Invalid module input/);
 });
 
-const people = implementation(
+const people = implementOntology(
     s.ontology({
         id: "people",
         user: s.optional(s.objectReference("Account")),
@@ -632,7 +636,7 @@ test("a slot has a single destination, including after combination and release e
     mutable.pathPrefix = "/";
     const graph = decodeGraph(encodeGraph(build(connections)));
     expect(graph.nodes[graph.root]!.egress?.crm).toMatchObject({ pathPrefix: "/api", methods: ["GET"] });
-    const another = implementation(
+    const another = implementOntology(
         s.ontology({
             id: "another",
             objectTypes: {
@@ -669,7 +673,7 @@ const accessDeployment = Effect.fnUntraced(function* () {
             id: "directory",
             imports: {
                 connections,
-                info: implementation(
+                info: implementOntology(
                     s.ontology({
                         id: "info",
                         objectTypes: {

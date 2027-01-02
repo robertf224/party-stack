@@ -34,24 +34,29 @@ function localParts(composition: ModuleNode & ComposedModule) {
             throw new TypeError("Expected an unplaced local implementation at " + slot + ".");
         // A direct grant or a selected property can move with its consumer. Ontology dependencies
         // have their own instance identity and must be resolved on the parent.
-        const { egress } = moduleSlots(input);
+        const { egress, values } = moduleSlots(input);
         if (
             input.parameters ||
             input.exports ||
             input.imports ||
             input.locals ||
             input.scopes ||
-            Object.entries(input.bindings ?? {}).some(
-                ([key, binding]) => !egress.has(key) || !("origin" in binding || "provider" in binding)
+            Object.entries(input.bindings ?? {}).some(([key, binding]) =>
+                values.has(key)
+                    ? !("constant" in binding || "provider" in binding)
+                    : !egress.has(key) || !("origin" in binding || "provider" in binding)
             )
         )
             throw new TypeError(
                 "Resolve ontology imports and project exports on the combined implementation at " + slot + "."
             );
-        for (const key of egress) {
+        for (const key of [...egress, ...values.keys()]) {
             // Even an unfilled dependency could accidentally inherit another
             // component's credential when the two slot maps are merged.
-            if (destinations.has(key)) throw new TypeError("Ambiguous component egress " + key + ".");
+            if (destinations.has(key))
+                throw new TypeError(
+                    "Ambiguous component " + (egress.has(key) ? "egress " : "value ") + key + "."
+                );
             destinations.add(key);
         }
         if (input.components)

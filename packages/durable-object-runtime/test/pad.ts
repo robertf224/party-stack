@@ -1,5 +1,5 @@
 import { onEnter } from "@party-stack/ontology-spec";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, updateObject, subscribe, lookup } from "@party-stack/ontology-spec/program";
 import { concat, eq as equal, queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, field, literal, selectField, sub, eq } from "@party-stack/ontology-spec/query/ir";
@@ -114,7 +114,7 @@ const held = queryBuilder<typeof owned.Type>()
     .from({ r: "Run" })
     .where(({ r }) => equal(r.text, "hold"))
     .select(({ r }) => ({ run: r.id }));
-export const pad = implementation(owned, {
+export const pad = implementOntology(owned, {
     actionTypes: {
         review: workflow(({ query, waitFor, applyAction, parameters, atomic }) => {
             waitFor(

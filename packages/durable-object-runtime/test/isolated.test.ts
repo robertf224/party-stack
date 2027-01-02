@@ -8,7 +8,7 @@ import {
     adapter,
     moduleReference,
     egress,
-    implementation,
+    implementOntology,
     provide,
     schema as s,
     type OntologyReference,
@@ -472,7 +472,7 @@ it("an installed owned function borrows an account like an adapter and loses it 
         }),
     });
     const graph = build(
-        provide(implementation(app), { profile, network: egressAuthority("https://remote.example/users") })
+        provide(implementOntology(app), { profile, network: egressAuthority("https://remote.example/users") })
     );
     await Effect.runPromise(
         Effect.gen(function* () {

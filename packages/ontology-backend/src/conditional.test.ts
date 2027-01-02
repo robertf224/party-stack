@@ -8,9 +8,9 @@ import {
 } from "@party-stack/ontology-spec/program";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { actionEffects } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { analyzeActionAccess } from "./actionAccess.js";
 import { executeAction } from "./actions.js";
 import { ownedFixture } from "./testing.js";
 
@@ -69,7 +69,7 @@ it.effect("evaluates the guard once and commits or rolls back the whole chosen a
 
 test("a guard must be local and every possible write must be reserved", () => {
     const action = ir.actionTypes[0]!;
-    expect(analyzeActionAccess(ir, action)).toEqual({
+    expect(actionEffects(ir, action).access).toEqual({
         reads: [],
         writes: [
             { objectType: "Task", key: inputPath("task") },
@@ -82,7 +82,7 @@ test("a guard must be local and every possible write must be reserved", () => {
         else: [],
     });
     expect(
-        analyzeActionAccess(ir, { ...action, program: { kind: "atomic", edits: [indirect] } })
+        actionEffects(ir, { ...action, program: { kind: "atomic", edits: [indirect] } }).access
     ).toBeUndefined();
 });
 

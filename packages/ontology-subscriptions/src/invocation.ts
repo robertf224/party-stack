@@ -1,5 +1,5 @@
 import { queryData } from "@party-stack/ontology-backend";
-import { BackendError, supportsActionRetry } from "@party-stack/ontology-backend";
+import { BackendError, supportsActionRetry, isUnknownActionOutcome } from "@party-stack/ontology-backend";
 import { maintainFromStorage, sharedReadScope, type Projection } from "@party-stack/ontology-backend/owned";
 import {
     durableSelection,
@@ -8,12 +8,14 @@ import {
     type QueryWrites,
 } from "@party-stack/ontology-backend/query";
 import {
+    domainIssue,
     type prepareInvocation,
     type OntologyIR,
     type PrivateActions,
     type ModuleRelease,
 } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { actionWaves, actionDependenciesByName } from "@party-stack/ontology-storage/module";
 import { Scheduler, type RuntimeError } from "@party-stack/runtime";
 import { Clock, Effect, Schema, Stream } from "effect";
 import {
@@ -31,10 +33,11 @@ import type { UserId } from "@party-stack/ontology-spec/utils";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 
 type Values = Record<string, unknown>;
+const isBatch = Schema.is(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)));
 type Prepared = ReturnType<typeof prepareInvocation>;
 type Waiting = Extract<Prepared, { kind: "waitFor" }>;
 type Selection = Extract<Prepared, { kind: "snapshot" }>;
-type DispatchRequest = Extract<Prepared, { kind: "applyAction" | "call" | "stream" }>;
+type DispatchRequest = Extract<Prepared, { kind: "applyAction" | "applyActions" | "call" | "stream" }>;
 type PlanRow = Record<string, unknown>;
 export type DeliveryOptions = SubscriptionSource & {
     readonly ir: OntologyIR;
@@ -113,7 +116,8 @@ export function invoker(
         run: Run,
         error: unknown,
         timeout?: number,
-        priorUnknown = false
+        priorUnknown = false,
+        action?: string
     ) {
         if (!(error instanceof BackendError)) return yield* finish(run, "failed", "InvalidRequest");
         const now = yield* Clock.currentTimeMillis;
@@ -124,7 +128,13 @@ export function invoker(
             retryTime(now, attempt, error.retryAfterMs)
         );
         const outcome = afterFailure(error, deadline, dispatch, priorUnknown);
-        if (outcome.status !== "retrying") return yield* finish(run, outcome.status, error.kind);
+        if (outcome.status !== "retrying") {
+            const code =
+                outcome.status === "failed" && action && error.kind === "ValidationFailed"
+                    ? error.issues?.find((issue) => domainIssue(ir, action, issue))?.code
+                    : undefined;
+            return yield* finish(code ? { ...run, errorCode: code } : run, outcome.status, error.kind);
+        }
         return yield* store.update({
             ...run,
             status: "retrying",
@@ -244,6 +254,65 @@ export function invoker(
             values: request.result ? { ...run.values, [request.result]: items.success } : run.values,
         });
     });
+    // A batch is one frozen list of requests, never a program counter. Each
+    // member has its own receipt and goes through the same current authority
+    // and admission budget as a single request. On recovery, replay the exact
+    // list against those receipts or stop when the shortest window expires.
+    const dispatchBatch = Effect.fnUntraced(function* (
+        backend: SubscriptionSource["backend"],
+        run: Run,
+        reply: Reply,
+        request: Extract<DispatchRequest, { kind: "applyActions" }>,
+        items: unknown,
+        replay: boolean
+    ) {
+        const { action: name, concurrency } = request;
+        if (!isBatch(items)) return yield* finish(run, "failed", "InvalidRequest");
+        const marker = run.dispatch!;
+        const capabilities = backend.actionCapabilities?.filter((c) => c.name === name);
+        const resolve = marker.windowMs ? actionDependenciesByName(capabilities).get(name) : undefined;
+        const budget = backend.requestBudget;
+        const waves = actionWaves(items.length, (i) => resolve?.(items[i]!), concurrency);
+        const check = store.check(run.id, run.lease);
+        const guard = hosted && options.guard?.(run.id);
+        const send = (i: number) => {
+            const action = dispatchAction(
+                backend,
+                { id: fingerprint([marker.id, i]), name, parameters: items[i]! },
+                // An earlier wave can outlive its receipt window. Fence even
+                // the first attempt after queuing for the next available slot.
+                marker.windowMs ? marker : undefined,
+                owner,
+                guard ? Effect.andThen(guard, check) : check
+            );
+            return Effect.result(budget ? budget.dispatch(action) : action);
+        };
+        let committed = false;
+        for (const wave of waves) {
+            // Wait for the whole group even on failure. A rejected sibling
+            // cannot cancel or roll back another destination's commit.
+            const responses = yield* Effect.forEach(wave, send, { concurrency });
+            const errors: BackendError[] = [];
+            for (const response of responses) {
+                if (response._tag === "Success") committed = true;
+                else errors.push(response.failure);
+            }
+            if (errors.length) {
+                const failure = errors.find((error) => !error.retryable) ?? errors[0]!;
+                const uncertain = errors.some(isUnknownActionOutcome);
+                // A retry must preserve the window for committed siblings,
+                // even when the failing member is known not to have committed.
+                return yield* failed(
+                    run,
+                    failure,
+                    undefined,
+                    replay || uncertain || (committed && failure.retryable),
+                    name
+                );
+            }
+        }
+        return yield* reply(run);
+    });
     const dispatch = Effect.fnUntraced(function* (
         backend: SubscriptionSource["backend"],
         run: Run,
@@ -277,6 +346,8 @@ export function invoker(
         // Arm recovery before dispatching. A new owner will see this marker
         // even after a crash between the destination's commit and our receipt.
         if (!(yield* store.update(running))) return false;
+        if (request.kind === "applyActions")
+            return yield* dispatchBatch(backend, running, reply, request, parameters.items, !!run.dispatch);
         if (request.kind === "stream") {
             const stream = Effect.gen(function* () {
                 let offset = 0;
@@ -362,7 +433,7 @@ export function invoker(
             )
         );
         if (response._tag === "Failure")
-            return yield* failed(running, response.failure, undefined, !!run.dispatch);
+            return yield* failed(running, response.failure, undefined, !!run.dispatch, name);
         const receipt = response.success;
         const values =
             request.kind === "applyAction" && request.result

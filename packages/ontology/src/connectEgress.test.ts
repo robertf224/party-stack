@@ -17,7 +17,7 @@ import {
     getObject,
     cachedProxy,
     compose,
-    implementation,
+    implementOntology,
     projected,
     provide,
     proxy,
@@ -68,7 +68,7 @@ const savedAccounts = Schema.decodeUnknownSync(
     )
 );
 const imports = { connect: contract };
-const handlers = implementation(app, {
+const handlers = implementOntology(app, {
     imports,
     functions: {
         lookup: async (_, { open, env }) => {
@@ -107,7 +107,7 @@ const driver = adapter({ ontology: app, imports }, ({ definition: ontology, env,
         })
     )
 );
-const application = implementation(app, { imports, functions: { lookup: { javascript: "lookup" } } });
+const application = implementOntology(app, { imports, functions: { lookup: { javascript: "lookup" } } });
 const direct = projected(connections, fields);
 const through = provide(proxy(contract), { upstream: direct });
 const cache = provide(cachedProxy(contract), { upstream: through });
@@ -196,7 +196,7 @@ for (const kind of ["function", "adapter"] as const)
                         const launch = Effect.fnUntraced(function* (name: string, restricted = false) {
                             const lookup = restricted
                                 ? provide(
-                                      implementation(app, {
+                                      implementOntology(app, {
                                           imports: {
                                               connect: projected(contract, metadata),
                                               mirror: contract,
@@ -266,7 +266,7 @@ it.live("an installer can select one nested grant from a Connect account", () =>
                     }),
                 createWebSocket: () => Effect.die("Unexpected WebSocket"),
             });
-            const consumer = implementation(app, {
+            const consumer = implementOntology(app, {
                 functions: {
                     lookup: {
                         imports: { api: s.egressReference() },

@@ -16,7 +16,7 @@ import {
     schema as s,
     type PrivateMessage,
 } from "@party-stack/ontology-spec";
-import { prepareFanout } from "../src/fanout.js";
+import { actionDependenciesByName, actionWaves } from "@party-stack/ontology-storage/module";
 import { compileWorkflow, program } from "../src/index.js";
 
 const count = Number(process.argv[2] ?? 10_000);
@@ -61,7 +61,7 @@ const capability = {
         writes: [{ objectType: "Target", key: inputPath("target") }],
     },
 };
-const waves = prepareFanout(schema, definition, definition.entry, [capability]);
+const resolve = actionDependenciesByName([capability]).get("append");
 type Row = { id: string; source: string; target: string; text: string };
 function transfers(hot: boolean): Row[] {
     return Array.from({ length: count }, (_, i) => ({
@@ -145,7 +145,9 @@ async function measure(mode: Mode, input: Row[]) {
     const began = performance.now();
     try {
         const startPlan = performance.now();
-        if (mode === "fanout") schedule = Array.from(waves({}, rows, limit));
+        // append forwards each selected row without renaming any properties.
+        if (mode === "fanout")
+            schedule = Array.from(actionWaves(rows.length, (i) => resolve?.(rows[i]!), limit));
         const planMs = performance.now() - startPlan;
         store.db.exec("BEGIN");
         const selectionBytes = mode === "inline" ? 0 : put(-1, rows);

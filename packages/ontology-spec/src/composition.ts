@@ -1,3 +1,4 @@
+import { visibleChecks } from "./checks.js";
 export { moduleReference } from "./author.js";
 import { combineImplementations } from "./combine.js";
 import { handlerSlots, type EgressBinding, type EgressAuthority, type EgressRequirement } from "./egress.js";
@@ -22,7 +23,7 @@ import { aliasSurface, type ContractAliases } from "./utils/aliases.js";
 import { publicUserType, projectLifecycle } from "./utils/context.js";
 import { referenceTargets, egressTargets } from "./utils/handleTypes.js";
 import type { TypedOntology, LinkModel, Value } from "./author.js";
-import type { ModuleEnvironment, InputEnvironment } from "./client.js";
+import type { ModuleEnvironment } from "./client.js";
 import type { IngressAuthority, IngressReference } from "./ingress.js";
 import type { OntologyDefinition, PrimaryKeyOf } from "./model.js";
 import type { ProvidedInputs } from "./utils/moduleInputs.js";
@@ -799,18 +800,12 @@ export function getObject<
 }
 
 export type EgressInput = EgressBinding | PropertyDependency<EgressReference> | Selection<EgressReference>;
-export type ModuleBinding = ModuleProvider | EgressBinding | PropertyDependency;
-type SuppliedBinding = ModuleBinding | Selection<unknown>;
-function unpack(input: Readonly<Record<string, SuppliedBinding>>) {
-    return Object.fromEntries(
-        Object.entries(input).map(
-            ([slot, value]) =>
-                [
-                    slot,
-                    value && typeof value === "object" && selector in value ? value[selector] : value,
-                ] as const
-        )
-    );
+// Tag data before traversing the provider graph. A user's record can
+// contain arbitrary field names, including "provider", "origin" or "source".
+type Constant = { readonly constant: unknown; readonly field: Value };
+export type ModuleBinding = ModuleProvider | EgressBinding | PropertyDependency | Constant;
+function isSelection(input: unknown): input is Selection<unknown> {
+    return !!input && typeof input === "object" && selector in input;
 }
 export type ModuleProvider = ModuleNode | ModuleRelease | ModuleSelf | ModuleOutput;
 
@@ -908,9 +903,10 @@ export function moduleSlots(node: ModuleNode) {
         required.set(key, Type.egressReference({ egress: key }));
     };
     for (const [key, binding] of Object.entries(node.bindings ?? {})) {
-        if ("adapter" in node && !properties.has(key) && ("origin" in binding || "provider" in binding)) {
-            if ("provider" in binding && binding.source.type) required.set(key, binding.source.type);
-            else requireEgress(key);
+        if ("adapter" in node && !properties.has(key)) {
+            if ("constant" in binding) required.set(key, binding.field.ir);
+            else if ("provider" in binding && binding.source.type) required.set(key, binding.source.type);
+            else if ("origin" in binding || "provider" in binding) requireEgress(key);
         }
         if ("origin" in binding) for (const slot of binding.handler?.imports ?? []) requireEgress(slot);
     }
@@ -957,22 +953,36 @@ type PropertyBinding<M, K> = M extends { readonly ontology: infer O }
 type ParameterBinding<P> = P extends EgressRequirement
     ? EgressInput
     : P extends Value
-      ? Selection<P["Type"]> | PropertyDependency<P["Type"]>
+      ? Selection<P["Type"]> | P["Type"]
       : never;
-type BindingFor<M, K> =
-    K extends ParametersOf<M>
-        ? M extends { readonly parameters: infer P }
-            ? ParameterBinding<P[K & keyof P]>
-            : never
-        : K extends FixedSlots<M>
-          ? EgressInput | PropertyDependency | Selection<unknown>
-          : M extends { readonly imports: infer I }
-            ? K extends keyof I
-                ? ModuleProvider
-                : PropertyBinding<M, K>
-            : PropertyBinding<M, K>;
+// Pulled packages retain only the runtime signature. The graph verifier
+// enforces their declared slot types before any provider can run.
+type BindingFor<M, K> = M extends PackagedModule
+    ? unknown
+    : K extends ParametersOf<M>
+      ? M extends { readonly parameters: infer P }
+          ? ParameterBinding<P[K & keyof P]>
+          : never
+      : K extends FixedSlots<M>
+        ? EgressInput | PropertyDependency | Selection<unknown>
+        : M extends { readonly imports: infer I }
+          ? K extends keyof I
+              ? ModuleProvider
+              : PropertyBinding<M, K>
+          : PropertyBinding<M, K>;
 
-type Unpack<X> = X extends Selection<infer T> ? PropertyDependency<T> : X;
+type Unpack<M, K, X> =
+    X extends Selection<infer T>
+        ? PropertyDependency<T>
+        : M extends { readonly parameters: infer P }
+          ? K extends keyof P
+              ? P[K] extends EgressRequirement
+                  ? X
+                  : Constant
+              : X
+          : X extends ModuleBinding
+            ? X
+            : Constant;
 type Provided<M, B> = Omit<M, "bindings" | "parameters"> &
     (M extends { readonly parameters: infer P }
         ? Exclude<keyof P, keyof B> extends never
@@ -980,7 +990,7 @@ type Provided<M, B> = Omit<M, "bindings" | "parameters"> &
             : { readonly parameters: Omit<P, keyof B> }
         : {}) & {
         readonly bindings: (M extends { readonly bindings: infer P } ? P : {}) & {
-            [K in keyof B]: Unpack<B[K]>;
+            [K in keyof B]: Unpack<M, K, B[K]>;
         };
     };
 
@@ -999,7 +1009,13 @@ type CheckedBindings<M, B> = B & {
 function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record<string, ModuleBinding>>) {
     const names = new Map<ModuleBinding, string>();
     const fixed = (value: ModuleBinding): value is ModuleNode | ModuleRelease =>
-        !("origin" in value || "provider" in value || "lexical" in value || "signature" in value);
+        !(
+            "origin" in value ||
+            "provider" in value ||
+            "lexical" in value ||
+            "signature" in value ||
+            "constant" in value
+        );
     const { targets } = moduleSlots(module);
     for (const name of Object.keys(supplied).sort()) {
         const value = supplied[name]!;
@@ -1038,7 +1054,12 @@ function capture(module: ModuleNode, self: ModuleSelf, supplied: Readonly<Record
     const visit = (value: ModuleBinding, owner: ModuleNode, name: string): ModuleBinding => {
         if ("provider" in value) {
             const provider = visit(value.provider, owner, name);
-            if ("provider" in provider || "origin" in provider || "signature" in provider)
+            if (
+                "provider" in provider ||
+                "origin" in provider ||
+                "signature" in provider ||
+                "constant" in provider
+            )
                 throw new TypeError("Expected an ontology property provider.");
             return provider === value.provider ? value : { ...value, provider };
         }
@@ -1090,25 +1111,32 @@ export function provide<const M extends SourceModule>(
     module: keyof M["imports"] extends never ? M : never
 ): ReturnType<M["build"]>;
 /** Fill any subset of the named imports. A callback also introduces a lexical
- * scope. A plain map continues to instantiate each occurrence independently. */
-export function provide<
-    const M extends ModuleNode,
-    const B extends Readonly<Record<string, SuppliedBinding>>,
->(module: M, bindings: CheckedBindings<M, B>): Provided<M, B>;
-export function provide<
-    const M extends ModuleNode,
-    const B extends Readonly<Record<string, SuppliedBinding>>,
->(
+ * scope. A plain map continues to instantiate each occurrence independently.
+ * Ordinary values become public configuration in the deployment graph.
+ * Use getObject() for a policy-checked read at invocation time. */
+export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, unknown>>>(
+    module: M,
+    bindings: CheckedBindings<M, B>
+): Provided<M, B>;
+export function provide<const M extends ModuleNode, const B extends Readonly<Record<string, unknown>>>(
     module: M,
     assemble: (scope: { readonly self: ModuleSelf<SelectionFor<M>> }) => CheckedBindings<M, B>
 ): Provided<M, B>;
 export function provide(
     module: ModuleNode | Module<{}, unknown>,
     input?:
-        | Readonly<Record<string, SuppliedBinding>>
-        | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, SuppliedBinding>>)
+        | Readonly<Record<string, unknown>>
+        | ((scope: { readonly self: ModuleSelf }) => Readonly<Record<string, unknown>>)
 ): unknown {
-    if ("build" in module) return module.build(input ? unpack(input as Record<string, SuppliedBinding>) : {});
+    if ("build" in module)
+        return module.build(
+            Object.fromEntries(
+                Object.entries(input ?? {}).map(([name, value]) => [
+                    name,
+                    isSelection(value) ? value[selector] : value,
+                ])
+            )
+        );
     if (!input) throw new TypeError("Expected module bindings.");
     const scope = Symbol();
     const ir = "release" in module ? module.release.manifest.ontology : module.ontology;
@@ -1116,10 +1144,8 @@ export function provide(
         lexical: scope,
         ontology: module.exports ? exportedOntology(ir, module.exports) : ir,
     });
-    const { bindings, locals } =
-        typeof input === "function"
-            ? capture(module, self, unpack(input({ self })))
-            : { bindings: unpack(input), locals: undefined };
+    const supplied = typeof input === "function" ? input({ self }) : input;
+    const checked: Record<string, ModuleBinding> = Object.create(null);
     // Check the original requirements before consuming any of them.
     const current = "parameters" in module ? module.parameters : undefined;
     const { slots, egress, properties, values } = moduleSlots(module);
@@ -1128,22 +1154,36 @@ export function provide(
         if (field.ir.kind === "egressReference") egress.add(name);
         else values.set(name, field.ir);
     }
-    for (const slot of Object.keys(bindings)) {
+    for (const [slot, input] of Object.entries(supplied)) {
         if (!slots.has(slot)) throw new TypeError("Unknown import " + slot);
-        const binding = bindings[slot]!;
-        if ("provider" in binding && properties.has(slot))
-            throw new TypeError("A selected grant cannot issue new grants.");
+        if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
         const type = values.get(slot);
         if (type) {
-            if (!("provider" in binding)) throw new TypeError("Expected a property for " + slot + ".");
-            bindings[slot] = { ...binding, source: { ...binding.source, type } };
+            if (isSelection(input)) {
+                const selected = input[selector];
+                checked[slot] = { ...selected, source: { ...selected.source, type } };
+            } else {
+                // A packaged handler retains its IR but no builder metadata.
+                const field = current?.[slot] ?? { ir: type, dependencies: [] };
+                checked[slot] = { constant: input, field: field as Value };
+            }
+            continue;
         }
-        if ((egress.has(slot) || !!type) !== ("origin" in binding || "provider" in binding))
+        const binding = (isSelection(input) ? input[selector] : input) as ModuleBinding;
+        if (!binding || typeof binding !== "object" || "constant" in binding)
+            throw new TypeError("Wrong binding kind for " + slot + ".");
+        if ("provider" in binding && properties.has(slot))
+            throw new TypeError("A selected grant cannot issue new grants.");
+        if (egress.has(slot) !== ("origin" in binding || "provider" in binding))
             throw new TypeError("Wrong binding kind for " + slot + ".");
         if (properties.has(slot) !== ("delegation" in binding && binding.delegation === true))
             throw new TypeError("An issuing property requires egressAuthority at " + slot + ".");
-        if (Object.hasOwn(module.bindings ?? {}, slot)) throw new TypeError("Already provided " + slot);
+        checked[slot] = binding;
     }
+    const { bindings, locals } =
+        typeof input === "function"
+            ? capture(module, self, checked)
+            : { bindings: checked, locals: undefined };
     const configured = { ...module };
     if (current && "parameters" in configured) {
         const remaining = Object.fromEntries(
@@ -1277,7 +1317,7 @@ export function requirements(module: ModuleProvider): readonly (readonly string[
         for (const slot of [...moduleSlots(node).slots].sort()) {
             const supplied = Object.hasOwn(node.bindings ?? {}, slot) && node.bindings?.[slot];
             if (!supplied) paths.push([...path, slot]);
-            else if (!("origin" in supplied))
+            else if (!("origin" in supplied || "constant" in supplied))
                 visit("provider" in supplied ? supplied.provider : supplied, [...path, slot]);
         }
         active.delete(node);
@@ -1329,6 +1369,12 @@ export function exportedOntology(ir: OntologyIR, selection?: ModuleExports): Ont
         ({ meta: _, program: _program, prediction: _prediction, ...a }) => ({
             ...a,
             parameters: a.parameters.filter((p) => !bound.get(a.name)?.has(p.name)),
+            ...(a.checks && {
+                checks: visibleChecks(
+                    a.checks,
+                    new Set(a.parameters.filter((p) => !bound.get(a.name)?.has(p.name)).map((p) => p.name))
+                ),
+            }),
         })
     );
     const functions = selected(ir.functions, selection.functions, byName);

@@ -7,7 +7,7 @@ import {
 } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { adapter, compose, implementation, schema as s } from "@party-stack/ontology-spec";
+import { adapter, compose, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { build, buildModule } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, Runtime } from "@party-stack/runtime";
@@ -37,7 +37,7 @@ const local = s.ontology({
 });
 const application = compose({
     id: "fulfillment",
-    imports: { shipping: adapter(shipping, "carrier"), local: implementation(local) },
+    imports: { shipping: adapter(shipping, "carrier"), local: implementOntology(local) },
 });
 const jobs = s.ontology({
     id: "jobs",
@@ -49,7 +49,7 @@ const jobs = s.ontology({
     },
 });
 const release = buildModule(
-    implementation(jobs, {
+    implementOntology(jobs, {
         actionTypes: {
             reserve: { external: "fulfillment", version: "1" },
             save: { external: "orders", version: "1" },

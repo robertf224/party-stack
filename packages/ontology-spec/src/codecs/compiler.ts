@@ -1,7 +1,10 @@
 import { Schema } from "effect";
+import { compileSubmission } from "../checks.js";
+import { valueChecks } from "../ir/choices.js";
 import { cloneDefinition } from "../ir/clone.js";
 import { nestedEncryptedIssues } from "../ir/encrypted.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { valueCheck } from "./checks.js";
 import {
     Encrypted,
     HandleSource,
@@ -26,6 +29,11 @@ export interface CompiledEffectSchemas {
     readonly struct: (fields: readonly FieldDef[]) => ObjectCodec;
     readonly namedSchemas: Readonly<Record<string, ValueCodec>>;
     readonly objectSchemas: Readonly<Record<string, ObjectCodec>>;
+    readonly submissionIssues: (
+        name: string,
+        parameters: Record<string, unknown>,
+        known?: readonly string[]
+    ) => readonly import("../utils/validation.js").ValidationIssue[];
     readonly actionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly functionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionReturnSchemas: Readonly<Record<string, ValueCodec>>;
@@ -92,14 +100,6 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
     for (const object of ir.objectTypes)
         add(object.name, { kind: "struct", value: { fields: object.properties } });
 
-    const stringSchema = (type: Extract<TypeDef, { kind: "string" }>) => {
-        const constraint = type.value.constraint;
-        if (constraint?.kind === "enum")
-            return Schema.Literals(constraint.value.options.map((option) => option.value));
-        if (constraint?.kind === "regex")
-            return Schema.String.check(Schema.isPattern(new RegExp(constraint.value.regex)));
-        return Schema.String;
-    };
     const struct = (fields: readonly FieldDef[]): ObjectCodec =>
         Schema.Struct(
             Object.fromEntries(
@@ -134,10 +134,20 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
         }
         return render(type);
     };
+    const mapKey = (type: Extract<TypeDef, { kind: "string" }>) => {
+        let key = Schema.String;
+        for (const check of valueChecks(type) ?? []) key = key.check(valueCheck(check));
+        return key;
+    };
     const render = (type: TypeDef): ValueCodec => {
+        let codec = base(type);
+        for (const check of valueChecks(type) ?? []) codec = codec.check(valueCheck(check));
+        return codec;
+    };
+    const base = (type: TypeDef): ValueCodec => {
         switch (type.kind) {
             case "string":
-                return stringSchema(type);
+                return Schema.String;
             case "boolean":
                 return Schema.Boolean;
             case "integer":
@@ -160,7 +170,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             case "map": {
                 if (type.value.keyType.kind !== "string")
                     throw new TypeError("Effect schema compilation currently requires string map keys.");
-                return Schema.Record(stringSchema(type.value.keyType), render(type.value.valueType));
+                return Schema.Record(mapKey(type.value.keyType), render(type.value.valueType));
             }
             case "struct":
                 return struct(type.value.fields);
@@ -216,6 +226,11 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             throw new TypeError("Duplicate action or function schema name.");
         return registry(entries);
     };
+    const checks = new Map(
+        ir.actionTypes.flatMap((a) =>
+            a.checks?.length ? [[a.name, compileSubmission(a.checks)] as const] : []
+        )
+    );
     const empty = struct([]);
     return Object.freeze({
         struct: (fields: readonly FieldDef[]) => {
@@ -228,6 +243,8 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
         objectSchemas: registry(
             ir.objectTypes.map(({ name }) => [name, schemas.get(name)! as ObjectCodec] as const)
         ),
+        submissionIssues: (name: string, parameters: Record<string, unknown>, known?: readonly string[]) =>
+            checks.get(name)?.(parameters, known) ?? [],
         actionParameterSchemas: uniqueRegistry(
             ir.actionTypes.map(
                 (action) =>

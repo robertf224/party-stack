@@ -3,7 +3,7 @@ import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
-    implementation,
+    implementOntology,
     moduleReference,
     provide,
     schema as s,
@@ -64,11 +64,12 @@ const directory = s.ontology({
         }),
     }),
 });
-const root = (version: string) => build(provide(implementation(directory, { version }), { workspace: app }));
+const root = (version: string) =>
+    build(provide(implementOntology(directory, { version }), { workspace: app }));
 const middle = decodeGraph(
-    encodeGraph(build({ exports: { workspace: provide(implementation(workspace), { notes: editor }) } }))
+    encodeGraph(build({ exports: { workspace: provide(implementOntology(workspace), { notes: editor }) } }))
 );
-const leaf = build({ exports: { store: implementation(notes) } });
+const leaf = build({ exports: { store: implementOntology(notes) } });
 const admin = session("admin");
 const platform = Platform.layer(MemoryRuntime.layer, {
     executor: {

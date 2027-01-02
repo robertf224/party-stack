@@ -6,7 +6,7 @@ import { getObject, egressAuthority } from "@party-stack/ontology-spec";
 import {
     schema as s,
     adapter,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     provide,
     egress,
 } from "@party-stack/ontology-spec";

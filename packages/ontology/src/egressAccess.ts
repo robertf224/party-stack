@@ -1,4 +1,4 @@
-import { implementation, provide, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, provide, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject, deriveEgress, updateObject } from "@party-stack/ontology-spec/program";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { module } from "@party-stack/ontology-storage/module";
@@ -65,6 +65,6 @@ export const egressAccessModule = module({
                 ],
             },
         });
-        return { access: provide(implementation(ontology), { destination }) };
+        return { access: provide(implementOntology(ontology), { destination }) };
     },
 });

@@ -1162,3 +1162,49 @@ it("a complete static action grant reads the requested key once and still masks 
     // A separate operation with ordinary access cannot reuse this proof.
     expect(await Effect.runPromise(evaluatePolicyView(source, {}).tx.get("Issue", "b"))).toBeUndefined();
 });
+
+it("guarantees only selections present in every conditional projection", async () => {
+    const ir = definition();
+    const title = selectField("title", field("item", "title"));
+    const secret = selectField("secret", field("item", "secret"));
+    const condition = eq(currentUser(), literal("admin"));
+    for (const otherwise of [[title], undefined]) {
+        ir.policy = {
+            objects: {
+                select: [
+                    sub("visible", {
+                        from: { source: { objectType: "Issue" }, binding: "item" },
+                        select: [
+                            selectCase({
+                                branches: [{ condition, select: [title, secret] }],
+                                else: otherwise,
+                            }),
+                        ],
+                    }),
+                ],
+            },
+        };
+        const fields = policyProperties(ir);
+        expect(fields.guaranteed.get("Issue")).toEqual(new Set(otherwise ? ["id", "title"] : ["id"]));
+        const { source } = reader(ir, {
+            Issue: [{ id: "1", title: "Open", secret: "Internal" }],
+        });
+        for (const strategy of strategies) {
+            for (const user of ["admin", "reader"]) {
+                const view = evaluatePolicyView(source, { user }, undefined, strategy);
+                const query = view.tx.loadSubset("Issue", { where: scanEq(scanField("title"), "Open") });
+                const result = await Effect.runPromise(
+                    Effect.match(query, {
+                        onFailure: (error) => error.kind,
+                        onSuccess: (rows) => rows.map((row) => row.value),
+                    })
+                );
+                expect(result).toEqual(
+                    otherwise
+                        ? [{ id: "1", title: "Open", ...(user === "admin" && { secret: "Internal" }) }]
+                        : "Forbidden"
+                );
+            }
+        }
+    }
+});

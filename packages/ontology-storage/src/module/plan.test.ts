@@ -1,5 +1,5 @@
 import {
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     inputPath,
     Type,
     Expression,

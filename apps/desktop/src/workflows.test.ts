@@ -9,7 +9,13 @@ import { onEnter } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { subscribe } from "@party-stack/ontology-spec/program";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
-import { build, implementation, workflow, workflowRun, workflowOntology } from "@party-stack/ontology/module";
+import {
+    build,
+    implementOntology,
+    workflow,
+    workflowRun,
+    workflowOntology,
+} from "@party-stack/ontology/module";
 import { Effect, Schedule } from "effect";
 import { expect, test } from "vite-plus/test";
 import { testPostgres } from "./postgres.test-support";
@@ -49,7 +55,7 @@ const catalog = s.ontology({
     }),
 });
 const release = build(
-    implementation(catalog, {
+    implementOntology(catalog, {
         objects: {
             Automation: [
                 {

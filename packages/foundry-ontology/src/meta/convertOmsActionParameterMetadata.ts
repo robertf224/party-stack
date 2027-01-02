@@ -1,10 +1,12 @@
+import { stringChoices } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
+import { foundryPatternCheck } from "./convertMetaTypeDef.js";
 import type { ActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import type { AllowedParameterValues, ParameterPrefill, StaticValue } from "@osdk/client.unstable";
 import type {
     ActionParameterDef,
     Expression,
-    StringConstraint,
+    StringTypeDef,
     StringSuggestion,
 } from "@party-stack/ontology-spec";
 
@@ -158,17 +160,12 @@ export function convertOmsActionParameterStringConstraint(
     actionType: ActionTypeOmsMetadata | undefined,
     parameterName: string,
     fieldName?: string
-): StringConstraint | undefined {
+): StringTypeDef | undefined {
     const allowedValues = getOmsActionParameterAllowedValues(actionType, parameterName, fieldName);
 
     if (allowedValues?.type === "oneOf") {
         const oneOf = getOmsOneOf(allowedValues);
-        return oneOf && !oneOf.otherValuesAllowed
-            ? {
-                  kind: "enum",
-                  value: { options: oneOf.options },
-              }
-            : undefined;
+        return oneOf && !oneOf.otherValuesAllowed ? stringChoices(oneOf.options) : undefined;
     }
 
     if (allowedValues?.type === "text") {
@@ -176,12 +173,8 @@ export function convertOmsActionParameterStringConstraint(
             return undefined;
         }
         const regex = allowedValues.text.text.regex?.regex;
-        return regex
-            ? {
-                  kind: "regex",
-                  value: { regex },
-              }
-            : undefined;
+        const check = regex && foundryPatternCheck(regex);
+        return check ? { checks: [check] } : undefined;
     }
 
     return undefined;

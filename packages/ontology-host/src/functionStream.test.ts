@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { provide } from "@party-stack/ontology-spec";
-import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
+import { egress, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, exists, field, literal, sub, selectField } from "@party-stack/ontology-spec/query/ir";
@@ -41,7 +41,7 @@ const query = queryBuilder<typeof app.Type>().from({ member: "Membership" });
 const imports = { model: egress("https://model.example") };
 const graph = build(
     provide(
-        implementation(app, {
+        implementOntology(app, {
             functions: {
                 answer: { imports: { model: s.egressReference() }, run: { javascript: "answer" } },
                 read: { javascript: "read" },
@@ -59,7 +59,7 @@ it.live(
             const closed: string[] = [];
             let entered = 0;
             const handlers = provide(
-                implementation(app, {
+                implementOntology(app, {
                     functions: {
                         answer: {
                             imports: { model: s.egressReference() },
@@ -165,7 +165,7 @@ it.effect("external streams see the bound account, including when consumed from 
         yield* host.deploy(
             "account",
             build(
-                implementation(service, {
+                implementOntology(service, {
                     functions: { who: { external: "account", version: "1" } },
                 })
             )

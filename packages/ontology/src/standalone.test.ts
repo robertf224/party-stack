@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { connectModule } from "@party-stack/connect/server";
-import { provide, implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { eq as equals } from "@party-stack/ontology-spec/query";
 import { eq, user, literal } from "@party-stack/ontology-spec/query/ir";
 import { build, encodeGraph } from "@party-stack/ontology-storage/module";
@@ -28,7 +28,7 @@ test("a fresh host with neither application package can run workflow and Connect
             }),
         }),
     });
-    const app = implementation(ontology, {
+    const app = implementOntology(ontology, {
         actionTypes: {
             // Only this process can import the compiler. The guest receives
             // ordinary private actions, including both arms and the loop.

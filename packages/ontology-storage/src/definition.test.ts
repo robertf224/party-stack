@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
-import { schema as s, Type, Expression, StringConstraint, QuerySelection } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import { schema as s, Type, Expression, QuerySelection } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -234,7 +235,7 @@ const decorated = (label: string): OntologyIR => ({
                         description: label,
                         type: Type.string({
                             suggestions: [{ value: label, label }],
-                            constraint: StringConstraint.enum({ options: [{ value: "open", label }] }),
+                            ...stringChoices([{ value: "open", label }]),
                         }),
                     },
                 ],
@@ -359,7 +360,7 @@ test("contract identity preserves property types, enum values, provider metadata
                 {
                     ...original.types[0]!,
                     type: Type.string({
-                        constraint: StringConstraint.enum({ options: [{ value: "closed", label: "Old" }] }),
+                        ...stringChoices([{ value: "closed", label: "Old" }]),
                     }),
                 },
             ],

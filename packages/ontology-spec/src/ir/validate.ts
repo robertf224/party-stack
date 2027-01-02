@@ -1,6 +1,8 @@
+import { validateChecks } from "../checks.js";
 import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
 import { validEgressSlot } from "../utils/handleTypes.js";
+import { valueChecks } from "./choices.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
 import { ImageMediaTypeOptions } from "./generated/constants.js";
 import { actionParameterId, linkTypeId } from "./ids.js";
@@ -82,12 +84,24 @@ function validateAttachmentConstraints(type: Extract<TypeDef, { kind: "attachmen
     return errors;
 }
 
+type TypeNames = { names: Set<string>; ir: OntologyIR };
 function validateTypeDef(
     type: TypeDef,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
+    if (type.kind === "string" && "constraint" in type.value)
+        return [
+            { message: "Migrate the retired string constraint to checks.", path: [...path, "constraint"] },
+        ];
+    const issues = validateChecks(
+        valueTypeNames.ir,
+        [{ name: "value", displayName: "Value", type }],
+        valueChecks(type),
+        path
+    );
+    if (issues.length) return issues;
     switch (type.kind) {
         case "string":
         case "boolean":
@@ -183,7 +197,7 @@ function validateTypeDef(
             ];
 
         case "reference":
-            return valueTypeNames.has(type.value.name)
+            return valueTypeNames.names.has(type.value.name)
                 ? []
                 : [
                       {
@@ -197,7 +211,7 @@ function validateTypeDef(
 function validateStructFields(
     fields: Array<{ name: string; displayName: string; type: TypeDef }>,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const fieldNames = new Set<string>();
@@ -221,7 +235,7 @@ function validateStructFields(
 function validateUnionVariants(
     variants: Array<{ name: string; type: TypeDef }>,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const seen = new Set<string>();
@@ -250,7 +264,7 @@ function validateUnionVariants(
 function validateProperties(
     properties: PropertyDef[],
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const names = new Set<string>();
@@ -331,7 +345,7 @@ export function resolveFieldType(
 interface ActionScope {
     readonly valueTypes: ReadonlyMap<string, TypeDef>;
     readonly objectTypes: ReadonlyMap<string, ObjectTypeDef>;
-    readonly valueTypeNames: Set<string>;
+    readonly valueTypeNames: TypeNames;
     readonly objectTypeNames: Set<string>;
     readonly contextType: TypeDef | undefined;
     /** The definitions expressions read, in the shape query analysis takes. */
@@ -556,7 +570,7 @@ export function validateTransaction(ir: OntologyIR, action: ActionTypeDef) {
         ir,
         valueTypes,
         objectTypes,
-        valueTypeNames: new Set(valueTypes.keys()),
+        valueTypeNames: { names: new Set(valueTypes.keys()), ir },
         objectTypeNames: new Set(objectTypes.keys()),
         contextType: ir.context?.type,
     });
@@ -573,6 +587,7 @@ function validateAction(
     // Rebuilding the input map for each assignment is quadratic for wide actions.
     // Each expression still has its own lexical scopes, diagnostics and node budget.
     const fields = [...parameters.values()];
+    errors.push(...validateChecks(scope.ir, fields, action.checks, path));
     const inputs: ActionInputs = {
         fields,
         inputTypes: new Map(fields.map((field) => [field.name, field.type])),
@@ -748,7 +763,7 @@ function validateAction(
 function validateFunction(
     fn: FunctionDef,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const errors: ValidationIssue[] = [];
@@ -802,7 +817,7 @@ export function validate(ontology: OntologyIR): ValidationResult {
     }
 
     // Collect value type names for ref resolution
-    const valueTypeNames = new Set<string>();
+    const valueTypeNames = { names: new Set<string>(), ir: ontology };
     for (let i = 0; i < ontology.types.length; i++) {
         const vt = ontology.types[i]!;
         if (vt.nominal && !ontology.id)
@@ -810,13 +825,13 @@ export function validate(ontology: OntologyIR): ValidationResult {
                 message: "A nominal type requires an ontology ID.",
                 path: ["types", i, "nominal"],
             });
-        if (valueTypeNames.has(vt.name)) {
+        if (valueTypeNames.names.has(vt.name)) {
             errors.push({
                 message: `Duplicate value type name: "${vt.name}".`,
                 path: ["types", i, "name"],
             });
         }
-        valueTypeNames.add(vt.name);
+        valueTypeNames.names.add(vt.name);
     }
 
     const objectTypeNames = new Set<string>();

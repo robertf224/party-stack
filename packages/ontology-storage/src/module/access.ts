@@ -85,6 +85,24 @@ export function compileActionDependencies(capability: {
     }
 }
 
+/** A duplicate declaration is ambiguous, even when the last declaration
+ * happens to grant more concurrency. Never let wire order decide. */
+export function actionDependenciesByName(
+    capabilities: readonly {
+        readonly name: string;
+        readonly supportsIdempotency: boolean;
+        readonly access?: ActionAccess;
+    }[] = []
+) {
+    const plans = new Map<string, ReturnType<typeof compileActionDependencies>>();
+    for (const capability of capabilities)
+        plans.set(
+            capability.name,
+            plans.has(capability.name) ? undefined : compileActionDependencies(capability)
+        );
+    return plans;
+}
+
 function overlaps(current: KeyAccess, previous: KeyAccess) {
     for (const [type, keys] of current) {
         const prior = previous.get(type);
@@ -102,7 +120,7 @@ function addKeys(into: KeyAccess, access: KeyAccess) {
 }
 
 /** Within one scheduling unit reserve every possible read and write. */
-export function mergeActionDependencies(into: ActionDependencies, source: ActionDependencies) {
+function mergeActionDependencies(into: ActionDependencies, source: ActionDependencies) {
     addKeys(into.reads, source.reads);
     addKeys(into.writes, source.writes);
 }
@@ -126,4 +144,35 @@ export function independentActions<K>(actions: ReadonlyMap<K, ActionDependencies
         mergeActionDependencies({ reads, writes }, access);
     }
     return ready;
+}
+
+/** A frozen batch may be planned ahead. Check even skipped predecessors
+ * before admitting a member and bound lookahead so a hot key cannot grow the
+ * working set. An opaque request drains the prefix and runs alone. */
+export function* actionWaves(
+    count: number,
+    resolve: (index: number) => ActionDependencies | undefined,
+    limit: number
+) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128)
+        throw new RangeError("Expected a concurrency limit from 1 to 128.");
+    const pending = new Map<number, ActionDependencies>();
+    let next = 0;
+    let barrier: number | undefined;
+    while (next < count || pending.size || barrier !== undefined) {
+        while (barrier === undefined && next < count && pending.size < 4 * limit) {
+            const keys = resolve(next);
+            if (keys) pending.set(next, keys);
+            else barrier = next;
+            next++;
+        }
+        if (pending.size) {
+            const selected = independentActions(pending, limit);
+            for (const i of selected) pending.delete(i);
+            yield selected;
+        } else if (barrier !== undefined) {
+            yield [barrier];
+            barrier = undefined;
+        }
+    }
 }

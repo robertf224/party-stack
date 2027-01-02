@@ -177,6 +177,12 @@ const operations = [
         parameters: projectionSchema,
     }),
     Schema.Struct({
+        kind: Schema.Literal("applyActions"),
+        action: text,
+        parameters: ExpressionSchema,
+        concurrency: Schema.Int,
+    }),
+    Schema.Struct({
         kind: Schema.Literal("waitFor"),
         query: QueryDocumentSchema,
         timeoutMs: Schema.optional(Schema.Int),

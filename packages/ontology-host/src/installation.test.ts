@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -10,7 +10,7 @@ const app = s.ontology({
     functions: { status: s.functionSignature({ parameters: {}, returnType: s.string() }) },
 });
 const graph = build(
-    implementation(app, {
+    implementOntology(app, {
         functions: { status: { javascript: "export const status = () => 'ready'" } },
     })
 );

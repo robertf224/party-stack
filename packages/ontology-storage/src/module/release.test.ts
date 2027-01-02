@@ -5,7 +5,7 @@ import {
     type PrivateSource,
     inputPath,
     Expression,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     schema as s,
 } from "@party-stack/ontology-spec";
 import { continueDelivery } from "@party-stack/ontology-spec/program";

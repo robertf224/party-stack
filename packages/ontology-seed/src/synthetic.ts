@@ -1,3 +1,4 @@
+import { stringChoices } from "@party-stack/ontology-spec";
 /**
  * A synthetic Ontology shaped like a large Foundry Ontology (~1.2k object types, ~1.9k action
  * types), for benchmarking how metadata is pulled, stored, delivered and compiled. Every name is
@@ -8,7 +9,7 @@
  * 1,900 action types whose parameter counts have a long tail (a few typically, the largest a few
  * hundred), a few hundred functions and a few value types.
  */
-import { Type as IRType, StringConstraint, Expression, ObjectEdit } from "@party-stack/ontology-spec";
+import { Type as IRType, Expression, ObjectEdit } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 type ObjectTypeDef = OntologyIR["objectTypes"][number];
@@ -132,12 +133,12 @@ export function syntheticOntology(options: SyntheticOntologyOptions = {}): Ontol
         if (roll < 0.93 && counts.valueTypes)
             return IRType.optional({ type: IRType.reference({ name: `Value${index % counts.valueTypes}` }) });
         return IRType.string({
-            constraint: StringConstraint.enum({
-                options: Array.from({ length: 3 + Math.floor(next() * 6) }, (_, option) => ({
+            ...stringChoices(
+                Array.from({ length: 3 + Math.floor(next() * 6) }, (_, option) => ({
                     value: `option${option}`,
                     label: `Option ${option}`,
-                })),
-            }),
+                }))
+            ),
         });
     };
     const property = (name: string, type: TypeDef): PropertyDef => ({

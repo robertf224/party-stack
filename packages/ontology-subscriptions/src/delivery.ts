@@ -109,6 +109,7 @@ export const dispatchAction = Effect.fnUntraced(function* (
                   : Effect.void
           )
         : Effect.void;
+    if (!owner && check) yield* check;
     if (!owner && replay) yield* withinWindow;
     const action = backend.applyAction(request);
     const receipt = yield* owner && (check || replay)

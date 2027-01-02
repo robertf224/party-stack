@@ -1,3 +1,4 @@
+import { visibleChecks } from "./checks.js";
 import { planTemporalQuery } from "./query/temporal.js";
 import { analyzeQueryDocument, selectedProperty } from "./query/validate.js";
 import { resolveType } from "./utils/types.js";
@@ -53,6 +54,16 @@ export function actionParameters(ir: OntologyIR, name: string) {
         ? {
               ...action,
               parameters: action.parameters.filter((p) => !bound.some((b) => b.parameter === p.name)),
+              ...(action.checks && {
+                  checks: visibleChecks(
+                      action.checks,
+                      new Set(
+                          action.parameters
+                              .filter((p) => !bound.some((b) => b.parameter === p.name))
+                              .map((p) => p.name)
+                      )
+                  ),
+              }),
           }
         : action;
 }

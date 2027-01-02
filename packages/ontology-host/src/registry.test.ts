@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { supportsActionRetry } from "@party-stack/ontology-backend";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { defaultBlobBufferLimit } from "@party-stack/ontology-storage/blobs";
 import { build, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -8,7 +8,7 @@ import { Effect, Stream } from "effect";
 import { makeHost, openHosting, openRegistry, registryOntology, type BoundOntology } from "./index.js";
 
 const graph = build(
-    implementation(
+    implementOntology(
         s.ontology({
             id: "notes",
             functions: { count: s.functionSignature({ parameters: {}, returnType: s.integer() }) },

@@ -3,7 +3,7 @@ import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     exportedOntology,
-    implementation,
+    implementOntology,
     recordExpression,
     schema as s,
     privateAction,
@@ -69,7 +69,7 @@ const exports = { objectTypes: ["Entry"] };
 const audit = exportedOntology(log, exports);
 const entry: PrivateModule = {
     name: "audit",
-    state: implementation(log),
+    state: implementOntology(log),
     exports,
     receive: { accepted: "log", changed: "track" },
 };
@@ -82,7 +82,7 @@ const send = (actionType: string) =>
     });
 const app = (activity: PrivateModule = entry) =>
     build(
-        implementation(tickets, {
+        implementOntology(tickets, {
             actionTypes: {
                 submit: privateAction(
                     activity,
@@ -164,7 +164,7 @@ it.effect(
             ).toBe(true);
             expect(yield* Effect.isFailure(readObjects(client.backend, objectSubset("Entry")))).toBe(true);
             yield* TestClock.adjust(1);
-            yield* host.deploy("tickets", build(implementation(tickets)), issuer);
+            yield* host.deploy("tickets", build(implementOntology(tickets)), issuer);
             const reopened = yield* open;
             const approve = (id: string) =>
                 reopened.backend.applyAction({ id: "ok-" + id, name: "approve", parameters: { id } });
@@ -230,7 +230,7 @@ it.effect("a private rejection rolls back receipt, private edits and scheduled w
 it("rejects a handler which asks for a private continuation or a value of the wrong type before installation", ({
     expect,
 }) => {
-    const state = implementation(
+    const state = implementOntology(
         s.ontology({
             id: "audit",
             objectTypes: { Entry: s.objectType({ primaryKey: "id", properties: { id } }) },

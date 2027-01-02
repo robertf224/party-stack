@@ -5,6 +5,7 @@ import { validEgressSlot } from "../utils/handleTypes.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
 import { supportsCast } from "./conversions.js";
+import { regex } from "./regex.js";
 import { resolveQuerySource } from "./sources.js";
 import type {
     Expression,
@@ -480,6 +481,14 @@ export function analyzeQueryDocument(
                         issue("Membership requires a list operand.", path);
                     else if (list.kind === "list" && !same(list.value.elementType, item))
                         issue("Membership element types do not match.", path);
+                } else if (e.kind === "matches") {
+                    expect(left, "string", path);
+                    const pattern = e.value.right;
+                    try {
+                        regex(pattern.kind === "literal" ? pattern.value.value : undefined);
+                    } catch {
+                        issue("matches requires a valid literal RE2 pattern up to 4096 characters.", path);
+                    }
                 } else if (e.kind === "like" || e.kind === "ilike") {
                     expect(left, "string", path);
                     expect(right, "string", path);

@@ -1,12 +1,13 @@
 import { makeOntologyBackend, type ActionBinding } from "@party-stack/ontology-backend";
-import { schema as s, StringConstraint } from "@party-stack/ontology-spec";
+import { patternCheck } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
 import { exposeBinding } from "./authorization.js";
 import { failure, identity } from "./deployments.js";
 import type { Host } from "./host.js";
 
-const identifier = s.string({ constraint: StringConstraint.regex(/\S/.source) });
+const identifier = s.string({ checks: [patternCheck(/\S/.source)] });
 const target = {
     name: identifier,
     release: identifier,

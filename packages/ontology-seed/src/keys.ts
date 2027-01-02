@@ -1,3 +1,4 @@
+import { allowedValues, compileCheck, valueChecks, stringPattern } from "@party-stack/ontology-spec";
 import { Arbitrary, Effect, Schema } from "effect";
 import { invalid } from "./random.js";
 import type { TypeDef } from "@party-stack/ontology-spec";
@@ -124,24 +125,28 @@ export function keyGenerator(
     const path = name + "." + field;
     if (type.kind !== "string" && type.kind !== "integer")
         return invalid(path, "expected a string or integer primary key");
-    const constraint = type.kind === "string" ? type.value.constraint : undefined;
+    const members = allowedValues(type);
+    const pattern = type.kind === "string" ? stringPattern(type.value) : undefined;
+    const checks = type.value.checks?.map(compileCheck);
     if (keys) {
         if (keys.length !== count || new Set(keys).size !== count)
             return invalid(path, "expected exactly one distinct primary key per row");
-        const matches = constraint?.kind === "regex" ? new RegExp(constraint.value.regex) : undefined;
-        const allowed =
-            constraint?.kind === "enum" ? new Set(constraint.value.options.map((o) => o.value)) : undefined;
         for (const [i, key] of keys.entries()) {
             if (
-                type.kind === "integer"
+                (type.kind === "integer"
                     ? typeof key !== "number" || (key | 0) !== key
-                    : typeof key !== "string" ||
-                      (matches && !matches.test(key)) ||
-                      (allowed && !allowed.has(key))
+                    : typeof key !== "string") ||
+                checks?.some((c) => !c.passes({ value: key }))
             )
                 return invalid(path, "invalid primary key at index " + i);
         }
         return positions(keys, count);
+    }
+    if (members) {
+        const values = members.filter((value) => checks?.every((c) => c.passes({ value })));
+        if (count > values.length)
+            return invalid(path, "too few distinct enum values for " + count + " primary keys");
+        return positions(values, count);
     }
     if (type.kind === "integer")
         return {
@@ -149,14 +154,8 @@ export function keyGenerator(
             indexOf: (k) =>
                 typeof k === "number" && Number.isInteger(k) && k > 0 && k <= count ? k - 1 : -1,
         };
-    if (constraint?.kind === "enum") {
-        const values = [...new Set(constraint.value.options.map((o) => o.value))];
-        if (count > values.length)
-            return invalid(path, "too few distinct enum values for " + count + " primary keys");
-        return positions(values, count);
-    }
-    if (constraint?.kind === "regex") {
-        const indexed = format(constraint.value.regex);
+    if (pattern !== undefined) {
+        const indexed = format(pattern);
         if (!indexed) return invalid(path, "supply explicit keys for this primary key pattern");
         if (count > indexed.capacity)
             return invalid(path, "not enough distinct primary keys for this pattern");
@@ -183,13 +182,15 @@ export function keyGenerator(
  * use an unconstrained foreign key or the target's own key type, so they
  * keep direct index access independent of the size of the target table. */
 export function eligibleKeys(target: KeyPlan, value: TypeDef, hot?: number) {
-    const constraint = value.kind === "string" ? value.value.constraint : undefined;
-    const other = target.type.kind === "string" ? target.type.value.constraint : undefined;
+    const checks = valueChecks(value);
+    const members = allowedValues(value);
     const direct = { count: target.count, key: target.key, indexOf: target.indexOf, hot };
-    if (!constraint || constraint === other) return direct;
-    if (constraint.kind === "enum") {
+    if (!checks?.length || checks === valueChecks(target.type)) return direct;
+    const tests = checks.map(compileCheck);
+    const allowed = (value: Key) => tests.every((test) => test.passes({ value }));
+    if (members) {
         // A small enum can refer to keys near the end of a very large table.
-        const indices = [...new Set(constraint.value.options.map((v) => target.indexOf(v.value)))]
+        const indices = [...new Set(members.filter(allowed).map((v) => target.indexOf(v)))]
             .filter((i) => i >= 0)
             .sort((a, b) => a - b);
         return {
@@ -198,13 +199,11 @@ export function eligibleKeys(target: KeyPlan, value: TypeDef, hot?: number) {
             hot: hot === undefined ? undefined : indices.filter((index) => index < hot).length,
         };
     }
-    if (other?.kind === "regex" && other.value.regex === constraint.value.regex) return direct;
-    const pattern = new RegExp(constraint.value.regex);
     const keys: Key[] = [];
     let prefix = 0;
     for (let index = 0; index < target.count; index++) {
         const key = target.key(index);
-        if (typeof key !== "string" || !pattern.test(key)) continue;
+        if (!allowed(key)) continue;
         keys.push(key);
         if (hot && index < hot) prefix++;
     }

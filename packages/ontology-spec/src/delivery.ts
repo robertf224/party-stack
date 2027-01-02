@@ -24,6 +24,14 @@ export type Invocation =
           readonly parameters: RecordExpression;
       }
     | {
+          /** A list of independent requests with individual commitment, not a
+           * transaction. Only the authority may certify concurrent dispatch. */
+          readonly kind: "applyActions";
+          readonly action: string;
+          readonly parameters: Expression;
+          readonly concurrency: number;
+      }
+    | {
           readonly kind: "call";
           readonly function: string;
           readonly parameters: RecordExpression;
@@ -105,6 +113,27 @@ export function prepareInvocation(ir: OntologyIR, fields: FieldDef[], request: I
                 parameters: evaluate,
                 result: action.returnType ? name : undefined,
             };
+        }
+        case "applyActions": {
+            if (
+                !Number.isSafeInteger(request.concurrency) ||
+                request.concurrency < 1 ||
+                request.concurrency > 128
+            )
+                throw new TypeError("Action concurrency must be between 1 and 128.");
+            if (save !== undefined) throw new TypeError("A batch cannot bind a single receipt.");
+            const action = actionParameters(ir, request.action);
+            const { types, evaluate } = projection(
+                ir,
+                fields,
+                recordExpression({ items: request.parameters })
+            );
+            const type = types.get("items");
+            const list = type && resolveType(ir, type);
+            const item = list?.kind === "list" && resolveType(ir, list.value.elementType);
+            if (!item || item.kind !== "struct") throw new TypeError("Expected a list of action parameters.");
+            checkArguments(ir, action.parameters, new Map(item.value.fields.map((f) => [f.name, f.type])));
+            return { ...request, parameters: evaluate };
         }
         case "call": {
             const fn = ir.functions.find((f) => f.name === request.function);
@@ -229,6 +258,9 @@ export interface PrivateMessage {
     readonly parameters: Record<string, unknown>;
 }
 export interface PrivateReply {
+    /** Static domain rejection. An input must never reach public progress
+     * by masquerading as an error or a destination. */
+    readonly errorCode?: string;
     readonly subscription?: PrivateMessage;
     readonly metadata?: Record<string, unknown>;
     readonly result?: Record<string, unknown>;
@@ -273,6 +305,18 @@ export function preparePrivateActions(
                 return;
             }
             const fields = fieldsOf(e);
+            const rejection = fields.get("errorCode");
+            if (rejection) {
+                if (
+                    initial ||
+                    fields.size !== 1 ||
+                    rejection.kind !== "literal" ||
+                    typeof rejection.value.value !== "string" ||
+                    !rejection.value.value.trim()
+                )
+                    throw new TypeError("Expected a static action error code.");
+                return;
+            }
             const subscription = fields.get("subscription");
             if (subscription) {
                 const message = fieldsOf(subscription);

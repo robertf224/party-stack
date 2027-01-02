@@ -1,4 +1,4 @@
-import { adapter, implementation, provide, schema as s, proxy } from "@party-stack/ontology-spec";
+import { adapter, implementOntology, provide, schema as s, proxy } from "@party-stack/ontology-spec";
 import { createOntology, instantiate } from "@party-stack/ontology-spec/program";
 import { expect, test } from "vite-plus/test";
 import {
@@ -28,12 +28,12 @@ test("a dynamic module export accepts static or discovered schemas, while an act
         imports: { open, pinned, account: s.ontologyReference(empty) },
         build: ({ open, pinned, account }) => ({ open, pinned, account }),
     });
-    const defaults = { open: unknown, pinned: implementation(empty), account: adapter(empty, code) };
+    const defaults = { open: unknown, pinned: implementOntology(empty), account: adapter(empty, code) };
     expect(provide(inputs, defaults).open).toBeDefined();
     const ir = JSON.parse(JSON.stringify(inputs.ir));
     expect(ir.imports[0]).not.toHaveProperty("contract");
     expect(ir.imports[1].contract).toBe(contractId(empty));
-    expect(checkModuleInputs(ir, { ...defaults, open: implementation(directory) }).open).toBeDefined();
+    expect(checkModuleInputs(ir, { ...defaults, open: implementOntology(directory) }).open).toBeDefined();
     for (const patch of [
         { open: adapter("other", code) },
         { open: adapter("directory", { imports: { hidden: s.string() }, run: code }) },
@@ -42,7 +42,7 @@ test("a dynamic module export accepts static or discovered schemas, while an act
         { account: provide(proxy(empty), { upstream: unknown }) },
         { account: provide(proxy(empty), { upstream: open }) },
         { pinned: unknown },
-        { pinned: implementation(directory) },
+        { pinned: implementOntology(directory) },
     ])
         expect(() => checkModuleInputs(ir, { ...defaults, ...patch })).toThrow(/Incompatible/);
 });
@@ -63,8 +63,8 @@ test("proxying a discovered schema cannot satisfy an empty static contract", () 
             }),
         }),
     });
-    const consumer = implementation(app);
-    const requiresEmpty = implementation(app, { imports: { directory: empty } });
+    const consumer = implementOntology(app);
+    const requiresEmpty = implementOntology(app, { imports: { directory: empty } });
     const slot = module({ exports: { directory: s.ontologyReference() } });
     const dynamic = nodeContract(build(unknown)).id;
     expect(dynamic).not.toBe(contractId(empty));
@@ -78,7 +78,7 @@ test("proxying a discovered schema cannot satisfy an empty static contract", () 
         expect(linked.nodes[linked.root]!.imports.directory?.contract).toBe(dynamic);
         expect(() => build(provide(requiresEmpty, { directory }))).toThrow(/contract|match|signature/);
     }
-    expect(build(provide(requiresEmpty, { directory: implementation(empty) })).root).toBeDefined();
+    expect(build(provide(requiresEmpty, { directory: implementOntology(empty) })).root).toBeDefined();
 });
 
 test("optional and required input names agree across provision and instance allocation", () => {

@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { provide } from "@party-stack/ontology-spec";
-import { type StateActionContext, implementation, schema as s, egress } from "@party-stack/ontology-spec";
+import { type StateActionContext, implementOntology, schema as s, egress } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import {
     eq,
@@ -76,7 +76,7 @@ const graph = decodeGraph(
     encodeGraph(
         build(
             provide(
-                implementation(ir, {
+                implementOntology(ir, {
                     actionTypes: {
                         save: { javascript: "code", mode: "atomic", runAs: svc },
                         relay: {

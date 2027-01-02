@@ -2,6 +2,7 @@ import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
 import { castScalar } from "./conversions.js";
 import { likeTokens } from "./like.js";
+import { regex } from "./regex.js";
 import type { Expression } from "../ir/generated/types.js";
 import type { Uncertain } from "../utils/uncertain.js";
 
@@ -138,6 +139,7 @@ export function evaluateOperator(
         if (!Array.isArray(array)) throw new TypeError("Membership requires a list.");
         return certain(array.some((v) => equalValues(v, value)));
     }
+    if (kind === "matches") return certain(typeof a === "string" && regex(b).test(a));
     if (kind === "like" || kind === "ilike") return certain(matchPattern(a, b, kind === "ilike"));
     if (kind === "concat") {
         if (values.some((v) => typeof v !== "string"))

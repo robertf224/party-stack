@@ -36,6 +36,7 @@ export interface DeliveryState {
     readonly attempt: number;
     /** Only a confirmed operation can publish a result. */
     readonly result?: Values;
+    readonly errorCode?: string;
     readonly failure?: BackendErrorKind | "Timeout" | "ContractChanged" | "Unconfirmed";
     readonly deadline?: number;
 }
@@ -68,7 +69,18 @@ export type Definition = Destination & {
     contract: string;
 };
 type Progress = Partial<Pick<Run, "actionType">> &
-    Pick<Run, "submission" | "attempts" | "metadata" | "status" | "failure" | "deadline" | "id" | "result">;
+    Pick<
+        Run,
+        | "submission"
+        | "attempts"
+        | "metadata"
+        | "status"
+        | "failure"
+        | "errorCode"
+        | "deadline"
+        | "id"
+        | "result"
+    >;
 const finished = (run: Pick<Run, "status">) =>
     run.status === "completed" || run.status === "failed" || run.status === "uncertain";
 // The scheduled row is the only copy of the private continuation. Its
@@ -112,6 +124,7 @@ function expose(run: Run): DeliveryState {
         attempt,
         ...(result !== undefined && { result }),
         ...(failure && { failure }),
+        ...(run.errorCode && { errorCode: run.errorCode }),
         ...(!finished(run) && deadline !== undefined && { deadline }),
     };
 }
@@ -132,6 +145,7 @@ function progress(run: Progress, ms: number) {
         updatedAt,
         ...(done && { finishedAt: updatedAt }),
         ...(run.failure && { failure: run.failure }),
+        ...(run.errorCode && { errorCode: run.errorCode }),
         ...(!done &&
             status !== "running" &&
             status !== "pending" &&
@@ -529,7 +543,7 @@ export const deliveryStore = Effect.fn("Delivery.store")(function* (
         );
     return {
         due,
-        check: owner ? wakes.check : undefined,
+        check: wakes.check,
         recover,
         emit: (run: Run, offset: number, items: readonly unknown[]) => retain(run, { offset, items }),
         renew: (run: Run) => retain(run),

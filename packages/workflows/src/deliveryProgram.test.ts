@@ -1,9 +1,11 @@
 import { preparePrivateActions, inputPath, recordExpression } from "@party-stack/ontology-spec";
+import { Expression } from "@party-stack/ontology-spec";
 import * as s from "@party-stack/ontology-spec/author";
 import { eq } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { compileWorkflow, analyzeDelivery } from "./compiler.js";
 import { program as build } from "./deliveryProgram.js";
+import { programEffects } from "./effects.js";
 
 const ontology = s.ontology({
     id: "shipping",
@@ -597,4 +599,88 @@ test("snapshot internals cannot shadow declared arguments or later results", () 
     expect(() =>
         compileWorkflow(ontology, { ...definition, parameters: [...definition.parameters, savedField] })
     ).toThrow(/snapshot input/);
+});
+
+test("effects include control edges, receipt dependencies and declared errors in alternate arms", () => {
+    const source = build({
+        ontology,
+        parameters: { order: s.string() },
+        steps: ({ parameters, applyAction, caseWhen, fail, forEach, query }) => {
+            const reservation = applyAction("reserve", parameters);
+            caseWhen({ when: eq(reservation, "closed"), then: () => fail("Closed") });
+            forEach(
+                query.from({ p: "Package" }).select(({ p }) => ({ id: p.id })),
+                (row) => applyAction("ship", { box: row.id, reservation }),
+                { concurrency: 4 }
+            );
+        },
+    });
+    const schema = {
+        ...ontology,
+        actionTypes: ontology.actionTypes.map((action) =>
+            action.name === "ship"
+                ? { ...action, checks: [{ test: Expression.literal({ value: true }), code: "UnknownBox" }] }
+                : action
+        ),
+    };
+    const summary = programEffects(schema, source);
+    expect(summary.steps).toMatchObject([
+        { name: "$step0", kind: "applyAction", actionType: "reserve", dependencies: [] },
+        { name: "$step1", kind: "if", dependencies: ["$step0"], after: "$step2", otherwise: "$step3" },
+        { name: "$step2", kind: "fail", errorCode: "Closed" },
+        { name: "$step3", kind: "snapshot" },
+        {
+            name: "$step4",
+            kind: "applyActions",
+            dependencies: ["$step0", "$step3"],
+            actionType: "ship",
+            concurrency: 4,
+        },
+    ]);
+    expect(summary.errorCodes.sort()).toEqual(["Closed", "UnknownBox"]);
+    const compiled = compileWorkflow(ontology, source);
+    const { actions } = preparePrivateActions(ontology, compiled);
+    const first = actions.get("reserve_0")!;
+    const reject = first.onResult({ $step0: "closed" }).subscription!;
+    expect(actions.get(reject.actionType)!.onResult(reject.parameters)).toEqual({ errorCode: "Closed" });
+    expect(() =>
+        preparePrivateActions(ontology, {
+            ...compiled,
+            actions: {
+                ...compiled.actions,
+                reserve_0: {
+                    ...compiled.actions.reserve_0!,
+                    onResult: recordExpression({ errorCode: inputPath("$step0") }),
+                },
+            },
+        })
+    ).toThrow(/static action error/);
+});
+
+test("concurrency is explicit and only a single action body can opt in", () => {
+    const make = (concurrency: number, extra = false) =>
+        build({
+            ontology,
+            parameters: {},
+            steps: ({ query, forEach, applyAction, sleep }) => {
+                const rows = query
+                    .from({ p: "Package" })
+                    .select(({ p }) => ({ id: p.id, reservation: p.reservation }));
+                forEach(
+                    rows,
+                    (row) => {
+                        applyAction("ship", { box: row.id, reservation: row.reservation });
+                        if (extra) sleep(50);
+                    },
+                    { concurrency }
+                );
+            },
+        });
+    expect(() => make(2, true)).toThrow(/one applyAction/);
+    for (const n of [0, 1.5, 129]) expect(() => make(n)).toThrow(/concurrency/);
+    expect(programEffects(ontology, make(1, true)).steps.map((s) => s.kind)).toEqual([
+        "snapshot",
+        "applyAction",
+        "sleep",
+    ]);
 });

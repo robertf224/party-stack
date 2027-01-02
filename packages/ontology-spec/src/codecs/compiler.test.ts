@@ -1,7 +1,8 @@
 import { Result as EffectResult, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
-import { TypeDef as Type, Expression, StringConstraint } from "../ir/generated/builders.js";
+import { patternCheck } from "../ir/choices.js";
+import { TypeDef as Type, Expression } from "../ir/generated/builders.js";
 import { SourcedEgressReference } from "./codecs.js";
 import { compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 import { ExpressionSchema } from "./ir.js";
@@ -151,7 +152,7 @@ describe("runtime Effect schemas", () => {
         for (const type of [
             Type.reference({ name: "Missing" }),
             Type.objectReference({ objectType: "Missing" }),
-            Type.string({ constraint: StringConstraint.regex({ regex: "[" }) }),
+            Type.string({ checks: [patternCheck("[")] }),
         ])
             expect(() => compileEffectSchemas({ ...empty, types: [{ name: "Broken", type }] })).toThrow(
                 /Unknown ontology type|Cannot resolve primary key|regular expression/i

@@ -13,6 +13,8 @@ export interface OntologyDefinition {
             objectParameters?: Record<string, string>;
             /** SDK input convenience; persisted/protocol parameters remain handle-only. */
             inputParameters?: Record<string, unknown>;
+            /** Literal codes explicitly declared on action checks. */
+            errorCode?: string;
             returnType?: unknown;
         }
     >;
@@ -42,3 +44,10 @@ export type ParametersOf<
     M extends OntologyDefinition,
     N extends keyof M["actionTypes"],
 > = M["actionTypes"][N]["parameters"];
+
+/** Domain rejections are a subset of validation failures. Transport errors,
+ * missing inputs and provider diagnostics have their own open vocabulary. */
+export type ActionErrorCode<
+    M extends OntologyDefinition,
+    N extends keyof M["actionTypes"],
+> = M["actionTypes"][N] extends { errorCode: infer C extends string } ? C : never;

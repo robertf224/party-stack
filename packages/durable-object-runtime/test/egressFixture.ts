@@ -1,5 +1,5 @@
 import { provide } from "@party-stack/ontology-spec";
-import { egress, implementation, schema as s } from "@party-stack/ontology-spec";
+import { egress, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { createOntology, deriveEgress } from "@party-stack/ontology-spec/program";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { user, eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -73,7 +73,7 @@ export const api = { ...reader, policy: undefined };
 const query = queryBuilder<typeof reader.Type>().from({ c: "Account" });
 const external = queryBuilder<typeof inventory.Type>().from({ c: "Account" });
 export const handler = provide(
-    implementation(reader, {
+    implementOntology(reader, {
         imports,
         functions: {
             request: {

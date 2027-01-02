@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import {
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     provide,
     schema as s,
     type OntologyClient,

@@ -3,13 +3,13 @@ import { queryData, readObjects } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { deployFixture, ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
+import { stringChoices } from "@party-stack/ontology-spec";
 import {
     adapter,
     inputPath,
     schema as s,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     Type,
-    StringConstraint,
     type TypeDef,
     type OntologyIR,
     type OntologyReference,
@@ -1542,9 +1542,7 @@ test.each([8, 128])(
                                 name: "Status",
                                 id: "stored-state",
                                 type: Type.string({
-                                    constraint: StringConstraint.enum({
-                                        options: [{ value: "ok" }, { value: marker }],
-                                    }),
+                                    ...stringChoices([{ value: "ok" }, { value: marker }]),
                                 }),
                             },
                         ],

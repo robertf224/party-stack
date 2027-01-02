@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, FileSystem } from "effect";
@@ -12,7 +12,7 @@ it.live(
         Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem;
             const dataDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "ontology-hosting-sdk-" });
-            const graph = build(implementation(s.ontology({ id: "office" })));
+            const graph = build(implementOntology(s.ontology({ id: "office" })));
             const sessions = new Map([
                 ["ticket-a", "alice"],
                 ["ticket-b", "bob"],

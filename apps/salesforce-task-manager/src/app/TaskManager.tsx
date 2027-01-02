@@ -9,6 +9,7 @@ import {
 } from "@dnd-kit/core";
 import { createOntologyDevtoolsPlugin, ontologyDevtoolsTrigger } from "@party-stack/ontology-devtools";
 import { useLiveQuery } from "@party-stack/ontology-react";
+import { stringOptions } from "@party-stack/ontology/ir";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 import { use, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Temporal } from "temporal-polyfill";
@@ -643,10 +644,10 @@ function enumOptions(propertyName: string): Array<{ label: string; value: string
         ?.properties.find((candidate) => candidate.name === propertyName);
     const propertyType = property?.type as TypeDef | undefined;
     const type = propertyType?.kind === "optional" ? propertyType.value.type : propertyType;
-    if (type?.kind !== "string" || type.value.constraint?.kind !== "enum") {
+    if (type?.kind !== "string") {
         return [];
     }
-    return type.value.constraint.value.options.map((option) => ({
+    return (stringOptions(type.value) ?? []).map((option) => ({
         value: option.value,
         label: option.label ?? option.value,
     }));

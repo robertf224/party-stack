@@ -4,7 +4,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     owned,
     memory as volatileStorage,
     isolated,

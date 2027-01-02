@@ -1,7 +1,7 @@
 import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { schema as s } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
-import { adapter, egress, implementation, provide } from "@party-stack/ontology/module";
+import { adapter, egress, implementOntology, provide } from "@party-stack/ontology/module";
 import { Effect, Stream } from "effect";
 import { add } from "../temp/sum.wasm";
 
@@ -72,7 +72,7 @@ const files = queryBuilder<typeof app.Type>()
     .from({ doc: "Document" })
     .select(({ doc }) => ({ file: doc.file }));
 const api = provide(
-    implementation(app, {
+    implementOntology(app, {
         imports: { directory },
         actionTypes: {
             upload: {

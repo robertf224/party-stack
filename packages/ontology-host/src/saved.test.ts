@@ -3,7 +3,7 @@ import { readObjects } from "@party-stack/ontology-backend";
 import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { onEnter } from "@party-stack/ontology-spec";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { updateObject, subscribe, lookup, deleteObject } from "@party-stack/ontology-spec/program";
 import { and, eq, lte, now, queryBuilder, compileQuery } from "@party-stack/ontology-spec/query";
 import {
@@ -136,7 +136,7 @@ const q = queryBuilder<typeof hiring.Type>();
 const graph = decodeGraph(
     encodeGraph(
         build(
-            implementation(hiring, {
+            implementOntology(hiring, {
                 actionTypes: {
                     schedule: workflow(({ sleep, applyAction, parameters }) => {
                         sleep(150);

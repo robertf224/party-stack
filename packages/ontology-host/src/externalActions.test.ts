@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { supportsActionRetry } from "@party-stack/ontology-backend";
 import { deploy } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { eq, user, literal, sub, field, selectField } from "@party-stack/ontology-spec/query/ir";
 import { build, buildModule, decodeRelease, encodeRelease } from "@party-stack/ontology-storage/module";
 import { transactionMode } from "@party-stack/ontology-storage/tables";
@@ -46,7 +46,7 @@ const orders = s.ontology({
         ],
     },
 });
-const service = implementation(orders, {
+const service = implementOntology(orders, {
     actionTypes: { ship: { external: "carrier", version: "1" } },
 });
 const graph = build(service);

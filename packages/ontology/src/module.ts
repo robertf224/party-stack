@@ -15,7 +15,7 @@ export { ingressAccessModule, publishedIngress } from "./ingressAccess.js";
 /** Inline implementations are extracted by bundleDeployment at build time. */
 export const adapter: AdapterBuilder<BackendAdapter["open"]> = makeAdapterBuilder<BackendAdapter["open"]>();
 export {
-    implementation,
+    implementOntology,
     type ActionMode,
     type StateActionContext,
     type ActionTransaction,

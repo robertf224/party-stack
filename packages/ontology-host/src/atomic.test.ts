@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { exportedOntology, implementation, schema as s } from "@party-stack/ontology-spec";
+import { exportedOntology, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, deleteObject, lookup, updateObject } from "@party-stack/ontology-spec/program";
 import {
     and,
@@ -74,7 +74,7 @@ const ir = s.ontology({
         ],
     },
 });
-const app = implementation(ir, {
+const app = implementOntology(ir, {
     actionTypes: {
         start: workflow(({ atomic, parameters, sleep }) => {
             sleep(500);
@@ -173,7 +173,7 @@ it.effect("a later rejected creation rolls back the earlier update and records a
 
 it("rejects invalid edit targets, property types and effects while authoring", ({ expect }) => {
     expect(() =>
-        implementation(ir, {
+        implementOntology(ir, {
             actionTypes: {
                 start: workflow(({ atomic, parameters }) => {
                     // @ts-expect-error The key parameter carries its target type.
@@ -183,7 +183,7 @@ it("rejects invalid edit targets, property types and effects while authoring", (
         })
     ).toThrow(/Invalid atomic block/);
     expect(() =>
-        implementation(ir, {
+        implementOntology(ir, {
             actionTypes: {
                 start: workflow(({ atomic, parameters }) => {
                     // @ts-expect-error A scalar parameter does not identify an editable object.
@@ -193,7 +193,7 @@ it("rejects invalid edit targets, property types and effects while authoring", (
         })
     ).toThrow(/Invalid atomic block/);
     expect(() =>
-        implementation(ir, {
+        implementOntology(ir, {
             actionTypes: {
                 start: workflow(({ atomic, sleep }) => {
                     atomic(() => {
@@ -263,13 +263,13 @@ const exported = exportedOntology(reminders, selection);
 const schedule = programAction(
     {
         name: "reminders",
-        state: implementation(reminders),
+        state: implementOntology(reminders),
         exports: selection,
         receive: { accepted: "add", changed: "update" },
     },
     { receipt: "runId" }
 );
-const scheduled = implementation(ir, {
+const scheduled = implementOntology(ir, {
     actionTypes: {
         start: schedule(({ sleep, parameters, atomic }) => {
             sleep(500);

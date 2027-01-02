@@ -1,6 +1,6 @@
 import { policyView } from "@party-stack/ontology-backend/policy";
 import {
-    implementation,
+    implementOntology,
     schema as s,
     type Expression,
     type QuerySelection,
@@ -38,7 +38,7 @@ const grant = (where: Expression, columns = names, name = "tickets") =>
     });
 const release = (select: QuerySelection[], objectRid = rid) =>
     buildModule(
-        implementation(
+        implementOntology(
             s.ontology({
                 id: ontologyRid,
                 user: s.string(),

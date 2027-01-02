@@ -97,7 +97,9 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
     // dominates native startup. Reuse the decoded record for identical stored
     // data. Records are immutable values, so sharing one decoding is safe and
     // also lets per-definition signature caches recognize the same IR.
-    const decodeRecord = Schema.decodeUnknownSync(codec);
+    // An older record may contain a constraint the current runtime cannot
+    // interpret. Never strip it and restore coverage under a weaker schema.
+    const decodeRecord = Schema.decodeUnknownSync(codec, { onExcessProperty: "error" });
     const decoded = new Map<string, StoredReplicaPartition>();
     // Through the value codec: keys are ordered and dates, bigints, maps and sets are kept.
     const recordIdentity = Table.make<unknown>({ name: "record-identity" });

@@ -40,7 +40,7 @@ export interface PrivateSource {
 }
 
 declare const signature: unique symbol;
-/** Authoring only. implementation() supplies the declared action parameters
+/** Authoring only. implementOntology() supplies the declared action parameters
  * and lowers the body once. Only the verified actions travel with a release. */
 export interface PrivateImplementation<O extends OntologyDefinition, P, R, Targets = {}> {
     readonly compile: (ir: OntologyIR, action: OntologyIR["actionTypes"][number]) => PrivateSource;
@@ -91,6 +91,7 @@ export const deliveryFields = {
     wakeAt: s.optional(s.timestamp()),
     finishedAt: s.optional(s.timestamp()),
     failure: s.optional(s.string()),
+    errorCode: s.optional(s.string()),
 };
 
 // Validate the closed event shape at package time. A release cannot add a

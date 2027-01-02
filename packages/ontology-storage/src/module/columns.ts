@@ -1,3 +1,4 @@
+import { allowedValues } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { compiledModel } from "../ontology/model.js";
 import { indexKeys } from "../query/indexes.js";
@@ -10,8 +11,8 @@ type Scalar = "string" | "integer" | "double" | "boolean" | "date" | "timestamp"
 interface ValueDomain {
     readonly id: string;
     readonly name: string;
-    /** The portable string enum has exactly these members. Other constraints stay in the codec. */
-    readonly values?: readonly string[];
+    /** A necessary membership test. Additional predicates stay in the codec. */
+    readonly values?: readonly (string | number)[];
 }
 interface ColumnType {
     readonly kind: Scalar | "encoded";
@@ -84,11 +85,8 @@ function columnType(ir: OntologyIR, input: TypeDef, allowList = true): ColumnTyp
             case "string":
             case "float":
             case "double": {
-                if (domain && current.kind === "string" && current.value.constraint?.kind === "enum")
-                    domain = {
-                        ...domain,
-                        values: current.value.constraint.value.options.map((o) => o.value),
-                    };
+                const values = domain && allowedValues(current);
+                if (domain && values) domain = { ...domain, values };
                 return {
                     optional,
                     kind: current.kind === "float" ? "double" : current.kind,

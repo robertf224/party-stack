@@ -10,7 +10,7 @@ import {
     adapter,
     compose,
     owned,
-    implementation,
+    implementOntology,
     provide,
     schema as s,
     type EgressReference,
@@ -124,7 +124,7 @@ const workspaceModule = provide(
     owned(
         compose({
             id: "workspace",
-            imports: { connections, directory: implementation(directory) },
+            imports: { connections, directory: implementOntology(directory) },
         })
     ),
     { foundry: remote }

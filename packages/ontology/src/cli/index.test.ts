@@ -206,13 +206,13 @@ it("locks a complete application and deploys the verified graph across processes
             resolve(cwd, "src/ontology/module.ts"),
             [
                 'import {schema as s} from "@party-stack/ontology";',
-                'import {provide,implementation} from "@party-stack/ontology/module";',
+                'import {provide,implementOntology} from "@party-stack/ontology/module";',
                 'const invoices=s.ontology({id:"invoices"});',
-                'const billing=implementation(s.ontology({id:"billing"}),{version:"1.2.0",imports:{ledger:{ontology:invoices,range:"~2.1.0"}}});',
-                'const home=implementation(s.ontology({id:"home",description:' +
+                'const billing=implementOntology(s.ontology({id:"billing"}),{version:"1.2.0",imports:{ledger:{ontology:invoices,range:"~2.1.0"}}});',
+                'const home=implementOntology(s.ontology({id:"home",description:' +
                     JSON.stringify(label) +
                     '}),{imports:{billing:{ontology:billing.ontology,range:"^1.0.0"}}});',
-                "export default provide(home,{billing:provide(billing,{ledger:implementation(invoices,{version:" +
+                "export default provide(home,{billing:provide(billing,{ledger:implementOntology(invoices,{version:" +
                     JSON.stringify(version) +
                     "})})});",
             ].join("\n")
@@ -273,8 +273,8 @@ it("locks a complete application and deploys the verified graph across processes
         resolve(cwd, "src/ontology/module.ts"),
         [
             'import {schema as s} from "@party-stack/ontology";',
-            'import {implementation} from "@party-stack/ontology/module";',
-            'export default implementation(s.ontology({id:"home",description:"one"}));',
+            'import {implementOntology} from "@party-stack/ontology/module";',
+            'export default implementOntology(s.ontology({id:"home",description:"one"}));',
         ].join("\n")
     );
     await expect(build("single.json", "--frozen-lockfile")).rejects.toThrow("lockfile");

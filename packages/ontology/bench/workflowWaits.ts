@@ -3,7 +3,7 @@ import { readObjects } from "@party-stack/ontology-backend";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { activateModule, openModuleOutput } from "@party-stack/ontology-host/projection";
-import { schema as s, implementation } from "@party-stack/ontology-spec";
+import { schema as s, implementOntology } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Platform, Runtime, type MakeAlarm } from "@party-stack/runtime";
@@ -39,7 +39,7 @@ const ontology = s.ontology({
     },
 });
 const release = buildModule(
-    implementation(ontology, {
+    implementOntology(ontology, {
         actionTypes: {
             wait: workflow(({ parameters, query, waitFor }) => {
                 waitFor(

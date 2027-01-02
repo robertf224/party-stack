@@ -1,7 +1,7 @@
 import {
     schema as s,
     compose,
-    implementation,
+    implementOntology,
     owned,
     Type,
     type OntologyIR,
@@ -685,8 +685,8 @@ test("cold query indexes never hold backfill locks on two object types together"
 });
 
 test("one owned composition commits edits to both components and the receipt as one batch", async () => {
-    const counter = implementation({ ...ir, id: "counts", objectTypes: [ir.objectTypes[0]!] });
-    const ledger = implementation({
+    const counter = implementOntology({ ...ir, id: "counts", objectTypes: [ir.objectTypes[0]!] });
+    const ledger = implementOntology({
         ...ir,
         id: "ledger",
         objectTypes: [ir.objectTypes[1]!],

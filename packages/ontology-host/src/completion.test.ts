@@ -3,7 +3,7 @@ import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     exportedOntology,
-    implementation,
+    implementOntology,
     privateAction,
     recordExpression,
     schema as s,
@@ -69,13 +69,13 @@ const selection = { objectTypes: { Print: ["id", "status", "payload"] } };
 const output = exportedOntology(history, selection);
 const activity: PrivateModule = {
     name: "prints",
-    state: implementation(history),
+    state: implementOntology(history),
     exports: selection,
     receive: { accepted: "accept", changed: "progress", completed: "save" },
 };
 const print = programAction(activity, { receipt: "ticket" });
 const graph = build(
-    implementation(app, {
+    implementOntology(app, {
         actionTypes: {
             print: print(({ parameters, sleep, caseWhen }) => {
                 caseWhen(
@@ -155,7 +155,7 @@ it("checks each terminal projection against the private result, including an unc
 }) => {
     const output = recordExpression({ label: input("label") });
     const compile = (other?: typeof output, receiver = activity) => {
-        const impl = implementation(app, {
+        const impl = implementOntology(app, {
             actionTypes: {
                 print: privateAction(
                     receiver,
@@ -195,7 +195,7 @@ it("checks each terminal projection against the private result, including an unc
     expect(() => compile(output)).not.toThrow();
     const headless = s.ontology({ id: "audit", objectTypes: {} });
     expect(() =>
-        compile(output, { name: "audit", state: implementation(headless), receive: { completed: "save" } })
+        compile(output, { name: "audit", state: implementOntology(headless), receive: { completed: "save" } })
     ).toThrow(/requires a subscription owner/);
     for (const bad of [
         undefined,

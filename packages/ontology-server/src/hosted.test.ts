@@ -1,7 +1,7 @@
 import { objectExecutor, queryData, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
-import { adapter, implementation, provide, cachedProxy, schema as s } from "@party-stack/ontology-spec";
+import { adapter, implementOntology, provide, cachedProxy, schema as s } from "@party-stack/ontology-spec";
 import { selectField, field, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { build } from "@party-stack/ontology-storage/module";
@@ -26,7 +26,7 @@ const document = s.ontology({
         }),
     }),
 });
-const child = implementation(document);
+const child = implementOntology(document);
 const cache = provide(cachedProxy(document), { upstream: child });
 const runs = {
     select: [

@@ -299,11 +299,11 @@ uses. In this example `sweep` is a native action with no required parameters.
 
 ```ts
 import { foundryAutomateOntology } from "@party-stack/foundry-ontology/automate";
-import { implementation, onSchedule } from "@party-stack/ontology-spec";
+import { implementOntology, onSchedule } from "@party-stack/ontology-spec";
 import { buildModule } from "@party-stack/ontology-storage/module";
 
 const release = buildModule(
-    implementation(ontology, {
+    implementOntology(ontology, {
         objects: [
             {
                 ontology: foundryAutomateOntology,

@@ -1,21 +1,14 @@
 import { it } from "@effect/vitest";
-import {
-    schema as s,
-    Type,
-    StringConstraint,
-    validate,
-    type OntologyIR,
-    type TypeDef,
-} from "@party-stack/ontology-spec";
+import { stringChoices, patternCheck } from "@party-stack/ontology-spec";
+import { schema as s, Type, validate, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Effect, Schema } from "effect";
 import { expect, expectTypeOf, test } from "vitest";
 import { describeOntology, seedOntology, syntheticOntology, type SeedDescription } from "./index.js";
 
 const field = <N extends string, T extends TypeDef>(name: N, type: T) => ({ name, displayName: name, type });
-const pattern = (regex: string) => Type.string({ constraint: StringConstraint.regex({ regex }) });
-const tags = (...labels: string[]) =>
-    Type.string({ constraint: StringConstraint.enum({ options: labels.map((value) => ({ value })) }) });
+const pattern = (regex: string) => Type.string({ checks: [patternCheck(regex)] });
+const tags = (...labels: string[]) => Type.string({ ...stringChoices(labels.map((value) => ({ value }))) });
 const defaults = { version: 1, seed: 29, objects: {} } as const;
 
 test("synthetic data cannot stand in for an egress approval", () => {
@@ -31,9 +24,9 @@ test("synthetic data cannot stand in for an egress approval", () => {
 });
 
 const category = s.oneOf(["road", "river", "hill"]);
-const code = s.string({ constraint: StringConstraint.regex("^CASE-[A-Z]{2}\\d{5}$") });
+const code = s.string({ checks: [patternCheck("^CASE-[A-Z]{2}\\d{5}$")] });
 const extra = s.struct({
-    code: s.string({ constraint: StringConstraint.regex("^(red|green)-[a-z]{2,4}$") }),
+    code: s.string({ checks: [patternCheck("^(red|green)-[a-z]{2,4}$")] }),
     hint: s.optional(s.string({ suggestions: [{ value: "nearby" }] })),
     counts: s.map(s.integer(), s.oneOf(["yes", "no"])),
     point: s.geopoint(),

@@ -1,4 +1,5 @@
 import { validate, type OntologyIR } from "@party-stack/ontology";
+import { stringChoices, patternCheck } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vite-plus/test";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
@@ -305,15 +306,10 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            { value: "open", label: "Open" },
-                            { value: "closed", label: "Closed" },
-                        ],
-                    },
-                },
+                ...stringChoices([
+                    { value: "open", label: "Open" },
+                    { value: "closed", label: "Closed" },
+                ]),
             },
         });
     });
@@ -378,10 +374,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "regex",
-                            value: { regex: "^\\d{5}$" },
-                        },
+                        checks: [patternCheck("^\\d{5}$")],
                     },
                 },
             },
@@ -1204,15 +1197,10 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            { value: "US", label: "United States" },
-                            { value: "CA", label: "Canada" },
-                        ],
-                    },
-                },
+                ...stringChoices([
+                    { value: "US", label: "United States" },
+                    { value: "CA", label: "Canada" },
+                ]),
             },
         });
         expect(result.parameters[0]?.defaultValue).toEqual({
@@ -1340,17 +1328,12 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "enum",
-                            value: {
-                                options: [
-                                    {
-                                        value: "US",
-                                        label: "United States",
-                                    },
-                                ],
+                        ...stringChoices([
+                            {
+                                value: "US",
+                                label: "United States",
                             },
-                        },
+                        ]),
                     },
                 },
             },
@@ -1379,9 +1362,7 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
                 elementType: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "enum",
-                        },
+                        checks: [{ test: { kind: "in" } }],
                     },
                 },
             },
@@ -1404,10 +1385,7 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "regex",
-                    value: { regex: "^\\d{5}$" },
-                },
+                checks: [patternCheck("^\\d{5}$")],
             },
         });
     });
@@ -1442,17 +1420,12 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toMatchObject({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            {
-                                value: "public",
-                                label: "Public option",
-                            },
-                        ],
+                ...stringChoices([
+                    {
+                        value: "public",
+                        label: "Public option",
                     },
-                },
+                ]),
             },
         });
     });
@@ -1524,7 +1497,7 @@ describe("convertFoundryMetaActionType OMS struct field validations", () => {
                     value: {
                         type: {
                             kind: "string",
-                            value: { constraint: { kind: "enum", value: { options } } },
+                            value: { ...stringChoices(options) },
                         },
                     },
                 },
@@ -1566,7 +1539,7 @@ describe("convertFoundryMetaActionType OMS struct field validations", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: { kind: "regex", value: { regex: "^[A-Z]+$" } },
+                        checks: [patternCheck("^[A-Z]+$")],
                     },
                 },
             },

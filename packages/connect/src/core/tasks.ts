@@ -1,4 +1,4 @@
-import { implementation, onEnter, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, onEnter, schema as s } from "@party-stack/ontology-spec";
 import {
     createFor,
     deleteObject,
@@ -68,7 +68,7 @@ export const renewalTask = {
     id: "renew",
     work: onEnter(due, { actionType: "renewConnection", includeExisting: true, concurrency: 4 }),
 };
-export const renewals = implementation(privateInventory, {
+export const renewals = implementOntology(privateInventory, {
     indexes: ({ ordered }) => ({ renewals: ordered("OAuthConnection", (c) => [c.renewAt]) }),
     actionTypes: {
         renewConnection: workflow(({ parameters, applyAction }) => {

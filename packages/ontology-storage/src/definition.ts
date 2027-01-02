@@ -46,8 +46,12 @@ function canonicalType(type: TypeDef): TypeDef {
                     })),
                 },
             };
+        case "stream":
         case "list":
-            return { ...type, value: { ...type.value, elementType: canonicalType(type.value.elementType) } };
+            return {
+                ...type,
+                value: { ...type.value, elementType: canonicalType(type.value.elementType) },
+            } as TypeDef;
         case "map":
             return {
                 ...type,
@@ -160,26 +164,10 @@ const contractField = (field: FieldDef): unknown => ({
 });
 function contractType(type: TypeDef): unknown {
     switch (type.kind) {
-        case "string": {
-            const constraint = type.value.constraint;
-            return {
-                ...type,
-                value: {
-                    constraint:
-                        constraint?.kind === "enum"
-                            ? {
-                                  ...constraint,
-                                  value: {
-                                      ...constraint.value,
-                                      options: constraint.value.options.map((option) => ({
-                                          value: option.value,
-                                      })),
-                                  },
-                              }
-                            : constraint,
-                },
-            };
-        }
+        case "string":
+            // Suggestions are presentation. The predicate (including any
+            // literal membership set) is the portable contract.
+            return { ...type, value: defined({ checks: type.value.checks }) };
         case "struct":
             return { ...type, value: { ...type.value, fields: type.value.fields.map(contractField) } };
         case "union":
@@ -193,6 +181,7 @@ function contractType(type: TypeDef): unknown {
                     })),
                 },
             };
+        case "stream":
         case "list":
             return { ...type, value: { ...type.value, elementType: contractType(type.value.elementType) } };
         case "map":

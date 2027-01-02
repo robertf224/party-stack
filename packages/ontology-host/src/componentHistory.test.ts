@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { prepareOwnedUpgrade } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { schema as s, owned, compose, implementation } from "@party-stack/ontology-spec";
+import { schema as s, owned, compose, implementOntology } from "@party-stack/ontology-spec";
 import { updateObject, deleteObject } from "@party-stack/ontology-spec/program";
 import { cast } from "@party-stack/ontology-spec/query";
 import {
@@ -32,7 +32,7 @@ const ranked = s.ontology({
         Score: s.objectType({ primaryKey: "id", properties: { id: s.string(), points: s.integer() } }),
     },
 });
-const levels = implementation(
+const levels = implementOntology(
     s.ontology({
         id: "levels",
         objectTypes: {
@@ -40,8 +40,8 @@ const levels = implementation(
         },
     })
 );
-const first = implementation(scores);
-const updated = implementation(ranked, {
+const first = implementOntology(scores);
+const updated = implementOntology(ranked, {
     migrations: [
         generateMigration(first, ranked, {
             objects: { Score: (r) => ({ ...r, points: cast(r.points, "integer") }) },
@@ -82,7 +82,7 @@ it.effect(
         }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
 );
 
-const configured = implementation(scores, { objects: { Score: [{ id: "one", points: "31" }] } });
+const configured = implementOntology(scores, { objects: { Score: [{ id: "one", points: "31" }] } });
 const nextScore = s.ontology({
     id: "game",
     objectTypes: {
@@ -104,7 +104,7 @@ const nextScore = s.ontology({
     }),
 });
 const scoreRelease = (points?: number) =>
-    implementation(nextScore, {
+    implementOntology(nextScore, {
         migrations: [
             generateMigration(first, nextScore, {
                 objects: { Score: (r) => ({ ...r, points: cast(r.points, "integer") }) },

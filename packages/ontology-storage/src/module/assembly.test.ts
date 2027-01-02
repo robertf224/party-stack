@@ -1,5 +1,5 @@
 import {
-    implementation,
+    implementOntology,
     adapter,
     moduleReference,
     proxy,
@@ -38,7 +38,7 @@ const accounts = s.ontology({
         Group: s.objectType({ primaryKey: "id", properties: { id: s.integer(), title: s.string() } }),
     },
 });
-const directory = implementation(accounts, { version: "1.2.3" });
+const directory = implementOntology(accounts, { version: "1.2.3" });
 const classification = s.reference({ Role: s.oneOf(["author", "viewer"]) }, "Role");
 const user = s.struct({ group: s.objectReference("Group", "integer"), role: classification });
 const definition = mod({
@@ -216,7 +216,7 @@ test("reject incompatible values, resources and forged installation descriptors"
         { administrator: { group: "0", role: "viewer" } },
         { administrator: { group: 0, role: "owner" } },
         { administrator: { ...inputs.administrator, unsafe: true } },
-        { directory: implementation(s.ontology({ id: "directory" })) },
+        { directory: implementOntology(s.ontology({ id: "directory" })) },
         { model: { egress: "foo" } },
         { undeclared: true },
         { retries: undefined },
@@ -270,7 +270,7 @@ test("reject incompatible values, resources and forged installation descriptors"
 test("typed public exports are checked in both directions, including the untyped JavaScript boundary", () => {
     const fn = mod({
         exports: { directory: accounts },
-        build: () => ({ directory: implementation(s.ontology({ id: "directory" })) }),
+        build: () => ({ directory: implementOntology(s.ontology({ id: "directory" })) }),
     });
     expect(() => provide(fn)).toThrow(/Incompatible module output/);
     const wrong = mod({ exports: { answer: s.integer() }, build: () => ({ answer: 1.1 }) });
@@ -300,7 +300,7 @@ test("a registry can inspect and install a published implementation with no acce
         actionTypes: { save: s.actionType({ parameters: {} }) },
     });
     const module = provide(
-        implementation(app, {
+        implementOntology(app, {
             imports: { directory: { ontology: accounts, range: "^1" } },
             functions: {
                 time: {
@@ -334,7 +334,7 @@ test("a registry can inspect and install a published implementation with no acce
     const providers = {
         ...bindings,
         directory,
-        room: implementation(s.ontology({ id: "room" })),
+        room: implementOntology(s.ontology({ id: "room" })),
         profile: egressAuthority("https://people.example"),
     };
     const plain = JSON.parse(JSON.stringify(shape)) as ModuleInterface;
@@ -342,12 +342,12 @@ test("a registry can inspect and install a published implementation with no acce
     expect(() =>
         checkModuleInputs(plain, { ...providers, profile: egress("https://people.example") })
     ).toThrow(/authority/);
-    const incompatible = { ...providers, directory: implementation(accounts, { version: "2.0.0" }) };
+    const incompatible = { ...providers, directory: implementOntology(accounts, { version: "2.0.0" }) };
     expect(() => checkModuleInputs(plain, incompatible)).toThrow(/version/);
-    expect(() => build(provide(implementation({ release }), incompatible))).toThrow(/version/);
+    expect(() => build(provide(implementOntology({ release }), incompatible))).toThrow(/version/);
     expect(() => checkModuleInputs(plain, { ...providers, room: directory })).toThrow(/Incompatible/);
     expect(() => checkModuleInputs(plain, { ...providers, remote: directory })).toThrow(/egress/);
-    expect(build(provide(implementation({ release }), providers)).nodes).toBeDefined();
+    expect(build(provide(implementOntology({ release }), providers)).nodes).toBeDefined();
 });
 test("snapshot values before validating them and preserve shared resources", () => {
     let i = 0;
@@ -424,7 +424,7 @@ test("module imports can be filled by a package or deferred until an action choo
                     }),
                 }),
             });
-            return { app: provide(implementation(app), { directory }) };
+            return { app: provide(implementOntology(app), { directory }) };
         },
     });
     expect(catalog.ir.imports[0]?.module).toEqual(source.signature);
@@ -452,10 +452,10 @@ test("module imports can be filled by a package or deferred until an action choo
 
 test("late module imports must be reached through an authorized reference and cannot change the reviewed signature", () => {
     const provider = mod({ exports: { ontology: accounts } });
-    const service = implementation(s.ontology({ id: "fixed" }), { imports: { directory: accounts } });
+    const service = implementOntology(s.ontology({ id: "fixed" }), { imports: { directory: accounts } });
     expect(() => build(provide(service, { directory: provider }))).toThrow(/below a reference/);
 
-    const app = implementation(
+    const app = implementOntology(
         s.ontology({
             id: "contacts",
             objectTypes: {
@@ -522,7 +522,7 @@ test("one signature supplies typed named outputs and retains their identities wh
             }),
         }),
     });
-    const consumer = implementation(app);
+    const consumer = implementOntology(app);
     const graph = build(provide(consumer, { ...crm.exports }));
     expect(build(provide(consumer, reordered.exports), { lock: lockfile(graph) })).toEqual(graph);
     const root = graph.nodes[graph.root]!;

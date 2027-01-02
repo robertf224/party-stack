@@ -12,7 +12,11 @@ import {
     projectBackendError,
     schemaValidationIssues,
 } from "@party-stack/ontology-backend";
-import { resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
+import {
+    preflightInputs,
+    resolveReadActionParameters,
+    validateActionSubmission,
+} from "@party-stack/ontology-backend/actions";
 import {
     liveProjection,
     maintainProjectedQuery,
@@ -616,37 +620,14 @@ const project = Effect.fnUntraced(function* (
                         : yield* withRead(
                               Effect.fnUntraced(function* (source) {
                                   const result = yield* authorized(source, request.name, request.parameters);
-                                  const parsed = yield* Schema.decodeUnknownEffect(
-                                      Schema.toEncoded(schemas.actionParameterSchemas[request.name]!),
-                                      { onExcessProperty: "error" }
-                                  )(result.parameters).pipe(
-                                      Effect.mapError(
-                                          (error) =>
-                                              new BackendError({
-                                                  operation: "applyAction",
-                                                  kind: "ValidationFailed",
-                                                  message: "Action parameters do not match their definition.",
-                                                  issues: schemaValidationIssues(error),
-                                                  retryable: false,
-                                                  actionOutcome: "not-committed",
-                                              })
-                                      )
-                                  );
-                                  const issues = yield* actionReferenceIssues(
-                                      boundIr,
-                                      boundIr.actionTypes.find((a) => a.name === request.name)!.parameters,
-                                      parsed,
-                                      result.read
-                                  );
-                                  if (issues.length)
-                                      return yield* new BackendError({
-                                          operation: "applyAction",
-                                          kind: "ValidationFailed",
-                                          message: "Submission failed validation.",
-                                          issues,
-                                          retryable: false,
-                                          actionOutcome: "not-committed",
-                                      });
+                                  const parsed = yield* validateActionSubmission({
+                                      ir: boundIr,
+                                      action: boundIr.actionTypes.find((a) => a.name === request.name)!,
+                                      schemas,
+                                      read: result.read,
+                                      context,
+                                      request: { ...request, parameters: result.parameters },
+                                  });
                                   if (!permitted(result.check)) return yield* unavailable("applyAction");
                                   return parsed;
                               })
@@ -711,12 +692,14 @@ const project = Effect.fnUntraced(function* (
                                 projection,
                                 name
                             );
-                        const refs = yield* actionReferenceIssues(
-                            boundIr,
-                            fields,
-                            parsed.success,
-                            result.read
-                        );
+                        const refs = [
+                            ...schemas.submissionIssues(
+                                name,
+                                parsed.success,
+                                preflightInputs(fields, parsed.success)
+                            ),
+                            ...(yield* actionReferenceIssues(boundIr, fields, parsed.success, result.read)),
+                        ];
                         if (refs.length)
                             return projectValidationReport(
                                 { certain: true, value: { kind: "err", value: refs } },

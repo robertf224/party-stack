@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { compose, implementation, owned, schema as s } from "@party-stack/ontology-spec";
+import { compose, implementOntology, owned, schema as s } from "@party-stack/ontology-spec";
 import { cast } from "@party-stack/ontology-spec/query";
 import { Effect, Exit } from "effect";
 import { expect, test } from "vitest";
@@ -43,10 +43,10 @@ const measured = s.ontology({
         Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), size: s.integer() } }),
     },
 });
-const oldTasks = implementation(tasks, { revision: "v1" });
-const oldNotes = implementation(notes, { revision: "v1" });
+const oldTasks = implementOntology(tasks, { revision: "v1" });
+const oldNotes = implementOntology(notes, { revision: "v1" });
 // Local operation IDs, just like revision names, may coincide.
-const newTasks = implementation(ranked, {
+const newTasks = implementOntology(ranked, {
     revision: "v2",
     migrations: [
         {
@@ -58,7 +58,7 @@ const newTasks = implementation(ranked, {
         },
     ],
 });
-const newNotes = implementation(measured, {
+const newNotes = implementOntology(measured, {
     revision: "v2",
     migrations: [
         {

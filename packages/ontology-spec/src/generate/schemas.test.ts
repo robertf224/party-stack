@@ -6,12 +6,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatGeneratedFile, projectFormatter } from "../cli/format.js";
-import {
-    TypeDef as Type,
-    StringConstraint,
-    AttachmentContentConstraint,
-    Expression,
-} from "../ir/generated/builders.js";
+import { stringChoices, patternCheck } from "../ir/choices.js";
+import { TypeDef as Type, AttachmentContentConstraint, Expression } from "../ir/generated/builders.js";
 import selfSchema from "../ir/schema.js";
 import { generateOntology } from "./ontology.js";
 import { generateEffectSchemas } from "./schemas.js";
@@ -111,9 +107,7 @@ describe("Effect schema generation", () => {
                 {
                     name: "Status",
                     type: Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [{ value: "open" }, { value: 'closed"\\\n' }],
-                        }),
+                        ...stringChoices([{ value: "open" }, { value: 'closed"\\\n' }]),
                     }),
                 },
             ],
@@ -127,10 +121,7 @@ describe("Effect schema generation", () => {
                         field("id", Type.integer({})),
                         field("parent", Type.objectReference({ objectType: "Entry" })),
                         field("status", Type.reference({ name: "Status" })),
-                        field(
-                            "name",
-                            Type.string({ constraint: StringConstraint.regex({ regex: "^[a-z]+$" }) })
-                        ),
+                        field("name", Type.string({ checks: [patternCheck("^[a-z]+$")] })),
                         field("createdAt", Type.timestamp({})),
                         field("dates", Type.map({ keyType: Type.string({}), valueType: Type.date({}) })),
                         field("tree", Type.reference({ name: "Node" })),
@@ -374,7 +365,7 @@ describe("Effect schema generation", () => {
                 types: [
                     {
                         name: "Bad",
-                        type: Type.string({ constraint: StringConstraint.regex({ regex: "[" }) }),
+                        type: Type.string({ checks: [patternCheck("[")] }),
                     },
                 ],
             })
@@ -410,6 +401,13 @@ it("generates the author's complete model in both directions, including links an
         import { namedSchemas } from "./effect.js";
         import assert from "node:assert/strict";
         type Authored = typeof board.Type;
+        import type { ActionTransaction } from "@party-stack/ontology-spec";
+        async function unprojected(tx: ActionTransaction<Authored>, generated: ActionTransaction<Pulled>) {
+            const first: string = (await tx.get("Task", 1))!.status;
+            const second: number = (await generated.query("Task", {}))[0].priority;
+            // @ts-expect-error unprojected rows retain optional properties
+            const thumbnail: object = (await generated.get("Task", 1))!.thumbnail;
+        }
         type Id = Authored["objectTypes"]["User"]["properties"]["id"];
         const parse = Schema.decodeUnknownSync(namedSchemas.UserId);
         const user: Id = parse("user-12");
@@ -442,5 +440,34 @@ it("generates the author's complete model in both directions, including links an
         // @ts-expect-error replacing the key must violate the generated contract
         type WrongKey = Check<{primaryKey:"id",properties:{key:number}}, Pulled["objectTypes"]["Unlinked"]>;
     `
+    );
+});
+
+it("agrees on the minimum transaction projection across branches and extra action grants", async () => {
+    const { issues } = await import("./parityFixture.js");
+    await checkGenerated(
+        issues,
+        `
+        import type { ActionTransaction } from "@party-stack/ontology-spec";
+        import type { issues } from "../../lib/generate/parityFixture.js";
+        import type { GeneratedOntology as Pulled } from "./types.js";
+        type Authored = typeof issues.Type;
+        type Check<A extends B, B> = A;
+        type ToGenerated = Check<Authored, Pulled>;
+        type ToAuthored = Check<Pulled, Authored>;
+        async function projected(tx: ActionTransaction<Authored>, generated: ActionTransaction<Pulled>) {
+            const row = await tx.get("Issue", 1);
+            if (!row) return;
+            const key: number = row.id;
+            const title: string = row.title;
+            const other: string = (await generated.query("Issue", {}))[0].title;
+            // @ts-expect-error optional even when granted
+            const note: string = row.note;
+            // @ts-expect-error one branch hides this field
+            const secret: string = row.secret;
+            // @ts-expect-error an additional action grant exposes rows without the owner
+            const owner: string = (await generated.get("Issue", 1))!.owner;
+        }
+        `
     );
 });

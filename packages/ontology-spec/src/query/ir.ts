@@ -6,7 +6,6 @@ import type {
     Query,
     Subset,
     QuerySource,
-    QuerySelection,
     QueryFieldSelection,
     SelectCaseSelection,
     TimeBucketExpression,
@@ -58,8 +57,8 @@ export const context = (name: string, ...path: string[]): Expression => {
 /** Follow a declared link from an ancestor query row. */
 export const related = (source: Expression, link: string): QuerySource => ({ related: { source, link } });
 /** Reference the value of a local binding in an expression. */
-export const local = (name: string): Expression => IRExpression.localReference({ name });
-export const field = (name: string, ...path: string[]): Expression =>
+export const local = <N extends string>(name: N) => IRExpression.localReference({ name });
+export const field = <N extends string, const Path extends string[]>(name: N, ...path: Path) =>
     IRExpression.getAt({ source: local(name), path });
 
 const binary =
@@ -76,6 +75,7 @@ const binary =
             | "elementAt"
             | "like"
             | "ilike"
+            | "matches"
             | "add"
             | "subtract"
             | "multiply"
@@ -95,6 +95,7 @@ export const contains = binary("contains");
 export const elementAt = binary("elementAt");
 export const like = binary("like");
 export const ilike = binary("ilike");
+export const matches = binary("matches");
 export const add = binary("add");
 export const subtract = binary("subtract");
 export const multiply = binary("multiply");
@@ -150,14 +151,14 @@ export const timeBucket = (
     options: Omit<TimeBucketExpression, "expression">
 ): Expression => IRExpression.timeBucket({ expression, ...options });
 
-export const selectField = (
+export const selectField = <const E extends Expression>(
     name: string,
-    expression: Expression,
+    expression: E,
     options?: { ensureContent?: boolean }
-): QuerySelection => IRQuerySelection.field({ name, expression, ...options });
-export const sub = (name: string, query: Query, cardinality: "one" | "many" = "many"): QuerySelection =>
+) => IRQuerySelection.field({ name, expression, ...options });
+export const sub = <const Q extends Query>(name: string, query: Q, cardinality: "one" | "many" = "many") =>
     IRQuerySelection.sub({ name, query, cardinality });
-export const selectCase = (options: SelectCaseSelection): QuerySelection =>
+export const selectCase = <const C extends SelectCaseSelection>(options: C) =>
     IRQuerySelection.selectCase(options);
 
 export { validateQueryDocument, selectedProperty } from "./validate.js";
@@ -166,6 +167,7 @@ export { equalValues, compareValues, evaluateOperator, matchPattern, booleanValu
 export { escapeLike, likePrefix, likeTokens, type LikeToken } from "./like.js";
 
 export { validatePolicy } from "./policy.js";
+export { policyProperties, actionReadProperties } from "./visibility.js";
 
 export { resolveQuerySource, resolveQuerySources, type QuerySourceMapping } from "./sources.js";
 

@@ -239,6 +239,13 @@ const pattern =
 export const like = pattern("like");
 /** `like`, comparing lowercased. */
 export const ilike = pattern("ilike");
+/** Search a string with a literal RE2 pattern. Anchor with ^ and $ for a full match. */
+export function matches<S extends ExprScope, I>(
+    value: Expr<string | Nullish, S, I>,
+    pattern: string
+): Expr<boolean, S, I> {
+    return expr(IRExpression.matches({ left: irOf(value), right: lower(pattern) }), value);
+}
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E
 ): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>

@@ -1,8 +1,8 @@
 export {
     Type,
+    stringOptions,
     Expression,
     ObjectEdit,
     QuerySelection,
-    StringConstraint,
     AttachmentContentConstraint,
 } from "@party-stack/ontology-spec";

@@ -1,3 +1,4 @@
+import { stringChoices } from "@party-stack/ontology-spec";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import { planDefinitionReset } from "./reset.js";
@@ -5,7 +6,7 @@ import { planDefinitionReset } from "./reset.js";
 const status = (options: readonly string[]) => ({
     name: "Status",
     type: Type.string({
-        constraint: { kind: "enum", value: { options: options.map((value) => ({ value })) } },
+        ...stringChoices(options.map((value) => ({ value }))),
     }),
 });
 const objectType = (name: string, properties: OntologyIR["objectTypes"][number]["properties"]) => ({

@@ -16,12 +16,12 @@ test("publishing is retryable, rejects conflicting revisions and never exposes a
         yield* host.deploy("store", build(publisher));
         const binding = yield* host.bind("store", catalog);
         const { backend } = yield* binding.get({});
-        const stage = (id: string, version: number, blob: Blob) => {
+        const stage = (id: string, version: number, blob: Blob, app = "guide") => {
             const archive = { id: "source-" + id };
             return backend.applyAction({
                 id: "stage-" + id,
                 name: "stage",
-                parameters: { id, app: "guide", version, archive, contract: "" },
+                parameters: { id, app, version, archive, contract: "" },
                 attachmentUploads: [{ attachment: archive, blob }],
             });
         };
@@ -38,6 +38,23 @@ test("publishing is retryable, rejects conflicting revisions and never exposes a
                     packageWebApp({ html: "<body>guide</body>", styles: "body{color:blue}", script })
                 ),
             ]);
+
+        for (const [app, version, code] of [
+            ["../outside", 1, "invalidAppId"],
+            ["Guide", 1, "invalidAppId"],
+            ["a".repeat(65), 1, "invalidAppId"],
+            ["guide", 0, "invalidVersion"],
+        ] as const) {
+            const result = yield* Effect.result(
+                stage("invalid-" + app.length + version, version, zip(""), app)
+            );
+            expect(result).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "ValidationFailed", issues: [{ code }] },
+            });
+        }
+        expect(yield* rows("Upload")).toHaveLength(0);
+        expect((yield* Effect.result(publish("missing")))._tag).toBe("Failure");
 
         yield* stage("broken", 1, new Blob(["invalid archive"]));
         expect((yield* Effect.result(publish("broken")))._tag).toBe("Failure");

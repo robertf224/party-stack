@@ -5,7 +5,8 @@ import {
     type EgressHandler,
     type ReleaseManifest,
 } from "@party-stack/ontology-spec";
-import { handlerIdentity, handleTypes, userObjectName } from "@party-stack/ontology-spec/utils";
+import { actionReadProperties } from "@party-stack/ontology-spec/query/ir";
+import { handlerIdentity, handleTypes, resolveType, userObjectName } from "@party-stack/ontology-spec/utils";
 import { QuerySchema, withObjectSources } from "@party-stack/ontology-storage";
 import {
     attachmentReadCommand,
@@ -193,6 +194,31 @@ export function statefulAction(
     };
 }
 
+// Handlers are typed against their owner. A composed authority or external
+// policy can further restrict the view. Never fill a redaction from raw
+// storage or send a partial row to code that expects a complete one.
+const requiredReads = new WeakMap<ReleaseManifest["ontology"], Map<string, string[]>>();
+function requiredProperties(ir: ReleaseManifest["ontology"]) {
+    const known = requiredReads.get(ir);
+    if (known) return known;
+    const visible = actionReadProperties(ir);
+    const fields = new Map(
+        ir.objectTypes.map((object) => {
+            const granted = visible.get(object.name);
+            return [
+                object.name,
+                object.properties
+                    .filter(
+                        (field) => granted?.has(field.name) && resolveType(ir, field.type).kind !== "optional"
+                    )
+                    .map((field) => field.name),
+            ];
+        })
+    );
+    requiredReads.set(ir, fields);
+    return fields;
+}
+
 function operation(
     manifest: ReleaseManifest,
     owner: ReturnType<typeof stateOwner>,
@@ -207,6 +233,9 @@ function operation(
 ) {
     const ir = manifest.ontology;
     const inputs = actionType === undefined ? undefined : actionInputs(manifest, actionType, owner.id);
+    const source =
+        Object.values(manifest.components ?? {}).find((p) => p.ontology.id === owner.id)?.ontology ?? ir;
+    const required = actionType === undefined ? undefined : requiredProperties(source);
     const objects = new Map(owner.objectTypes.map((o) => [o.name, o]));
     const named = new Map(ir.types.map((t) => [t.name, t.type]));
     const handles = new Map(
@@ -313,13 +342,20 @@ function operation(
                 : row;
         const select = Effect.fnUntraced(function* (view: OwnedReadTransaction, req: typeof read.Type) {
             if (!objects.has(req.type)) return yield* denied();
+            const fields = required?.get(req.type);
+            const incomplete = (row: Fields) =>
+                fields?.some((field) => !Object.hasOwn(row, field) || row[field] === undefined);
             if ("key" in req) {
                 const row = yield* view.get(req.type, req.key);
+                if (row && incomplete(row)) return yield* denied();
                 remember(req.type, row);
                 return row && locate(req.type, row);
             }
             const rows = yield* view.loadSubset(req.type, req.query);
-            for (const row of rows) remember(req.type, row.value);
+            for (const row of rows) {
+                if (incomplete(row.value)) return yield* denied();
+                remember(req.type, row.value);
+            }
             return rows.map((r) => locate(req.type, r.value));
         });
         const changed = Effect.fnUntraced(function* (view: OwnedReadTransaction, reads: typeof readSet.Type) {

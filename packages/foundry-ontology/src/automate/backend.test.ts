@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { implementation, schema as s, onSchedule, onEnter } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s, onSchedule, onEnter } from "@party-stack/ontology-spec";
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { buildModule } from "@party-stack/ontology-storage/module";
@@ -61,7 +61,7 @@ const definition = onSchedule(
 const title = "Cleanup";
 const request = { id: "call", name: "createAutomation", parameters: { title, definition } };
 const release = buildModule(
-    implementation(app, {
+    implementOntology(app, {
         objects: [
             {
                 ontology: foundryAutomateOntology,

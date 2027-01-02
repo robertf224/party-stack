@@ -43,19 +43,6 @@ export const QuerySelection = {
     ) => ({ kind: "selectCase" as const, value }),
 };
 
-export type StringConstraint = t.StringConstraint;
-
-export const StringConstraint = {
-    enum: singleVariant<"enum", "options", Extract<t.StringConstraint, { kind: "enum" }>["value"]>(
-        "enum",
-        "options"
-    ),
-    regex: singleVariant<"regex", "regex", Extract<t.StringConstraint, { kind: "regex" }>["value"]>(
-        "regex",
-        "regex"
-    ),
-};
-
 export type TypeDef = t.TypeDef;
 
 export const TypeDef = {
@@ -230,6 +217,10 @@ export const Expression = {
     }),
     ilike: <const Value extends Extract<t.Expression, { kind: "ilike" }>["value"]>(value: Value) => ({
         kind: "ilike" as const,
+        value,
+    }),
+    matches: <const Value extends Extract<t.Expression, { kind: "matches" }>["value"]>(value: Value) => ({
+        kind: "matches" as const,
         value,
     }),
     add: <const Value extends Extract<t.Expression, { kind: "add" }>["value"]>(value: Value) => ({

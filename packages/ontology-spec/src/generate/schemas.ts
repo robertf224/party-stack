@@ -1,3 +1,5 @@
+import { compileCheck } from "../checks.js";
+import { valueChecks, allowedValues } from "../ir/choices.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
 import { modelNames } from "./utils/modelNames.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -33,19 +35,18 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
     };
 
     const render = (type: TypeDef, references: ReadonlySet<string> = new Set()): string => {
+        const members = allowedValues(type);
+        let schema = members ? "__Schema.Literals(" + literal(members) + ")" : base(type, references);
+        for (const check of valueChecks(type) ?? []) {
+            compileCheck(check);
+            schema += ".check(__Values.valueCheck(JSON.parse(" + literal(literal(check)) + ")))";
+        }
+        return schema;
+    };
+    const base = (type: TypeDef, references: ReadonlySet<string>): string => {
         switch (type.kind) {
-            case "string": {
-                const constraint = type.value.constraint;
-                if (constraint?.kind === "enum") {
-                    return `__Schema.Literals(${literal(constraint.value.options.map((option) => option.value))})`;
-                }
-                if (constraint?.kind === "regex") {
-                    // Validate the pattern during codegen; quote its source instead of interpolating regex syntax.
-                    new RegExp(constraint.value.regex);
-                    return `__Schema.String.check(__Schema.isPattern(new RegExp(${literal(constraint.value.regex)})))`;
-                }
+            case "string":
                 return "__Schema.String";
-            }
             case "boolean":
                 return "__Schema.Boolean";
             case "integer":

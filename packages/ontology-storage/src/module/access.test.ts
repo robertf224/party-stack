@@ -1,17 +1,10 @@
 import { ok, equal, deepStrictEqual } from "node:assert/strict";
 import { it } from "@effect/vitest";
-import { inputPath, schema as s } from "@party-stack/ontology-spec";
-import { eq } from "@party-stack/ontology-spec/query";
+import { inputPath } from "@party-stack/ontology-spec";
 import { Effect, Schema } from "effect";
 import { expect } from "vite-plus/test";
-import { program } from "./deliveryProgram.js";
-import { prepareFanout } from "./fanout.js";
+import { actionDependenciesByName, actionWaves } from "./access.js";
 
-const parameters = { source: s.string(), target: s.string() };
-const ontology = s.ontology({
-    objectTypes: { Job: s.objectType({ primaryKey: "id", properties: { id: s.string(), ...parameters } }) },
-    actionTypes: { copy: s.actionType({ parameters, returnType: s.string() }) },
-});
 const copy = {
     name: "copy",
     supportsIdempotency: true,
@@ -20,61 +13,35 @@ const copy = {
         writes: [{ objectType: "Item", key: inputPath("target") }],
     },
 };
-const make = (more?: "sibling" | "receipt" | "opaque") =>
-    program({
-        ontology,
-        parameters: {},
-        steps: ({ query, forEach, applyAction, caseWhen, sleep }) => {
-            forEach(
-                query
-                    .from({ j: "Job" })
-                    .select(({ j }) => ({ id: j.id, source: j.source, target: j.target })),
-                (row) => {
-                    const prior = applyAction("copy", { source: row.source, target: row.target });
-                    if (more === "sibling")
-                        caseWhen({
-                            when: eq(row.id, "0"),
-                            then: () => {
-                                applyAction("copy", { source: row.target, target: "shared" });
-                            },
-                        });
-                    if (more === "receipt") applyAction("copy", { source: prior, target: row.target });
-                    if (more === "opaque") sleep(1);
-                }
-            );
-        },
-    });
-const plan = make();
-const waves = prepareFanout(ontology, plan, plan.entry, [copy]);
+const schedule = (authority: Parameters<typeof actionDependenciesByName>[0]) => {
+    const resolve = actionDependenciesByName(authority).get("copy");
+    return (rows: readonly Record<string, unknown>[], limit: number) =>
+        actionWaves(rows.length, (i) => resolve?.(rows[i]!), limit);
+};
+const waves = schedule([copy]);
 const jobs = (...items: string[]) => items.map(([source, target], i) => ({ source, target, id: String(i) }));
 it("allows shared reads, serializes conflicting writes and retains skipped predecessors", () => {
     // b -> c must follow a -> b. c -> d cannot bypass b -> c.
-    expect([...waves({}, jobs("ab", "bc", "cd", "ae", "fa", "gb"), 4)]).toEqual([
+    expect([...waves(jobs("ab", "bc", "cd", "ae", "fa", "gb"), 4)]).toEqual([
         [0, 3],
         [1, 4],
         [2, 5],
     ]);
-    expect([...waves({}, jobs("ab", "ac", "ad", "ae", "af"), 2)]).toEqual([[0, 1], [2, 3], [4]]);
-    expect([...waves({}, [], 4)]).toEqual([]);
-    expect(() => [...waves({}, jobs("ab"), 0)]).toThrow(/limit/);
+    expect([...waves(jobs("ab", "ac", "ad", "ae", "af"), 2)]).toEqual([[0, 1], [2, 3], [4]]);
+    expect([...waves([], 4)]).toEqual([]);
+    expect(() => [...waves(jobs("ab"), 0)]).toThrow(/limit/);
 });
 it("an unknown key drains its prefix before admitting any successor", () => {
-    expect([...waves({}, jobs("ab", "cd", "e", "fg", "hi"), 4)]).toEqual([[0, 1], [2], [3, 4]]);
+    expect([...waves(jobs("ab", "cd", "e", "fg", "hi"), 4)]).toEqual([[0, 1], [2], [3, 4]]);
 });
-it("requires complete authoritative effects, including all arms and later calls", () => {
+it("requires unique, complete authoritative effects", () => {
     for (const authority of [
         [],
         [copy, copy],
         [{ ...copy, supportsIdempotency: false }],
         [{ ...copy, access: { reads: [{ objectType: "Item" }], writes: copy.access.writes } }],
     ]) {
-        const schedule = prepareFanout(ontology, plan, plan.entry, authority);
-        expect([...schedule({}, jobs("ab", "cd"), 2)]).toEqual([[0], [1]]);
-    }
-    for (const mode of ["sibling", "receipt", "opaque"] as const) {
-        const sequence = make(mode);
-        const schedule = prepareFanout(ontology, sequence, sequence.entry, [copy]);
-        expect([...schedule({}, jobs("ab", "cd"), 2)]).toEqual([[0], [1]]);
+        expect([...schedule(authority)(jobs("ab", "cd"), 2)]).toEqual([[0], [1]]);
     }
 });
 
@@ -85,7 +52,7 @@ it.effect.prop(
     ([pairs, limit]) =>
         Effect.sync(() => {
             const rows = jobs(...pairs.map(([r, w]) => r + w));
-            const batches = [...waves({}, rows, limit)];
+            const batches = [...waves(rows, limit)];
             const scheduled = new Map<number, number>();
             const serial = new Map<string, string>();
             const parallel = new Map<string, string>();

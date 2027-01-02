@@ -1,9 +1,10 @@
-import { cloneDefinition } from "@party-stack/ontology-spec";
-import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
+import { cloneDefinition, valueChecks } from "@party-stack/ontology-spec";
+import { compileEffectSchemas, compileEffectStruct, valueCheck } from "@party-stack/ontology-spec/effect";
 import { hasAttachments, handleTypes } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
 import { Table, type Key, type ReadTable } from "../model.js";
+import { encodeValue } from "../storage/values.js";
 import { mapSources } from "./references.js";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
@@ -99,22 +100,27 @@ function typeIdentity(value: unknown): unknown {
                         ].includes(key)
                 )
                 .sort(([a], [b]) => compare(a, b))
-                .map(([key, entry]) => [key, typeIdentity(entry)])
+                // Expressions are data. Never sort a path, or strip a literal
+                // whose key happens to be named "label" or "description".
+                .map(([key, entry]) => [
+                    key,
+                    key === "checks" && Array.isArray(entry)
+                        ? entry.map(({ test }) => encodeValue(test))
+                        : typeIdentity(entry),
+                ])
         );
     }
     return value;
 }
 function primaryKeySchema(ir: OntologyIR, type: TypeDef, seen = new Set<string>()): Schema.Codec<Key> {
-    if (type.kind === "string") {
-        const constraint = type.value.constraint;
-        if (constraint?.kind === "enum")
-            return Schema.Literals(constraint.value.options.map((option) => option.value));
-        if (constraint?.kind === "regex")
-            return Schema.String.check(Schema.isPattern(new RegExp(constraint.value.regex)));
-        return Schema.String;
+    let key: Schema.Codec<Key> | undefined;
+    if (type.kind === "string") key = Schema.String;
+    if (type.kind === "integer") key = Schema.Number.check(Schema.isInt32());
+    if (type.kind === "float" || type.kind === "double") key = Schema.Finite;
+    if (key) {
+        for (const check of valueChecks(type) ?? []) key = key.check(valueCheck(check));
+        return key;
     }
-    if (type.kind === "integer") return Schema.Number.check(Schema.isInt32());
-    if (type.kind === "float" || type.kind === "double") return Schema.Finite;
     let target: TypeDef | undefined;
     const name =
         type.kind === "reference"

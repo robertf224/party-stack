@@ -16,6 +16,7 @@ export const errorContext = (options: ErrorProjectionOptions, name?: string): Er
     const action = options.ir?.actionTypes.find((action) => action.name === name);
     return {
         upstream: options.upstreamErrors,
+        ...(action && options.ir && { contract: { action, types: options.ir.types } }),
         parameters: action?.parameters.map((parameter) => parameter.name),
         objectReferenceParameters: action?.parameters
             .filter((parameter) => parameter.type.kind === "objectReference")

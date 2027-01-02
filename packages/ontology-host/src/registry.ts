@@ -1,5 +1,6 @@
 import { makeOntologyBackend, type ActionBinding, type BackendError } from "@party-stack/ontology-backend";
-import { schema as s, StringConstraint } from "@party-stack/ontology-spec";
+import { patternCheck } from "@party-stack/ontology-spec";
+import { schema as s } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { collectByteBlob, defaultBlobBufferLimit, type ByteInput } from "@party-stack/ontology-storage/blobs";
@@ -16,7 +17,7 @@ export interface PublicationPolicy<C> {
     readonly authorize: (user: UserId, release: string) => Effect.Effect<boolean, BackendError>;
 }
 
-const digest = s.string({ constraint: StringConstraint.regex(/^[0-9a-f]{64}$/.source) });
+const digest = s.string({ checks: [patternCheck(/^[0-9a-f]{64}$/.source)] });
 export const registryOntology = s.ontology({
     id: "registry",
     actionTypes: {

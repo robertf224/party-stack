@@ -59,7 +59,7 @@ function providerSurface(provider: ModuleProvider) {
         !provider.exports
     ) {
         const source: ModuleBinding | undefined = provider.bindings?.upstream;
-        if (!source || "origin" in source || "provider" in source) break;
+        if (!source || "origin" in source || "provider" in source || "constant" in source) break;
         if (seen.has(provider)) throw new TypeError("Cyclic module binding.");
         seen.add(provider);
         provider = source;

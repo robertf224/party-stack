@@ -1,5 +1,5 @@
 import { queryData } from "@party-stack/ontology-backend";
-import { checkedIngress, implementation, ingress, schema as s } from "@party-stack/ontology-spec";
+import { checkedIngress, implementOntology, ingress, schema as s } from "@party-stack/ontology-spec";
 import { deleteObject, updateObject } from "@party-stack/ontology-spec/program";
 import { uuid } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -96,7 +96,7 @@ export const ingressAccessModule = module({
                 ],
             },
         });
-        return { access: implementation(ontology), site };
+        return { access: implementOntology(ontology), site };
     },
 });
 

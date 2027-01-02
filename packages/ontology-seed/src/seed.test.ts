@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
-import { Type, StringConstraint, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
@@ -35,12 +36,10 @@ const ir: OntologyIR = {
                 field(
                     "state",
                     Type.string({
-                        constraint: StringConstraint.enum({
-                            options: [
-                                { value: "open", label: "Open" },
-                                { value: "closed", label: "Closed" },
-                            ],
-                        }),
+                        ...stringChoices([
+                            { value: "open", label: "Open" },
+                            { value: "closed", label: "Closed" },
+                        ]),
                     })
                 ),
             ],

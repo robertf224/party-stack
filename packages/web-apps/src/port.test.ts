@@ -1,4 +1,4 @@
-import { implementation, provide, replica, schema as s } from "@party-stack/ontology";
+import { implementOntology, provide, replica, schema as s } from "@party-stack/ontology";
 import { makeHost } from "@party-stack/ontology-host";
 import { build } from "@party-stack/ontology/module";
 import { queryBuilder } from "@party-stack/ontology/query";
@@ -23,7 +23,7 @@ type Journal = typeof ir.Type;
 const notes = queryBuilder<Journal>().from({ note: "Note" });
 const open = Effect.fnUntraced(function* () {
     const host = yield* makeHost();
-    const graph = build(provide(replica(ir), { upstream: implementation(ir) }));
+    const graph = build(provide(replica(ir), { upstream: implementOntology(ir) }));
     const view = Effect.fnUntraced(function* (name: string) {
         yield* host.deploy(name, graph);
         const binding = yield* host.bind(name, ir);

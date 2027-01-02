@@ -217,6 +217,14 @@ export type OntologyDescriptor = {
     policy?: PolicyDef;
 };
 
+/** A deterministic predicate and optional public validation diagnostics. */
+export type Check = {
+    test: Expression;
+    code?: string;
+    message?: string;
+    path?: Array<string>;
+};
+
 /** A renderer-independent icon name from @party-stack/icons. */
 export type IconName =
     | "activity"
@@ -353,48 +361,54 @@ export type StringSuggestion = {
     label?: string;
 };
 
-/** Constrains a string to a set of allowed values. */
-export type StringEnumConstraint = {
-    options: Array<StringSuggestion>;
-};
-
-/** Constrains a string to a regex. */
-export type StringRegexConstraint = {
-    regex: string;
-};
-
-/** A constraint that can be applied to a string type. */
-export type StringConstraint = v.Union<{
-    enum: StringEnumConstraint;
-    regex: StringRegexConstraint;
-}>;
-
 /** A string type with optional constraints. */
 export type StringTypeDef = {
-    constraint?: StringConstraint;
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     suggestions?: Array<StringSuggestion>;
 };
 
 /** A boolean type. */
-export type BooleanTypeDef = Record<never, never>;
+export type BooleanTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 32-bit integer type. */
-export type IntegerTypeDef = Record<never, never>;
+export type IntegerTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 32-bit floating point type. */
-export type FloatTypeDef = Record<never, never>;
+export type FloatTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 64-bit floating point type. */
-export type DoubleTypeDef = Record<never, never>;
+export type DoubleTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A date type (no time component). */
-export type DateTypeDef = Record<never, never>;
+export type DateTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A timestamp type (instant in time). */
-export type TimestampTypeDef = Record<never, never>;
+export type TimestampTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A geographic point (lat/lon). */
-export type GeopointTypeDef = Record<never, never>;
+export type GeopointTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A subscription owned by the object property holding its handle. */
 export type SubscriptionTypeDef = Record<never, never>;
@@ -404,6 +418,8 @@ export type UnknownTypeDef = Record<never, never>;
 
 /** A list/array type. */
 export type ListTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** The type of elements in the list. */
     elementType: TypeDef;
 };
@@ -416,6 +432,8 @@ export type StreamTypeDef = {
 
 /** A map/record type. */
 export type MapTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** The type of keys (must be string right now). */
     keyType: TypeDef;
     /** The type of values. */
@@ -437,6 +455,8 @@ export type FieldDef = {
 
 /** A struct type with named fields. */
 export type StructTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     fields: Array<FieldDef>;
 };
 
@@ -450,6 +470,8 @@ export type VariantDef = {
 
 /** A discriminated union type. */
 export type UnionTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     variants: Array<VariantDef>;
 };
 
@@ -783,6 +805,7 @@ export type Expression = v.Union<{
     elementAt: BinaryExpression;
     like: BinaryExpression;
     ilike: BinaryExpression;
+    matches: BinaryExpression;
     add: BinaryExpression;
     subtract: BinaryExpression;
     multiply: BinaryExpression;
@@ -851,6 +874,8 @@ export type AtomicProgram = {
 
 /** An action type in the ontology. */
 export type ActionTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** A stable identifier for this action type, assigned by its provider: it survives renames. Defaults to its name. */
     id?: string;
     /** Provider-specific metadata used to execute this action. */

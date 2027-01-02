@@ -97,7 +97,7 @@ export default {
 ```
 
 ```ts title="src/ontology/module.ts"
-import { implementation } from "@party-stack/ontology/module";
+import { implementOntology } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
 const ontology = s.ontology({
@@ -108,7 +108,7 @@ const ontology = s.ontology({
     },
 });
 
-export default implementation(ontology, {
+export default implementOntology(ontology, {
     functions: {
         greet: async function* ({ name }) {
             yield "Hello, ";
@@ -147,7 +147,7 @@ that use this input receive the native source import.
 
 ```ts
 import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
-import { egressAuthority, getObject, implementation, provide } from "@party-stack/ontology/module";
+import { egressAuthority, getObject, implementOntology, provide } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
 const directory = s.ontology({
@@ -156,7 +156,7 @@ const directory = s.ontology({
         people: s.functionSignature({ parameters: {}, returnType: s.string() }),
     },
 });
-const reader = implementation(directory, {
+const reader = implementOntology(directory, {
     functions: {
         people: {
             imports: { api: s.egressReference() },

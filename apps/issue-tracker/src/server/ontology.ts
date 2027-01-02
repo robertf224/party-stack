@@ -33,19 +33,17 @@ export const serverOntology: OntologyIR = {
             select: ontology.objectTypes.map((type) =>
                 sub(type.name, {
                     from: { source: { objectType: type.name }, binding: type.name },
-                    select: type.properties.flatMap((p) =>
+                    select: type.properties.map((p) =>
                         type.name === "User" && p.name === "email"
-                            ? [
-                                  selectCase({
-                                      branches: [
-                                          {
-                                              condition: eq(field("User", "id"), user()),
-                                              select: [selectField(p.name, field(type.name, p.name))],
-                                          },
-                                      ],
-                                  }),
-                              ]
-                            : [selectField(p.name, field(type.name, p.name))]
+                            ? selectCase({
+                                  branches: [
+                                      {
+                                          condition: eq(field("User", "id"), user()),
+                                          select: [selectField(p.name, field(type.name, p.name))],
+                                      },
+                                  ],
+                              })
+                            : selectField(p.name, field(type.name, p.name))
                     ),
                 })
             ),

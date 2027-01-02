@@ -85,7 +85,7 @@ import {
     type BlobStorageService,
 } from "@party-stack/ontology-storage/blobs";
 import {
-    compileActionDependencies,
+    actionDependenciesByName,
     recordKey,
     type ActionDependencies,
     independentActions,
@@ -718,9 +718,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1)
         return yield* fault("InvalidConfiguration", "Outbox concurrency must be a positive integer.");
     const concurrency = Math.min(requestedConcurrency, requests.concurrency);
-    const dependenciesByAction = new Map(
-        adapter.actionCapabilities?.map((item) => [item.name, compileActionDependencies(item)])
-    );
+    const dependenciesByAction = actionDependenciesByName(adapter.actionCapabilities);
     const maxRetries = options.outbox?.maxRetries ?? 3;
     const retryDelayMs = options.outbox?.retryDelayMs ?? 1_000;
     if (

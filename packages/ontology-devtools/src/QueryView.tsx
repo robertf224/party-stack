@@ -39,6 +39,7 @@ const operators = {
     elementAt: "at",
     like: "matches",
     ilike: "matches (ignore case)",
+    matches: "matches regex",
     add: "+",
     subtract: "−",
     multiply: "×",

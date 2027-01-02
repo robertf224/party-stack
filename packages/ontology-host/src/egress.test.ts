@@ -7,7 +7,7 @@ import {
 } from "@party-stack/ontology-backend";
 import { egressAuthority } from "@party-stack/ontology-spec";
 import {
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     owned,
     pooled,
     adapter,

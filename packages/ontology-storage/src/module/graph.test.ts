@@ -2,7 +2,7 @@ import {
     adapter,
     egress,
     type EgressInput,
-    implementation,
+    implementOntology,
     exportedOntology,
     provide,
     proxy,
@@ -43,12 +43,12 @@ const data = s.ontology({
     functions: { audit: s.functionSignature({ parameters: {}, returnType: s.integer() }) },
 });
 const fields = { objectTypes: { Entry: ["id", "text"] } } as const;
-const directory = implementation(data, {
+const directory = implementOntology(data, {
     exports: fields,
     functions: { audit: { javascript: "export const audit = () => 12" } },
 });
 const api = exportedOntology(data, fields);
-const app = implementation(home, { imports: { primary: api, secondary: api } });
+const app = implementOntology(home, { imports: { primary: api, secondary: api } });
 const both = provide(app, { primary: directory, secondary: directory });
 const together = provide(app, () => ({ primary: directory, secondary: directory }));
 
@@ -120,7 +120,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
         }));
     const indirect = build(viaProjection(directory));
     expect(decodeGraph(encodeGraph(indirect))).toEqual(indirect);
-    const reader = implementation(home, { imports: { cache: home } });
+    const reader = implementOntology(home, { imports: { cache: home } });
     expect(() =>
         build(
             provide(reader, ({ self }) => ({
@@ -128,7 +128,7 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
             }))
         )
     ).toThrow(/lexical scope/);
-    const dependent = implementation(directory.ontology, { ...directory, imports: { parent: home } });
+    const dependent = implementOntology(directory.ontology, { ...directory, imports: { parent: home } });
     // Reaching a session-dependent writer via a second fixed import must
     // fail even if the writer was verified first as an ordinary child.
     for (const reverse of [true, false]) {
@@ -157,20 +157,20 @@ test("a cache can reopen a fixed sibling but cannot retain a caller's lexical sc
 test("a packaged implementation keeps its digest when selections, exports and edges are supplied", () => {
     const { exports: selection, ...source } = directory;
     const release = buildModule(source);
-    const leaf = implementation({ release, exports: selection });
+    const leaf = implementOntology({ release, exports: selection });
     const parent = buildModule({ ontology: home, imports: app.imports });
-    const root = implementation({ release: parent });
+    const root = implementOntology({ release: parent });
     const graph = build(provide(root, { primary: leaf, secondary: leaf }));
     expect(graph).toEqual(build(both));
     expect(Object.keys(graph.releases)).toHaveLength(2);
     expect(graph.releases[release.id]).toEqual(release);
     expect(nodeContract(build(leaf)).id).toBe(contractId(api));
     // @ts-expect-error The packaged module already pins its dependencies.
-    expect(() => build(implementation({ release: parent, imports: {} }))).toThrow(/packaged release/);
+    expect(() => build(implementOntology({ release: parent, imports: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Can't override an immutable leaf's implementation.
-    expect(() => build(implementation({ release, functions: {} }))).toThrow(/packaged release/);
+    expect(() => build(implementOntology({ release, functions: {} }))).toThrow(/packaged release/);
     // @ts-expect-error Exports must exist on the packaged ontology.
-    implementation({ release, exports: { functions: ["unknown"] } });
+    implementOntology({ release, exports: { functions: ["unknown"] } });
 });
 
 test("rejects unresolved, wider, differently named, or incorrectly partitioned implementations", () => {
@@ -205,13 +205,13 @@ test("packages dependency ranges and locks the complete selection without freezi
     });
     const make = (version: string, rev = "stable", childRev = "stable") =>
         provide(
-            implementation(s.ontology({ id: "root" }), {
+            implementOntology(s.ontology({ id: "root" }), {
                 revision: rev,
                 imports: { workspace: { ontology: home, range: "~1.0.0" } },
             }),
             {
-                workspace: provide(implementation({ release: middle }), {
-                    team: implementation(accounts, { version, revision: childRev }),
+                workspace: provide(implementOntology({ release: middle }), {
+                    team: implementOntology(accounts, { version, revision: childRev }),
                 }),
             }
         );
@@ -232,7 +232,7 @@ test("packages dependency ranges and locks the complete selection without freezi
         buildModule({ ontology: home, imports: { team: { ontology: accounts, range: "not a range" } } })
     ).toThrow();
     expect(() =>
-        build(provide(implementation({ release: middle }), { team: implementation(accounts) }))
+        build(provide(implementOntology({ release: middle }), { team: implementOntology(accounts) }))
     ).toThrow(/Unsatisfied version/);
     const other = buildModule({
         ontology: home,
@@ -244,18 +244,18 @@ test("packages dependency ranges and locks the complete selection without freezi
 
 test("verifies pinned remote and replica implementations independently from local releases", () => {
     const contract = api;
-    const remote = adapter(implementation(api, { version: "1.0.0" }), "mock");
+    const remote = adapter(implementOntology(api, { version: "1.0.0" }), "mock");
     const cache = provide(cachedProxy(contract), { upstream: remote });
     expect(() => build({ ...remote, migrations: [] })).toThrow(/Unexpected implementation/);
     expect(() => build({ ...cache, indexes: [] })).toThrow(/Unexpected implementation/);
     const transitive = build(
-        provide(implementation(home, { imports: { editor: contract } }), { editor: cache })
+        provide(implementOntology(home, { imports: { editor: contract } }), { editor: cache })
     );
     expect(decodeGraph(encodeGraph(transitive))).toEqual(transitive);
     expect(Object.keys(transitive.releases)).toHaveLength(1);
     expect(build(remote).id).not.toEqual(build({ ...remote, version: "2.0.0" }).id);
     const compiled = buildModule({ ontology: home });
-    expect(build(compiled)).toEqual(build(implementation(home)));
+    expect(build(compiled)).toEqual(build(implementOntology(home)));
     expect(() => build({ ...cache, ontology: home })).toThrow(/upstream/);
 });
 
@@ -283,7 +283,7 @@ test("verifies source bytes, reachability, acyclic bindings and paths even befor
 });
 
 test("lexical references have canonical paths and survive serialization without closures", () => {
-    const leaf = implementation(data, {
+    const leaf = implementOntology(data, {
         exports: fields,
         imports: { local: home, other: api },
         functions: directory.functions,
@@ -339,7 +339,7 @@ test("assembly checks contracts and package versions before invoking trusted bui
     expect(() => provide(client, { accounts: directory })).toThrow(/Unsatisfied/);
     expect(builds).toBe(0);
     const valid = provide(client, {
-        accounts: implementation(directory.ontology, { ...directory, version: "2.4.0" }),
+        accounts: implementOntology(directory.ontology, { ...directory, version: "2.4.0" }),
     });
     const graph = build(valid.client);
     expect(Object.keys(graph.nodes)).toHaveLength(2);
@@ -347,10 +347,10 @@ test("assembly checks contracts and package versions before invoking trusted bui
 });
 
 test("combining an implementation cannot acquire a private authority or discard a separate store", () => {
-    const store = implementation(data, { functions: directory.functions });
+    const store = implementOntology(data, { functions: directory.functions });
     const exposed = projected(store, fields);
     const cached = provide(cachedProxy(api), { upstream: exposed });
-    const remote = adapter(implementation(api), "external");
+    const remote = adapter(implementOntology(api), "external");
     for (const part of [exposed, cached, remote, directory, owned(store)]) {
         expect(() => owned(compose({ id: "app", imports: { part } }))).toThrow(/unplaced|project/);
     }
@@ -360,7 +360,7 @@ test("combining an implementation cannot acquire a private authority or discard 
     const combined = owned(
         compose({
             ontology: { ...data, id: "app" },
-            imports: { store: implementation(store.ontology, { ...store, revision: "first" }) },
+            imports: { store: implementOntology(store.ontology, { ...store, revision: "first" }) },
         })
     );
     expect(combined.components?.store?.revision).toBe("first");
@@ -374,7 +374,7 @@ test("assembly inputs preserve the typed contract across a composed export", () 
         },
     });
     const assembled = provide(consumer, {
-        source: implementation(data, { functions: directory.functions }),
+        source: implementOntology(data, { functions: directory.functions }),
     });
     type Model = typeof assembled.home.ontology.Type;
     expectTypeOf<keyof Model["objectTypes"]>().toEqualTypeOf<"Entry">();
@@ -393,7 +393,7 @@ test("a module can project a supplied implementation, release or placed release 
             return { preview };
         },
     });
-    const local = implementation(data, { functions: directory.functions });
+    const local = implementOntology(data, { functions: directory.functions });
     const release = buildModule(local);
     const expected = projected(data, fields);
     for (const source of [local, release, { release }]) {
@@ -457,7 +457,7 @@ test("only a handler that imports an outbound grant receives it, with policy bou
         imports: { lookup: s.egressReference() },
         build({ lookup }) {
             const config = provide(
-                implementation(search, {
+                implementOntology(search, {
                     functions: {
                         find: {
                             imports: { lookup: s.egressReference() },
@@ -469,7 +469,7 @@ test("only a handler that imports an outbound grant receives it, with policy bou
                 { lookup }
             );
             provide(
-                implementation(search, {
+                implementOntology(search, {
                     functions: {
                         find: {
                             imports: { lookup: s.egressReference() },
@@ -559,7 +559,7 @@ test("a named adapter derives its dynamic ontology ID only when the contract is 
 });
 
 test("named packages pin every dependency of each root, including the first, independent of export order", () => {
-    const profile = implementation(home, { version: "1.0.0" });
+    const profile = implementOntology(home, { version: "1.0.0" });
     const code = { javascript: "export default () => {}" };
     const crm = adapter("crm", code);
     const graph = build({ exports: { profile, crm } });
@@ -583,7 +583,7 @@ test("named packages pin every dependency of each root, including the first, ind
     const changed = adapter("crm", { javascript: "export default () => 1" });
     expect(() => build({ exports: { crm: changed, profile } }, { lock })).toThrow(/lockfile/);
     expect(() =>
-        build({ exports: { crm, profile: implementation(home, { version: "2.0.0" }) } }, { lock })
+        build({ exports: { crm, profile: implementOntology(home, { version: "2.0.0" }) } }, { lock })
     ).toThrow(/lockfile/);
     expect(() => build({ exports: { crm, workspace: profile } }, { lock })).toThrow(/lockfile/);
     const { outputs, ...ordinary } = graph;
@@ -619,4 +619,38 @@ test("named packages pin every dependency of each root, including the first, ind
     expect(() => build({ exports: {} })).toThrow(/at least one/);
     const ignoredGrant = { exports: { profile }, grants: { api: egress("https://crm.example") } };
     expect(() => build(ignoredGrant)).toThrow(/only/);
+});
+
+test("fixed inputs are data validated against the packaged signature, never caller-supplied grants", () => {
+    const input = adapter(home, { imports: { catalog: s.string() }, run: "directory" });
+    const service = egress("https://directory.example");
+    // @ts-expect-error A deployment cannot convert a scalar parameter into outbound access.
+    expect(() => build(provide(input, { catalog: service }))).toThrow(/input values/);
+    const typed = implementOntology(data, {
+        functions: {
+            audit: { imports: { scale: s.integer() }, run: { javascript: "export const audit = () => 1" } },
+        },
+    });
+    const original = build(provide(typed, { scale: 0 }));
+    const release = Object.values(original.releases)[0]!;
+    const pulled = implementOntology({ release });
+    expect(build(provide(pulled, { scale: 0 }))).toEqual(original);
+    expect(() => build(provide(pulled, { scale: service }))).toThrow(/input values/);
+    const forged = structuredClone(original);
+    const inputs = forged.nodes[forged.root]!.constants!;
+    Object.assign(inputs.signature.imports[0]!, { type: s.string().ir });
+    Object.assign(inputs.values, { scale: "0" });
+    expect(() => verifyGraph(forged)).toThrow(/declared handler input/);
+    const authority = adapter(home, { imports: { api: s.egressReference() }, run: "directory" });
+    const misplaced = structuredClone(build(provide(authority, { api: service })));
+    Object.assign(misplaced.nodes[misplaced.root]!, {
+        constants: {
+            signature: {
+                ...inputs.signature,
+                imports: [{ name: "api", displayName: "api", type: s.egressReference("api").ir }],
+            },
+            values: { api: { egress: "api" } },
+        },
+    });
+    expect(() => verifyGraph(misplaced)).toThrow(/constant/);
 });

@@ -1,4 +1,4 @@
-import { provide, implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import {
     readActivity,
     buildModule,
@@ -18,7 +18,7 @@ test("workflow authoring compiles to portable data without runtime registrations
             notify: s.actionType({ parameters: { ticket: s.string() } }),
         }),
     });
-    const pkg = implementation(ontology, {
+    const pkg = implementOntology(ontology, {
         actionTypes: {
             start: library.workflow(({ parameters, sleep, applyAction }) => {
                 if (false) {

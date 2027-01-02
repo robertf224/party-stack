@@ -10,6 +10,7 @@ import {
     and,
     gt,
     ilike,
+    matches,
     lt,
     exists,
     input,
@@ -351,6 +352,32 @@ it.effect("checks literal-dependent support separately for reads and watches", (
     })
 );
 
+it.effect("regex predicates and computed columns use the same scalar semantics before paging", () =>
+    Effect.gen(function* () {
+        const document: QueryDocument = {
+            select: [
+                sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: matches(field("i", "title"), literal("^T-[0-9]+$")),
+                    page: { limit: 1, offset: 1 },
+                    select: [
+                        selectField("identifier", field("i", "id")),
+                        selectField("flag", matches(field("i", "title"), literal("7$"))),
+                    ],
+                }),
+            ],
+        };
+        const sample = ["T-no", "T-1", "prefixT-2", "T-7", "T-3"].map((title, i) => ({
+            id: String(i),
+            title,
+        }));
+        for (const strategy of ["planned", "reference"] as const) {
+            const { source } = reader({ Issue: sample });
+            const result = yield* executeQuery(document, { reader: source, strategy });
+            expect(result.value).toEqual({ issues: [{ identifier: "3", flag: true }] });
+        }
+    })
+);
 it.effect("inexact scans retain filter columns and page only verified matches", () =>
     Effect.gen(function* () {
         const document: QueryDocument = {

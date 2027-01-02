@@ -428,12 +428,12 @@ type DefinedModule<M> = ([HandlerImports<M>] extends [never]
               : M[K];
 };
 /** Snapshot authored data before signatures, compatibility proofs or storage can depend on it. */
-export function implementation<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
+export function implementOntology<const IR extends OntologyIR, const M extends PackagedModule<NoInfer<IR>>>(
     module: { readonly release: ModuleRelease<IR> } & M &
         Record<Exclude<keyof M, keyof PackagedModule>, never>
 ): M;
-export function implementation<const IR extends OntologyIR>(ontology: IR): { readonly ontology: IR };
-export function implementation<
+export function implementOntology<const IR extends OntologyIR>(ontology: IR): { readonly ontology: IR };
+export function implementOntology<
     const IR extends OntologyIR & { readonly Type?: OntologyDefinition },
     const I extends ModuleImports = {},
     const G extends FunctionImports = {},
@@ -467,7 +467,7 @@ export function implementation<
     } & M &
         Record<Exclude<keyof M, keyof SourceModule<IR>>, never>
 ): NoInfer<DefinedModule<M>> & { readonly ontology: IR };
-export function implementation<IR extends OntologyIR>(
+export function implementOntology<IR extends OntologyIR>(
     target: PackagedModule<IR> | IR,
     parts?: Omit<SourceModule<IR>, "ontology">
 ) {

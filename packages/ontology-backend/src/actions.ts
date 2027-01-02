@@ -17,13 +17,14 @@ import { eq, field, withObjectSources } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { BackendError } from "./errors.js";
+import { BackendError, schemaValidationIssues } from "./errors.js";
 import { CurrentInvocation } from "./invocation.js";
 import { executeQuery } from "./query.js";
-import { actionGrants } from "./references.js";
+import { actionGrants, actionReferenceIssues } from "./references.js";
 import type { ActionRequest } from "./index.js";
 import type { OwnedReadTransaction, OwnedTransaction } from "./owned.js";
 import type {
+    ActionTypeDef,
     Expression,
     OntologyIR,
     OntologyReference,
@@ -32,6 +33,7 @@ import type {
     TypeDef,
     QueryDocument,
 } from "@party-stack/ontology-spec";
+import type { CompiledEffectSchemas } from "@party-stack/ontology-spec/effect";
 import type { LookupScope, Uncertain } from "@party-stack/ontology-spec/utils";
 import type { Key } from "@party-stack/ontology-storage";
 
@@ -681,4 +683,69 @@ export const resolveReadActionParameters = Effect.fn("Action.resolveParameters")
         request: { id: "resolve", name: options.name, parameters: options.parameters },
         context: options.context,
     }).resolve;
+});
+
+/** Preflight cannot predict a default that reads the transaction or generates
+ * a fresh value. Supplied values still participate in every applicable check. */
+export function preflightInputs(fields: ActionTypeDef["parameters"], values: Record<string, unknown>) {
+    return fields
+        .filter((field) => !field.defaultValue || values[field.name] !== undefined)
+        .map((field) => field.name);
+}
+
+/** Check supplied values before using them in a lookup. Resolve defaults in
+ * the authorized snapshot and forward those same values to the handler. */
+export const validateActionSubmission = Effect.fnUntraced(function* (options: {
+    readonly ir: OntologyIR;
+    readonly action: ActionTypeDef;
+    readonly schemas: CompiledEffectSchemas;
+    readonly read: OwnedReadTransaction;
+    readonly context?: Record<string, unknown>;
+    readonly request: ActionRequest;
+}) {
+    const { ir, action, schemas, read, context, request } = options;
+    const decode = Schema.decodeUnknownEffect(
+        Schema.toEncoded(schemas.actionParameterSchemas[action.name]!),
+        {
+            onExcessProperty: "error",
+        }
+    );
+    const parse = (values: Record<string, unknown>) =>
+        decode(values).pipe(
+            Effect.mapError(
+                (error) =>
+                    new BackendError({
+                        operation: "applyAction",
+                        kind: "ValidationFailed",
+                        message: "Action parameters do not match their definition.",
+                        retryable: false,
+                        actionOutcome: "not-committed",
+                        issues: schemaValidationIssues(error),
+                    })
+            )
+        );
+    let parameters = yield* parse(request.parameters);
+    if (action.parameters.some((field) => field.defaultValue && parameters[field.name] === undefined)) {
+        const resolved = yield* actionExpressions({
+            ir,
+            tx: sharedReads(read),
+            request: { ...request, parameters },
+            context,
+        }).resolve;
+        parameters = yield* parse(resolved);
+    }
+    const issues = [
+        ...schemas.submissionIssues(action.name, parameters),
+        ...(yield* actionReferenceIssues(ir, action.parameters, parameters, read)),
+    ];
+    if (issues.length)
+        return yield* new BackendError({
+            operation: "applyAction",
+            kind: "ValidationFailed",
+            message: "Submission failed validation.",
+            retryable: false,
+            actionOutcome: "not-committed",
+            issues,
+        });
+    return parameters;
 });

@@ -1,12 +1,12 @@
 import { it } from "@effect/vitest";
 import { supportsActionRetry } from "@party-stack/ontology-backend";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { build } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Result, Schema } from "effect";
 import { hostingOntology, makeHost, openHosting } from "./index.js";
 
-const graph = build(implementation(s.ontology({ id: "notes" })));
+const graph = build(implementOntology(s.ontology({ id: "notes" })));
 const reviewOf = Schema.decodeUnknownSync(Schema.Struct({ review: Schema.String }));
 
 it.effect("the hosting action registers exactly the reviewed release under a live credential", ({ expect }) =>

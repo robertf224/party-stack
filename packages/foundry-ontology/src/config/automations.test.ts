@@ -1,5 +1,5 @@
 import { onEnter, onChange, onExit, onSchedule } from "@party-stack/ontology-spec";
-import { implementation, schema as s } from "@party-stack/ontology-spec";
+import { implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
@@ -39,7 +39,7 @@ const ontology = s.ontology({
 });
 const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const ready = tickets.where(({ t }) => eq(t.stage, "READY")).select(({ t }) => ({ ticket: t.id }));
-const batch = implementation(ontology, {
+const batch = implementOntology(ontology, {
     objects: [
         {
             ontology: foundryAutomateOntology,
@@ -205,7 +205,7 @@ test("the native account may supply user, but a saved set cannot depend on the o
         .where(({ t, $context }) => eq(t.expected, $context.user))
         .select(({ t }) => ({ ticket: t.id }));
     const contextRule = buildModule(
-        implementation(ontology, {
+        implementOntology(ontology, {
             objects: [
                 {
                     ontology: foundryAutomateOntology,
@@ -272,7 +272,7 @@ test("object-owned subscriptions cannot be lowered to one static Foundry monitor
             }),
         },
     });
-    const dynamic = buildModule(implementation(settings));
+    const dynamic = buildModule(implementOntology(settings));
     const plan = await Effect.runPromise(target.plan(dynamic));
     expect(plan.blockers.join(" ")).toMatch(/subscription/i);
 });
@@ -299,7 +299,7 @@ test("only an explicit system Automation can be a UTC time condition, but only f
     });
     const sweep = { actionType: "sweep" as const, parameters: { stage: "READY" } };
     const release = buildModule(
-        implementation(settings, {
+        implementOntology(settings, {
             objects: [
                 {
                     ontology: foundryAutomateOntology,

@@ -3,7 +3,7 @@ import {
     adapter,
     cachedProxy,
     egress,
-    implementation,
+    implementOntology,
     parentObject,
     provide,
     schema as s,
@@ -29,7 +29,9 @@ const wrap = (upstream: AdapterModule) => provide(cachedProxy(schema), { upstrea
 
 test("a packaged cache discovers its upstream contract and receives its exact inputs", () => {
     const adapterImpl = adapter("directory", { imports: options.imports, run: code });
-    const pkg = { exports: { data: wrap(adapterImpl), other: implementation(s.ontology({ id: "other" })) } };
+    const pkg = {
+        exports: { data: wrap(adapterImpl), other: implementOntology(s.ontology({ id: "other" })) },
+    };
     const first = build(pkg);
     const graph = decodeGraph(encodeGraph(first), first.id);
     validateInstallable(graph);
@@ -75,7 +77,9 @@ test("a private dependency cannot grant the package a network destination or hos
 });
 
 test("shared input names agree across private dependencies without merging their authority", () => {
-    const root = implementation(s.ontology({ id: "catalog" }), { imports: { left: schema, right: schema } });
+    const root = implementOntology(s.ontology({ id: "catalog" }), {
+        imports: { left: schema, right: schema },
+    });
     const left = adapter(schema, { imports: options.imports, run: code });
     const pkg = (right: typeof left) => ({ exports: { catalog: provide(root, { left, right }) } });
     const graph = build(pkg(left));
@@ -104,12 +108,12 @@ test("a package can project an object it owns, never the caller's opening object
             }),
         },
     });
-    const provider = implementation(catalog, { imports: { preview } });
+    const provider = implementOntology(catalog, { imports: { preview } });
     const pkg = build({
         exports: { catalog: provide(provider, ({ self }) => ({ preview: parentObject(self) })) },
     });
     validateInstallable(decodeGraph(encodeGraph(pkg)));
-    const stranger = implementation({ ...preview, id: "other" }, { imports: { preview } });
+    const stranger = implementOntology({ ...preview, id: "other" }, { imports: { preview } });
     expect(() =>
         build({ exports: { other: provide(stranger, ({ self }) => ({ preview: parentObject(self) })) } })
     ).toThrow(/parent|reference|object/i);

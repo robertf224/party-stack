@@ -20,6 +20,7 @@ import { TypeDefSchema, OntologyIRSchema, QueryDocumentSchema } from "@party-sta
 import {
     referenceTargets,
     egressTargets,
+    handleTypes,
     resolveType,
     moduleInput,
     moduleReferenceType,
@@ -104,6 +105,14 @@ const httpRouter = Schema.Struct({
 const instance = Schema.Struct({
     router: Schema.optionalKey(httpRouter),
     parameters: Schema.optionalKey(moduleInterfaceSchema),
+    // Public configuration belongs to the installed instance. A release
+    // can be installed with different data without repackaging its code.
+    constants: Schema.optionalKey(
+        Schema.Struct({
+            signature: moduleInterfaceSchema,
+            values: Schema.Record(text, Schema.Unknown),
+        })
+    ),
     implementation: Schema.Union([
         Schema.Struct({
             kind: Schema.Literal("owned"),
@@ -517,8 +526,36 @@ export function verifyGraph(input: unknown, expectedId?: string): ReleaseGraph {
                     throw new TypeError("Invalid egress handler input " + slot);
                 destinations.set(slot, Type.egressReference({ egress: slot }));
             }
-        if (manifest && node.parameters) {
-            for (const { name, type } of node.parameters.imports)
+        if (node.constants) {
+            const { signature, values } = node.constants;
+            if (
+                (impl.kind !== "owned" && impl.kind !== "adapter") ||
+                signature.exports ||
+                !signature.imports.length
+            )
+                throw new TypeError("Expected constants on a handler or adapter.");
+            const types = new Map(signature.types.map(({ name, type }) => [name, type]));
+            const fields = instanceFields(signature);
+            for (const { name, type } of fields.fields) {
+                if (
+                    !Object.hasOwn(values, name) ||
+                    Object.hasOwn(node.imports, name) ||
+                    Object.hasOwn(node.egress ?? {}, name) ||
+                    node.parameters?.imports.some((p) => p.name === name) ||
+                    !("value" in type) ||
+                    !handleTypes(type, types).next().done
+                )
+                    throw new TypeError("Invalid constant input " + name + ".");
+            }
+            fields.bind(values, () => {
+                throw new TypeError("A constant cannot supply a capability.");
+            });
+        }
+        if (manifest) {
+            for (const { name, type } of [
+                ...(node.parameters?.imports ?? []),
+                ...(node.constants?.signature.imports ?? []),
+            ])
                 if (
                     !destinations.has(name) ||
                     (type.kind === "egressReference"
@@ -931,14 +968,19 @@ export function build(
                 if (!bundle || !Object.hasOwn(bundle.artifacts, artifact)) drivers.set(artifact, javascript);
                 return [slot, { ...destination, ...reference, handler: { ...options, artifact } }] as const;
             });
+        const constants = [...slots].sort().flatMap((slot) => {
+            const binding = bindings?.[slot];
+            return binding && "constant" in binding ? [[slot, binding] as const] : [];
+        });
+        const fixed = new Set(constants.map(([slot]) => slot));
         const edges = [...slots]
-            .filter((slot) => !egress.has(slot) || propertySlots.has(slot))
+            .filter((slot) => !fixed.has(slot) && (!egress.has(slot) || propertySlots.has(slot)))
             .sort()
             .map((slot) => {
                 const input = Object.hasOwn(bindings ?? {}, slot) && bindings?.[slot];
                 const selection = input && "provider" in input ? input : undefined;
                 const child = input && "provider" in input ? input.provider : input;
-                if (!child || "origin" in child)
+                if (!child || "origin" in child || "constant" in child)
                     throw new TypeError("Missing module import " + [...current, slot].join("."));
                 const ref = targets.has(slot);
                 const declared = imports && Object.hasOwn(imports, slot) ? imports[slot] : undefined;
@@ -1020,6 +1062,14 @@ export function build(
         const node: ReleaseNode = {
             implementation,
             ...(routes !== undefined && { router: routes }),
+            ...(constants.length && {
+                constants: {
+                    signature: describeModule(
+                        Object.fromEntries(constants.map(([slot, { field }]) => [slot, field]))
+                    ),
+                    values: Object.fromEntries(constants.map(([slot, { constant }]) => [slot, constant])),
+                },
+            }),
             ...(parameters && Object.keys(parameters).length && { parameters: describeModule(parameters) }),
             ...(semver !== undefined && { version: semver }),
             imports: Object.fromEntries(edges),
@@ -1084,6 +1134,7 @@ export interface ModuleLock {
                 readonly resolution?: string;
                 readonly egress?: ReleaseNode["egress"];
                 readonly router?: ReleaseNode["router"];
+                readonly constants?: string;
                 readonly properties?: Readonly<
                     Record<string, NonNullable<ReleaseNode["imports"][string]["source"]>>
                 >;
@@ -1122,6 +1173,7 @@ export function lockfile(input: ReleaseGraph): ModuleLock {
                             }),
                             ...(node.egress && { egress: node.egress }),
                             ...(node.router && { router: node.router }),
+                            ...(node.constants && { constants: fingerprint(node.constants) }),
                             ...(modules.length && { modules: Object.fromEntries(modules) }),
                             ...(properties.length && { properties: Object.fromEntries(properties) }),
                             imports: Object.fromEntries(

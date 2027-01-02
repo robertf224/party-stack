@@ -38,11 +38,17 @@ export interface RowQuery {
 }
 
 type ObjectName<O extends OntologyDefinition> = keyof O["objectTypes"] & string;
+// Older declarations and dynamically installed contracts only guarantee the key.
+type Readable<T extends { primaryKey: string }> =
+    | T["primaryKey"]
+    | (T extends { readable: infer R } ? R : never);
 type Visible<O extends OntologyDefinition, N extends ObjectName<O>> =
     string extends ObjectName<O>
         ? Record<string, unknown>
-        : Partial<ObjectOf<O, N>> &
-              Pick<ObjectOf<O, N>, O["objectTypes"][N]["primaryKey"] & keyof ObjectOf<O, N>>;
+        : N extends ObjectName<O>
+          ? Partial<ObjectOf<O, N>> &
+                Pick<ObjectOf<O, N>, Readable<O["objectTypes"][N]> & keyof ObjectOf<O, N>>
+          : never;
 
 /** Reads describe the input snapshot, excluding staged writes. A short
  * transaction rechecks both reads and ranges before committing all writes. */

@@ -4,7 +4,7 @@ import { adapterProvider } from "@party-stack/ontology-host";
 import { makeHost } from "@party-stack/ontology-host";
 import {
     adapter,
-    implementation,
+    implementOntology,
     exportedOntology,
     provide,
     cachedProxy,
@@ -42,7 +42,7 @@ const catalog = s.ontology({
 const published = { objectTypes: { Listing: ["id", "title"] } } as const;
 const view = exportedOntology(catalog, published);
 const remote = adapter(
-    implementation(catalog, {
+    implementOntology(catalog, {
         exports: published,
     }),
     "catalog"
@@ -85,7 +85,7 @@ const forms = s.ontology({
         actions: ["publish", "withdraw"].map((actionType) => ({ actionType, check: authorOnly })),
     },
 });
-const app = provide(implementation(forms), { catalog: form });
+const app = provide(implementOntology(forms), { catalog: form });
 const query = {
     select: [
         sub("data", {

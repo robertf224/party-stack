@@ -70,11 +70,13 @@ export function identifier(rid: string) {
 }
 
 function dataType(type: TypeDef): Record<string, unknown> {
+    if ("checks" in type.value && type.value.checks?.length)
+        throw new TypeError("Foundry function publication cannot preserve value checks.");
     switch (type.kind) {
         case "list":
             return { type: "list", list: { elementsType: dataType(type.value.elementType) } };
         case "string":
-            if (type.value.constraint || type.value.suggestions?.length)
+            if (type.value.suggestions?.length)
                 throw new TypeError(
                     "Foundry function publication cannot preserve string constraints or suggestions."
                 );

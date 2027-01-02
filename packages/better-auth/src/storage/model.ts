@@ -1,4 +1,5 @@
-import { Type, StringConstraint, type TypeDef } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import { Type, type TypeDef } from "@party-stack/ontology-spec";
 import { getAuthTables, getSchema } from "better-auth/db";
 import { Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -12,7 +13,7 @@ export const fieldType = (attribute: DBFieldAttribute): TypeDef => {
     const type = attribute.type;
     if (Array.isArray(type))
         return Type.string({
-            constraint: StringConstraint.enum({ options: type.map((value) => ({ value, label: value })) }),
+            ...stringChoices(type.map((value) => ({ value, label: value }))),
         });
     switch (type) {
         case "string":

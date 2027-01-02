@@ -11,7 +11,7 @@ import {
     type EgressInput,
     egress,
     egressAuthority,
-    implementation,
+    implementOntology,
     schema as s,
     Type,
 } from "@party-stack/ontology-spec";
@@ -51,7 +51,7 @@ function weather(
     api: EgressInput = getObject(bound, "Source", source.rid).access
 ) {
     const app = provide(
-        implementation(ir, {
+        implementOntology(ir, {
             version,
             functions: {
                 forecast: {

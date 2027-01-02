@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import {
     queryData,
+    requestBudget,
     BackendError,
     type ActionRequest,
     type OntologyBackendService,
@@ -1400,4 +1401,105 @@ it.effect(
                 expect(yield* store.due).toEqual([]);
             }).pipe(Effect.provideService(Runtime, runtime));
         })
+);
+
+it.effect(
+    "an opt-in batch obeys the transport budget and replays its frozen requests against the original receipts",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(host(), scope);
+            for (const id of ["a", "b", "c", "d"]) yield* first.application(id);
+            let active = 0,
+                maximum = 0;
+            const ids = new Map<string, string>();
+            const deliveries: string[] = [];
+            let lose = true;
+            const wrap = (owner: OntologyBackendService) => ({
+                ...owner,
+                requestBudget: requestBudget(2),
+                applyAction: (req: ActionRequest) =>
+                    Effect.gen(function* () {
+                        const key = String(req.parameters.application);
+                        active++;
+                        maximum = Math.max(maximum, active);
+                        deliveries.push(key);
+                        if (ids.has(key)) expect(req.id).toBe(ids.get(key));
+                        ids.set(key, req.id);
+                        yield* Effect.yieldNow;
+                        const receipt = yield* owner.applyAction(req);
+                        active--;
+                        if (lose && key === "b") {
+                            lose = false;
+                            return yield* unavailable();
+                        }
+                        return receipt;
+                    }),
+            });
+            const live = yield* Scope.provide(first.start(wrap(first.owner)), scope);
+            yield* first.runtime.scheduler.start;
+            const batch = workflow({
+                ontology,
+                parameters: { candidate: s.string() },
+                steps: ({ query, forEach, applyAction, parameters }) => {
+                    const rows = query.from({ a: "Application" }).select(({ a }) => ({ id: a.id }));
+                    forEach(
+                        rows,
+                        (row) =>
+                            applyAction("credit", { application: row.id, clearance: parameters.candidate }),
+                        { concurrency: 4 }
+                    );
+                },
+            });
+            yield* live.start(batch, input);
+            yield* first.wake;
+            expect((yield* live.state(input.id))?.status).toBe("retrying");
+            expect(maximum).toBe(2);
+            expect(deliveries).toHaveLength(4);
+            yield* Scope.close(scope, Exit.void);
+            const cold = yield* host();
+            const resumed = yield* cold.start(wrap(cold.owner));
+            yield* cold.runtime.scheduler.start;
+            yield* cold.application("late");
+            yield* TestClock.adjust(1_000);
+            yield* cold.wake;
+            expect((yield* resumed.state(input.id))?.status).toBe("completed");
+            expect(new Set(ids.values()).size).toBe(4);
+            expect(maximum).toBe(2);
+            for (const id of ["a", "b", "c", "d"])
+                expect(yield* cold.check(id)).toMatchObject({ clearance: "ada" });
+            expect(yield* cold.check("late")).toBeUndefined();
+        })
+);
+
+it.effect("a domain rejection publishes only its static code and skips the join", ({ expect }) =>
+    Effect.gen(function* () {
+        const { host } = yield* setup;
+        const instance = yield* host();
+        const live = yield* instance.start();
+        yield* instance.runtime.scheduler.start;
+        const program = workflow({
+            ontology,
+            parameters: { candidate: s.string() },
+            steps: ({ parameters, caseWhen, fail, applyAction }) => {
+                caseWhen({ when: eq(parameters.candidate, "ada"), then: () => fail("Ineligible") });
+                applyAction("close", { candidate: parameters.candidate, message: "done" });
+            },
+        });
+        yield* live.start(program, input);
+        yield* instance.wake;
+        const rejected = yield* live.state(input.id);
+        expect(rejected).toMatchObject({
+            status: "failed",
+            failure: "ValidationFailed",
+            errorCode: "Ineligible",
+        });
+        expect(JSON.stringify(rejected)).not.toContain(JSON.stringify(input.parameters.candidate));
+        expect(yield* instance.decision()).toBeUndefined();
+        yield* live.start(program, { id: "other", parameters: { candidate: "bob" } });
+        yield* instance.wake;
+        expect((yield* live.state("other"))?.status).toBe("completed");
+        expect(yield* instance.decision("bob")).toMatchObject({ message: "done" });
+    })
 );

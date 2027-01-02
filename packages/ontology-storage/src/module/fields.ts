@@ -4,6 +4,7 @@ import {
     directInputPath,
     inputPath,
     recordExpression,
+    valueChecks,
 } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Schema } from "effect";
@@ -42,6 +43,10 @@ export function requireKeys(map: ReadonlyMap<string, unknown>, keys: readonly st
  * an unchanged spelling through a changed referenced value or object identity. */
 export function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<string>()): unknown {
     const visit = (type: TypeDef) => typeIdentity(ir, type, seen);
+    // Diagnostic text and codes affect the report, not which values
+    // can be carried forward without a migration.
+    const tests = valueChecks(value)?.map(({ test }) => test);
+    const checks = tests?.length ? { checks: tests } : {};
     switch (value.kind) {
         case "reference": {
             const named = ir.types.find((t) => t.name === value.value.name);
@@ -69,26 +74,27 @@ export function typeIdentity(ir: OntologyIR, value: TypeDef, seen = new Set<stri
         }
         case "struct":
             return {
+                ...checks,
                 struct: value.value.fields
                     .map((f) => [f.name, visit(f.type)] as const)
                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
             };
         case "stream":
         case "list":
-            return { [value.kind]: { ...value.value, elementType: visit(value.value.elementType) } };
+            return { [value.kind]: { ...checks, elementType: visit(value.value.elementType) } };
         case "optional":
         case "encrypted":
             return { kind: value.kind, type: visit(value.value.type) };
         case "map":
-            return { map: [visit(value.value.keyType), visit(value.value.valueType)] };
+            return { ...checks, map: [visit(value.value.keyType), visit(value.value.valueType)] };
         case "result":
             return { result: [visit(value.value.okType), visit(value.value.errType)] };
         case "union":
-            return { union: value.value.variants.map((v) => [v.name, visit(v.type)]) };
+            return { ...checks, union: value.value.variants.map((v) => [v.name, visit(v.type)]) };
         case "string":
-            return { string: value.value.constraint };
+            return { string: checks.checks };
         default:
-            return value;
+            return "checks" in value.value ? { kind: value.kind, value: checks } : value;
     }
 }
 export const sameType = (before: OntologyIR, after: OntologyIR, a: TypeDef, b: TypeDef) =>

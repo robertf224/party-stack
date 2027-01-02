@@ -1,3 +1,5 @@
+import { compileCheck, membershipCheck, patternCheck, stringChoices } from "@party-stack/ontology-spec";
+import { gte, input, length, literal, lte } from "@party-stack/ontology-spec/query/ir";
 import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
 import type {
     ObjectPropertyType,
@@ -5,7 +7,7 @@ import type {
     ValueTypeConstraint,
     ValueTypeFieldType,
 } from "@osdk/foundry.ontologies";
-import type { PropertyDef, StringConstraint, TypeDef } from "@party-stack/ontology-spec";
+import type { Check, Expression, PropertyDef, StringTypeDef, TypeDef } from "@party-stack/ontology-spec";
 
 export function convertFoundryValueTypeFieldType(
     type: ValueTypeFieldType,
@@ -13,42 +15,47 @@ export function convertFoundryValueTypeFieldType(
 ): TypeDef {
     switch (type.type) {
         case "string":
-            return { kind: "string", value: { constraint: extractStringConstraint(constraints) } };
+            return { kind: "string", value: stringConstraints(constraints) };
         case "boolean":
             return { kind: "boolean", value: {} };
         case "byte":
         case "short":
         case "integer":
         case "long":
-            return { kind: "integer", value: {} };
+            return { kind: "integer", value: numericConstraints("integer", constraints) };
         case "float":
-            return { kind: "float", value: {} };
+            return { kind: "float", value: numericConstraints("float", constraints) };
         case "double":
         case "decimal":
-            return { kind: "double", value: {} };
+            return { kind: "double", value: numericConstraints("double", constraints) };
         case "date":
             return { kind: "date", value: {} };
         case "timestamp":
             return { kind: "timestamp", value: {} };
-        case "array":
+        case "array": {
+            if (!type.subType) throw new Error("Expected Foundry array subtype.");
+            const checks: Check[] = [];
+            const elements: ValueTypeConstraint[] = [];
+            for (const constraint of constraints) {
+                if (constraint.type !== "array") continue;
+                checks.push(
+                    ...bounds(length(input("value")), constraint.minimumSize, constraint.maximumSize)
+                );
+                if (constraint.valueConstraint) elements.push(constraint.valueConstraint);
+            }
             return {
                 kind: "list",
                 value: {
-                    elementType: (() => {
-                        if (!type.subType) throw new Error("Expected Foundry array subtype.");
-                        return convertFoundryValueTypeFieldType(type.subType);
-                    })(),
+                    elementType: convertFoundryValueTypeFieldType(type.subType, elements),
+                    ...(checks.length && { checks }),
                 },
             };
+        }
         case "optional":
+            if (!type.wrappedType) throw new Error("Expected Foundry optional type.");
             return {
                 kind: "optional",
-                value: {
-                    type: (() => {
-                        if (!type.wrappedType) throw new Error("Expected Foundry optional type.");
-                        return convertFoundryValueTypeFieldType(type.wrappedType);
-                    })(),
-                },
+                value: { type: convertFoundryValueTypeFieldType(type.wrappedType, constraints) },
             };
         case "map":
             return {
@@ -173,27 +180,68 @@ export function convertFoundryStructField(field: StructFieldType): PropertyDef {
     };
 }
 
-function extractStringConstraint(constraints: ValueTypeConstraint[]): StringConstraint | undefined {
-    const enumConstraint = constraints.find((constraint) => constraint.type === "enum");
-    if (enumConstraint) {
-        const options = enumConstraint.options
-            .filter((option): option is string => typeof option === "string")
-            .map((value) => ({ value }));
-        if (options.length > 0) {
-            return {
-                kind: "enum",
-                value: { options },
-            };
+function bounds(value: Expression, minimum: unknown, maximum: unknown): Check[] {
+    const checks: Check[] = [];
+    if (Number.isFinite(minimum)) checks.push({ test: gte(value, literal(minimum)) });
+    if (Number.isFinite(maximum)) checks.push({ test: lte(value, literal(maximum)) });
+    return checks;
+}
+
+function numericConstraints(kind: "integer" | "float" | "double", constraints: ValueTypeConstraint[]) {
+    const checks: Check[] = [];
+    for (const constraint of constraints) {
+        if (constraint.type === "range") {
+            checks.push(...bounds(input("value"), constraint.minimumValue, constraint.maximumValue));
+        } else if (constraint.type === "enum" && kind === "integer") {
+            const options = constraint.options.filter((option): option is number =>
+                Number.isSafeInteger(option)
+            );
+            if (options.length) checks.push(membershipCheck(options));
         }
     }
+    return checks.length ? { checks } : {};
+}
 
-    const regexConstraint = constraints.find((constraint) => constraint.type === "regex");
-    if (regexConstraint) {
-        return {
-            kind: "regex",
-            value: { regex: regexConstraint.pattern },
-        };
+function stringConstraints(constraints: ValueTypeConstraint[]): StringTypeDef {
+    const checks: Check[] = [];
+    let suggestions: StringTypeDef["suggestions"];
+    for (const constraint of constraints) {
+        switch (constraint.type) {
+            case "enum": {
+                const options = constraint.options
+                    .filter((option): option is string => typeof option === "string")
+                    .map((value) => ({ value }));
+                if (!options.length) break;
+                const choices = stringChoices(options);
+                checks.push(...(choices.checks ?? []));
+                suggestions ??= choices.suggestions;
+                break;
+            }
+            case "length":
+                checks.push(
+                    ...bounds(length(input("value")), constraint.minimumLength, constraint.maximumLength)
+                );
+                break;
+            case "regex": {
+                const { pattern, partialMatch } = constraint;
+                const check = foundryPatternCheck(partialMatch ? pattern : "^(?:" + pattern + ")$");
+                if (check) checks.push(check);
+                break;
+            }
+        }
     }
+    return { ...(checks.length && { checks }), ...(suggestions && { suggestions }) };
+}
 
-    return undefined;
+// A provider can enforce a wider regex dialect. Keep unsupported syntax
+// remote so it cannot invalidate unrelated fields in an imported ontology.
+export function foundryPatternCheck(pattern: string) {
+    try {
+        const check = patternCheck(pattern);
+        compileCheck(check);
+        return check;
+    } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        return undefined;
+    }
 }

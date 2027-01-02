@@ -14,7 +14,7 @@ Here all members of a tenant can read and edit its documents. The
 
 ```ts
 import { makeHost } from "@party-stack/ontology-host";
-import { implementation, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
+import { implementOntology, provide, schema as s, type OntologyReference } from "@party-stack/ontology-spec";
 import { createOntology } from "@party-stack/ontology-spec/program";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { build } from "@party-stack/ontology-storage/module";
@@ -49,8 +49,8 @@ const library = s.ontology({
     }),
 });
 
-const app = provide(implementation(library), {
-    editor: implementation(editor, { version: "1.0.0" }),
+const app = provide(implementOntology(library), {
+    editor: implementOntology(editor, { version: "1.0.0" }),
 });
 const graph = build(app);
 
@@ -240,12 +240,12 @@ the module. Here `process`, `assign` and `archive` each accept `{ ticket }`.
 `process` gets its parameter types from the action declaration.
 
 ```ts
-import { implementation, provide } from "@party-stack/ontology-spec";
+import { implementOntology, provide } from "@party-stack/ontology-spec";
 import { and, eq } from "@party-stack/ontology-spec/query";
 import { workflows } from "@party-stack/workflows";
 
 const jobs = provide(workflows);
-const support = implementation(ontology, {
+const support = implementOntology(ontology, {
     actionTypes: {
         process: jobs.workflow(({ query, parameters, applyAction, waitFor, sleep }) => {
             applyAction("assign", parameters);
@@ -407,7 +407,7 @@ For example, a publishing module can read the same catalog for every book.
 import { queryBuilder } from "@party-stack/ontology-spec/query";
 
 const entries = queryBuilder<typeof library.Type>().from({ e: "Entry" });
-const publishing = implementation(
+const publishing = implementOntology(
     s.ontology({
         id: "publishing",
         user: s.string(),
@@ -490,11 +490,11 @@ actions. It grants no access to replica administration. See the
 Use `actionTypes` for every action implementation. A bare JavaScript handler reads an authorized snapshot and returns `{ edits, result }`. The owner validates the edits and commits them with the receipt. For code that needs transaction or encryption access, declare the execution mode alongside `run`.
 
 ```ts
-import { implementation, provide, egress } from "@party-stack/ontology/module";
+import { implementOntology, provide, egress } from "@party-stack/ontology/module";
 import * as s from "@party-stack/ontology/schema";
 
 export default provide(
-    implementation(vault, {
+    implementOntology(vault, {
         actionTypes: {
             save: {
                 mode: "atomic",
@@ -577,10 +577,10 @@ Import a library with named exports from a TypeScript module. One handler
 can use the same calculation for a function and an action.
 
 ```ts
-import { implementation } from "@party-stack/ontology/module";
+import { implementOntology } from "@party-stack/ontology/module";
 import { add } from "./sum.wasm";
 
-export default implementation(counter, {
+export default implementOntology(counter, {
     functions: { step: ({ n }) => add(n, 2) },
     actionTypes: { advance: ({ n }) => ({ edits: [], result: add(n, 3) }) },
 });
@@ -607,7 +607,7 @@ no redirects. With no approved origins, ordinary URL grants fail at planning.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { egress, module, implementation, provide } from "@party-stack/ontology/module";
+import { egress, module, implementOntology, provide } from "@party-stack/ontology/module";
 import { Platform } from "@party-stack/runtime";
 
 const origin = "https://directory.example";
@@ -618,7 +618,7 @@ const reader = module({
     build({ service }) {
         return {
             reader: provide(
-                implementation(statusContract, {
+                implementOntology(statusContract, {
                     functions: {
                         status: {
                             imports: { service: s.egressReference() },
@@ -716,7 +716,7 @@ an instance.
 ```ts
 const imports = { api: s.egressReference(), version: s.string() };
 const directory = module({ imports, exports: { ontology: Directory } });
-const app = provide(implementation(App), { directory });
+const app = provide(implementOntology(App), { directory });
 
 // On a Connector object or action parameter, declare a typed choice.
 const connector = { id: s.string(), provider: s.moduleReference(directory) };
@@ -762,7 +762,7 @@ fresh approval. HTTP installers include the same `for` target at review and
 activation.
 
 The same import can accept a separately installed owned ontology. For example,
-`module({ exports: { ontology: Notes } })` accepts either `build(implementation(Notes))` or
+`module({ exports: { ontology: Notes } })` accepts either `build(implementOntology(Notes))` or
 a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
 `instantiate(lookup(bookRef).provider).ontology` creates a distinct instance. The
 package can compose owned implementations, bundled adapters, proxies,
@@ -805,9 +805,9 @@ For example, if `Customers` and `Orders` have IDs `"customers"` and `"orders"`,
 
 ```ts
 const crm = module({ exports: { customers: Customers, orders: Orders } });
-const office = provide(implementation(Office), crm.exports);
+const office = provide(implementOntology(Office), crm.exports);
 const customerGraph = build({
-    exports: { customers: implementation(Customers), orders: implementation(Orders) },
+    exports: { customers: implementOntology(Customers), orders: implementOntology(Orders) },
 });
 
 // In an Office action with a provider parameter of type s.moduleReference(crm)
@@ -839,7 +839,7 @@ const parameters = { provider: s.moduleReference(profile) };
 const { ontology: ref } = instantiate(provider, { api: lookup(account).access });
 
 // In the independently built package
-const service = implementation(Profile, {
+const service = implementOntology(Profile, {
     functions: {
         read: {
             imports,
@@ -1010,7 +1010,7 @@ outbound requests.
 The consuming module imports the inventory. A saved grant travels with the object.
 
 ```ts
-const definition = implementation(ontology, {
+const definition = implementOntology(ontology, {
     imports: { inventory },
     functions: { lookup },
 });
@@ -1078,13 +1078,13 @@ messages. An overflow closes the socket and returns an error.
 
 ## Assemble a module
 
-An `implementation` supplies the behavior of one ontology. A `module` builds
+An `implementOntology` supplies the behavior of one ontology. A `module` builds
 named exports from declared imports. Pick the export you want to deploy.
 For example, an issue tracker can share its task data with a read-only view.
 
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
-import { build, implementation, module, projected, provide } from "@party-stack/ontology/module";
+import { build, implementOntology, module, projected, provide } from "@party-stack/ontology/module";
 
 const tasks = s.ontology({
     id: "tasks",
@@ -1103,7 +1103,7 @@ const tracker = module({
     },
 });
 
-const installed = provide(tracker, { source: implementation(tasks) });
+const installed = provide(tracker, { source: implementOntology(tasks) });
 const graph = build(installed.preview);
 ```
 
@@ -1132,7 +1132,7 @@ const configured = module({
     build: ({ source, reviewer, limit }) => ({ source, reviewer, limit }),
 });
 const form = JSON.parse(JSON.stringify(configured.ir));
-checkModuleInputs(form, { source: implementation(tasks), reviewer: "pat", limit: 20 });
+checkModuleInputs(form, { source: implementOntology(tasks), reviewer: "pat", limit: 20 });
 ```
 
 The same validation runs on assembly. Only top-level resource slots can
@@ -1151,7 +1151,7 @@ is a normal value, so another object can reference it immediately.
 ```ts
 const staff = module({
     build(_, { object }) {
-        const team = implementation(directory);
+        const team = implementOntology(directory);
         const manager = object(team, "Employee", { id: "lead", managers: [] });
         object(team, "Employee", { id: "dev", managers: [{ account: manager.id }] });
         return { team };
@@ -1166,7 +1166,7 @@ describes a read to perform at runtime. It cannot supply a literal at build
 time or become part of a managed record.
 
 ```ts
-const report = implementation(reports, {
+const report = implementOntology(reports, {
     functions: {
         officeTimeZone: {
             imports: { zone: s.string() },
@@ -1320,7 +1320,7 @@ between layouts requires an explicit transfer.
   leaves and deduplicates identical bundles in a verified graph. The CLI can
   bundle inline functions in static `provide` trees, including child modules
   imported from relative files. Package dynamic choices as leaves first. Use
-  `implementation({ release, exports: { functions: ["label"] } })` to expose
+  `implementOntology({ release, exports: { functions: ["label"] } })` to expose
   a smaller public contract from a packaged release. Exports never change the
   dependencies the implementation needs. An unexported reference field cannot
   become a fixed import by narrowing the public schema.

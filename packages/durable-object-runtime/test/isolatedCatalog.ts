@@ -1,7 +1,7 @@
 import { egressAuthority } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { deriveEgress, instantiate, lookup, deleteObject } from "@party-stack/ontology-spec/program";
-import { moduleReference, module, implementation, provide } from "@party-stack/ontology/module";
+import { moduleReference, module, implementOntology, provide } from "@party-stack/ontology/module";
 
 // The app ships before the adapter. Only its requirements are fixed here.
 const directory = module({
@@ -43,7 +43,7 @@ const app = s.ontology({
         }),
     }),
 });
-export default provide(implementation(app), {
+export default provide(implementOntology(app), {
     directory,
     network: egressAuthority("https://remote.example/data"),
 });

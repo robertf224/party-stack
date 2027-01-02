@@ -27,7 +27,13 @@ import {
     type Ref,
 } from "@party-stack/ontology-spec/query";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { analyzeDelivery, type DeliveryPlan, type DeliveryRequest, type Receiver } from "./compiler.js";
+import {
+    batchArguments,
+    analyzeDelivery,
+    type DeliveryPlan,
+    type DeliveryRequest,
+    type Receiver,
+} from "./compiler.js";
 import type { TypedOntology, Value } from "@party-stack/ontology-spec/author";
 import type { timestamp } from "@party-stack/ontology-spec/values";
 
@@ -88,6 +94,8 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
             ? [options?: { readonly batchSize?: number; readonly flushMs?: number }]
             : []
     ): Functions<O>[F] extends { stream: true } ? void : Ref<Functions<O>[F]["returnType"]>;
+    /** Terminate the whole run. Only an author-supplied code is observable. */
+    fail(this: void, code: string): void;
     /** Relative to first reaching this step, including time spent offline. */
     sleep(this: void, milliseconds: Operand<number, "row">): void;
     /** Resume once the timestamp is reached. Past instants continue immediately. */
@@ -99,7 +107,12 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
         this: void,
         query: TypedQuery<R[]>,
         body: (row: Ref<R>) => void,
-        options?: { readonly key?: keyof R & string }
+        options?: {
+            readonly key?: keyof R & string;
+            /** Opt in for a body containing a single applyAction. Other items
+             * may commit even if one fails. Conflicts retain source order. */
+            readonly concurrency?: number;
+        }
     ): void;
 }
 
@@ -201,6 +214,10 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
                 ? void
                 : Ref<Functions<O>[typeof name]["returnType"]>;
         },
+        fail(code) {
+            emit({ kind: "fail", code });
+            tails = [];
+        },
         sleep(milliseconds) {
             emit({ kind: "sleep", milliseconds: lower(milliseconds) });
         },
@@ -213,7 +230,7 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
         forEach<R>(
             query: TypedQuery<R[]>,
             body: (row: Ref<R>) => void,
-            options?: { key?: keyof R & string }
+            options?: { key?: keyof R & string; concurrency?: number }
         ) {
             const selected = document(ir, query);
             const key = options?.key ?? inferredKey(ir, selected);
@@ -224,7 +241,28 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
             tails = [{ node, key: "each" }];
             body(inputReferences<Record<string, unknown>>([input])[input] as Ref<R>);
             if (!node.each) throw new TypeError("An item handler must perform at least one operation.");
-            tails = outer;
+            if (options?.concurrency !== undefined && options.concurrency !== 1) {
+                const first = receivers[node.each]!;
+                const request = first.request;
+                if (request.kind !== "applyAction" || first.after !== undefined)
+                    throw new TypeError("Concurrent items require one applyAction per item.");
+                // The snapshot remains a durable boundary. The next call
+                // receives an ordinary list of parameter objects.
+                const batch: Receiver = {
+                    request: {
+                        kind: "applyActions",
+                        action: request.action,
+                        parameters: batchArguments(input, request.parameters),
+                        concurrency: options.concurrency,
+                    },
+                };
+                receivers[node.each] = batch;
+                node.request = { kind: "snapshot", query: selected, key };
+                node.save = input;
+                node.after = node.each;
+                delete node.each;
+                tails = [{ node: batch, key: "after" }];
+            } else tails = outer;
         },
     });
     if (result !== undefined) {

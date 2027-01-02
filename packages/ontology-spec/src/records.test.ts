@@ -36,3 +36,48 @@ test("inherited names are data only when explicitly present", () => {
     expect(lens.read({ nested: {} })).toEqual({});
     expect(lens.patch({ nested: {} }, { alias: 1 })).toEqual({ nested: { constructor: 1 } });
 });
+
+test("map binds lexical items independently of inputs, including nesting and empty lists", () => {
+    const local = (name: string) => Expression.localReference({ name });
+    const values = Expression.map({
+        source: inputPath("rows"),
+        binding: "row",
+        body: Expression.map({
+            source: Expression.getAt({ source: local("row"), path: ["items"] }),
+            binding: "item",
+            body: recordExpression({
+                label: inputPath("row"),
+                ordinal: Expression.getAt({ source: local("row"), path: ["ordinal"] }),
+                item: local("item"),
+            }),
+        }),
+    });
+    const project = compileRecord(recordExpression({ values }));
+    expect([...project.inputs]).toEqual(["rows", "row"]);
+    expect(
+        project({
+            rows: [
+                { ordinal: 3, items: [1, 2] },
+                { ordinal: 4, items: [] },
+            ],
+            row: "a",
+        })
+    ).toEqual({
+        values: [
+            [
+                { label: "a", ordinal: 3, item: 1 },
+                { label: "a", ordinal: 3, item: 2 },
+            ],
+            [],
+        ],
+    });
+    expect(() => project({ rows: "x" })).toThrow(/list/);
+    expect(() => compileRecord(recordExpression({ values: local("item") }))).toThrow(/binding/);
+    expect(() =>
+        compileRecord(
+            recordExpression({
+                values: Expression.map({ source: inputPath("rows"), binding: "row", body: values }),
+            })
+        )
+    ).toThrow(/shadowed/);
+});

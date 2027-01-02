@@ -1,8 +1,9 @@
-import { egress, schema as s, StringConstraint } from "@party-stack/ontology-spec";
+import { patternCheck } from "@party-stack/ontology-spec";
+import { egress, schema as s } from "@party-stack/ontology-spec";
 
-const matches = (pattern: RegExp) => s.string({ constraint: StringConstraint.regex(pattern.source) });
+const matches = (pattern: RegExp) => s.string({ checks: [patternCheck(pattern.source)] });
 const text = matches(/[\s\S]/);
-const path = matches(/^\/(?!\/)[A-Za-z0-9._~/-]*$/);
+const path = matches(/^\/(?:[A-Za-z0-9._~-][A-Za-z0-9._~/-]*)?$/);
 const identity = s.struct({
     path,
     id: s.optional(text),

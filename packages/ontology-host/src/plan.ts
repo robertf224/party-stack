@@ -31,6 +31,7 @@ export interface PlannedModule {
         | "parentObject";
     readonly dynamic?: true;
     readonly parameters?: ReleaseNode["parameters"];
+    readonly constants?: ReleaseNode["constants"];
     readonly adapter?:
         | { readonly name: string; readonly version: string }
         | { readonly artifact: string; readonly export: string };
@@ -157,6 +158,7 @@ export function describePlan(
             ...(adapter && { adapter }),
             ...(impl.kind === "adapter" && impl.dynamic && { dynamic: true as const }),
             ...(node.parameters && { parameters: node.parameters }),
+            ...(node.constants && { constants: node.constants }),
             ...(node.egress && {
                 egress: Object.fromEntries(
                     Object.entries(node.egress).map(([slot, binding]) => [

@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { patternCheck } from "./ir/choices.js";
 import { createOntology, lookup, caseWhen as chooseEdits, deleteObject, updateObject } from "./program.js";
 import {
     ensureContent,
@@ -12,7 +13,7 @@ import {
     slice,
 } from "./query/index.js";
 import { validateQueryDocument } from "./query/ir.js";
-import { schema as s, Type as IRType, StringConstraint, validate } from "./index.js";
+import { schema as s, Type as IRType, validate } from "./index.js";
 import type { attachment, OntologyReference, timestamp } from "./utils/values.js";
 
 describe("schema authoring", () => {
@@ -236,7 +237,7 @@ describe("schema authoring", () => {
     it("accepts compact and record forms of generated union constructors", () => {
         expect(IRType.list(IRType.string())).toEqual(IRType.list({ elementType: IRType.string({}) }));
         expect(IRType.string()).toEqual(IRType.string({}));
-        const status = s.string({ constraint: StringConstraint.enum([{ value: "done", label: "Done" }]) });
+        const status = s.oneOf(["done"]);
         expectTypeOf<typeof status.Type>().toEqualTypeOf<"done">();
         expect(IRType.reference("User")).toEqual(IRType.reference({ name: "User" }));
         expect(IRType.struct([])).toEqual(IRType.struct({ fields: [] }));
@@ -356,7 +357,7 @@ it("carries a logical ontology ID independently of local names", () => {
 
 it("checks before branding and rejects accidental mixing of named IDs", async () => {
     const { checkType } = await import("./codecs/index.js");
-    const id = s.string({ constraint: StringConstraint.regex("^id-[0-9]+$") });
+    const id = s.string({ checks: [patternCheck("^id-[0-9]+$")] });
     const app = s.ontology({
         id: "example.accounts",
         types: {

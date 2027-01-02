@@ -554,6 +554,10 @@ export function bindEgress(
             return resolve(binding.runAs);
         };
     const values: Record<string, ValueImport> = Object.create(null);
+    // Constants are checked, public deployment data, available to the
+    // declaring handler regardless of which principal invokes it.
+    for (const [slot, value] of Object.entries(node.constants?.values ?? {}))
+        values[slot] = bind(slot, () => Effect.succeed(value));
     for (const [slot, value] of Object.entries(inputs.values ?? {})) {
         const selected = inputs.valueSelections?.[slot];
         values[slot] = bind(slot, (service) =>

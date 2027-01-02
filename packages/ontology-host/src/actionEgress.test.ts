@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { compose, getObject, egressAuthority } from "@party-stack/ontology-spec";
 import {
-    implementation,
+    implementOntology,
     provide,
     egress,
     schema as s,
@@ -52,7 +52,7 @@ const graph = decodeGraph(
     encodeGraph(
         build(
             provide(
-                implementation(app, {
+                implementOntology(app, {
                     actionTypes: {
                         send: {
                             javascript: "worker",
@@ -158,7 +158,7 @@ it.live(
     "service actions resolve selected accounts as the service and never borrow a caller's grant",
     ({ expect }) =>
         Effect.gen(function* () {
-            const directory = provide(implementation(app), {
+            const directory = provide(implementOntology(app), {
                 account: egressAuthority(grant.origin + "/api", { methods: ["POST"] }),
             });
             const names = ["personal", "shared", "asCaller"];
@@ -177,7 +177,7 @@ it.live(
                 javascript: "mail",
                 imports: { my: s.egressReference() },
             } as const;
-            const sender = implementation(actions, {
+            const sender = implementOntology(actions, {
                 actionTypes: {
                     personal: { ...current, runAs: "mail" },
                     shared: { ...current, runAs: "mail", imports: { team: s.egressReference() } },

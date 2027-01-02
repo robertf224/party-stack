@@ -14,7 +14,7 @@ import {
     adapter,
     alias,
     compose,
-    implementation as makeImplementation,
+    implementOntology as makeImplementation,
     provide,
     cachedProxy,
     schema as s,

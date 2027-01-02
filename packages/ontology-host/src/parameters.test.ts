@@ -6,7 +6,7 @@ import {
     adapter,
     getObject,
     cachedProxy,
-    implementation,
+    implementOntology,
     provide,
     proxy,
     replica,
@@ -95,7 +95,7 @@ const graph = (mode: string, dynamic = false, pathPrefix = "/people") => {
     return decodeGraph(
         encodeGraph(
             build(
-                provide(implementation(catalog), {
+                provide(implementOntology(catalog), {
                     directory: target,
                     directoryApi: egressAuthority(origin, { methods: ["GET"], pathPrefix }),
                 })
@@ -386,11 +386,21 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
             }),
         });
         const authority = egressAuthority(origin);
-        const assembly = provide(implementation(root), ({ self }) => ({
+        const assembly = provide(implementOntology(root), ({ self }) => ({
             directoryApi: authority,
             directory: provide(
-                adapter(remote, { imports: { api: s.egressReference(), title: s.string() }, run: "lookup" }),
+                adapter(remote, {
+                    imports: {
+                        api: s.egressReference(),
+                        title: s.string(),
+                        flags: s.list(s.string()),
+                        config: s.struct({ origin: s.string(), provider: s.string() }),
+                    },
+                    run: "lookup",
+                }),
                 {
+                    flags: ["fast", "safe"],
+                    config: { origin: "local", provider: "public" },
                     title: getObject(self, "Account", "shared").label,
                     api: getObject(self, "Account", "shared").access,
                 }
@@ -404,6 +414,8 @@ it.live("a property-bound adapter rechecks its original grant even on cache hits
                     open: ({ definition, egress, env }) =>
                         Effect.gen(function* () {
                             yield* egress.open(env.api as EgressReference);
+                            expect(env.flags).toEqual(["fast", "safe"]);
+                            expect(env.config).toEqual({ origin: "local", provider: "public" });
                             return makeOntologyBackend({
                                 ir: definition,
                                 name: "lookup",

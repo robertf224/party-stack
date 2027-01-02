@@ -5,7 +5,7 @@ import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { localClient } from "@party-stack/ontology/local";
-import { implementation, build, provide, type ModuleRelease } from "@party-stack/ontology/module";
+import { implementOntology, build, provide, type ModuleRelease } from "@party-stack/ontology/module";
 import { loadTrustedJavaScript } from "@party-stack/ontology/module/node";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
@@ -208,12 +208,12 @@ export const makeCloud = Effect.fn("Desktop.cloud")(function* (publisher: Module
     yield* host.deploy(
         "workspace",
         build(
-            provide(implementation(workspace), {
-                discussion: implementation(discussion),
+            provide(implementOntology(workspace), {
+                discussion: implementOntology(discussion),
             })
         )
     );
-    yield* host.deploy("journal", build(implementation(journal)));
+    yield* host.deploy("journal", build(implementOntology(journal)));
     const logs = yield* host.bind("journal", journal);
     const store = yield* host.bind("store", catalog);
     const work = yield* host.bind("workspace", workspace);

@@ -1,3 +1,4 @@
+import { allowedValues, stringPattern, stringOptions } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { eligibleKeys, patternGenerator, type KeyPlan } from "./keys.js";
 import { invalid, stream } from "./random.js";
@@ -124,19 +125,22 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                     return (i) => ({ ontology: value.value.ontology ?? name, id: prefix + i });
                 }
                 case "string": {
-                    const { constraint, suggestions } = value.value;
-                    if (constraint?.kind === "enum")
-                        return choose(constraint.value.options.map((o) => o.value));
-                    if (constraint?.kind === "regex") {
-                        const make = patternGenerator(path, constraint.value.regex);
+                    const { suggestions } = value.value;
+                    const members = allowedValues(value);
+                    if (members) return choose(members);
+                    const pattern = stringPattern(value.value);
+                    if (pattern !== undefined) {
+                        const make = patternGenerator(path, pattern);
                         return (i) => make(random(i));
                     }
                     if (suggestions?.length) return choose(suggestions.map((o) => o.value));
                     const field = parts.at(-1)!;
                     return (i) => field + " " + (i + 1);
                 }
-                case "integer":
-                    return (i) => Math.floor(random(i) * 1000);
+                case "integer": {
+                    const members = allowedValues(value);
+                    return members ? choose(members) : (i) => Math.floor(random(i) * 1000);
+                }
                 case "float":
                 case "double":
                     return (i) => random(i) * 1000;
@@ -158,10 +162,7 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                 }
                 case "map": {
                     const key = value.value.keyType;
-                    const keys =
-                        key.kind === "string" && key.value.constraint?.kind === "enum"
-                            ? key.value.constraint.value.options
-                            : [];
+                    const keys = key.kind === "string" ? (stringOptions(key.value) ?? []) : [];
                     const entries = keys.map(({ value: k }) => [k, child(value.value.valueType, k)] as const);
                     return (i) => Object.fromEntries(entries.map(([key, make]) => [key, make?.(i)]));
                 }

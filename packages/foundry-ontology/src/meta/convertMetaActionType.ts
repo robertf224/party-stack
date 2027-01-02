@@ -1,6 +1,8 @@
 import { fromBlueprintIconName } from "@party-stack/icons-blueprint";
+import { stringChoices } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { toOntologyActionTypeName } from "../utils/actionTypeName.js";
+import { foundryPatternCheck } from "./convertMetaTypeDef.js";
 import {
     convertOmsActionParameterDefaults,
     convertOmsActionParameterStringConstraint,
@@ -21,7 +23,7 @@ import type {
     ActionTypeDef,
     Expression,
     PropertyAssignment,
-    StringConstraint,
+    StringTypeDef,
     StringSuggestion,
     TypeDef,
 } from "@party-stack/ontology-spec";
@@ -35,27 +37,27 @@ function maybeOptional(type: TypeDef, required: boolean): TypeDef {
     return required ? type : { kind: "optional", value: { type } };
 }
 
-function stringType(constraint?: StringConstraint, suggestions?: StringSuggestion[]): TypeDef {
+function stringType(constraint?: StringTypeDef, suggestions?: StringSuggestion[]): TypeDef {
     return {
         kind: "string",
         value: {
-            constraint,
-            suggestions,
+            ...constraint,
+            ...(suggestions && { suggestions }),
         },
     };
 }
 
-function applyStringConstraintFallback(type: TypeDef, constraint: StringConstraint | undefined): TypeDef {
+function applyStringConstraintFallback(type: TypeDef, constraint: StringTypeDef | undefined): TypeDef {
     if (!constraint) return type;
     switch (type.kind) {
         case "string":
-            return type.value.constraint
+            return type.value.checks?.length
                 ? type
                 : {
                       ...type,
                       value: {
                           ...type.value,
-                          constraint,
+                          ...constraint,
                       },
                   };
         case "optional":
@@ -309,25 +311,18 @@ function convertActionParameterType(
 
 function convertActionParameterStringConstraint(
     validation?: ActionParameterValidation
-): StringConstraint | undefined {
+): StringTypeDef | undefined {
     const allowedValues = validation?.defaultValidation.allowedValues;
     if (allowedValues?.type === "oneOf" && !allowedValues.otherValuesAllowed) {
         const options = allowedValues.options.flatMap((option) => {
             const value: unknown = option.value;
             return typeof value === "string" ? [{ value, label: option.displayName }] : [];
         });
-        return options.length > 0
-            ? {
-                  kind: "enum",
-                  value: { options },
-              }
-            : undefined;
+        return options.length > 0 ? stringChoices(options) : undefined;
     }
     if (allowedValues?.type === "text" && allowedValues.regex) {
-        return {
-            kind: "regex",
-            value: { regex: allowedValues.regex },
-        };
+        const check = foundryPatternCheck(allowedValues.regex);
+        return check ? { checks: [check] } : undefined;
     }
     return undefined;
 }

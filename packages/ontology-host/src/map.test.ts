@@ -9,7 +9,7 @@ import {
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     adapter,
-    implementation,
+    implementOntology,
     provide,
     cachedProxy,
     schema as s,
@@ -47,7 +47,7 @@ const world = s.ontology({
     context: { type: s.struct({ tenant: s.string() }) },
     functions: { around: s.functionSignature({ parameters: coordinates, returnType: s.unknown() }) },
 });
-const map = implementation(world, {
+const map = implementOntology(world, {
     imports: { atlas },
     functions: { around: { external: "around", version: "1" } },
 });

@@ -4,7 +4,14 @@ import {
     Expression,
     type RecordExpression,
 } from "@party-stack/ontology-spec";
-import { compose, implementation, onEnter, onSchedule, owned, schema as s } from "@party-stack/ontology-spec";
+import {
+    compose,
+    implementOntology,
+    onEnter,
+    onSchedule,
+    owned,
+    schema as s,
+} from "@party-stack/ontology-spec";
 import { and, eq, lte, now, queryBuilder, compileQuery } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
@@ -51,7 +58,7 @@ const tickets = queryBuilder<typeof ontology.Type>().from({ t: "Ticket" });
 const pending = tickets
     .where(({ t }) => and(eq(t.ready, true), lte(t.after, now())))
     .select(({ t }) => ({ ticket: t.id }));
-const queue = implementation(ontology, {
+const queue = implementOntology(ontology, {
     objects: {
         Automation: [
             { id: "dispatch", subscription: onEnter(pending, { key: "ticket", actionType: "assign" }) },
@@ -61,7 +68,7 @@ const queue = implementation(ontology, {
 
 test("a portable rule changes a release independently of its schema and survives graph packaging", () => {
     const release = buildModule(queue);
-    const implicit = implementation(ontology, {
+    const implicit = implementOntology(ontology, {
         objects: {
             Automation: [{ id: "dispatch", subscription: onEnter(pending, { actionType: "assign" }) }],
         },
@@ -110,7 +117,7 @@ test("release validation rejects a source, key or destination that no longer fit
 test("a shared authority preserves every managed occurrence across local object groups", () => {
     const [first] = queue.objects.Automation;
     const second = { ...first, id: "dispatch-more" };
-    const tasks = implementation(ontology, {
+    const tasks = implementOntology(ontology, {
         objects: [{ values: queue.objects }, { values: { Automation: [second] } }],
     });
     const combined = owned(compose({ id: "workspace", imports: { tasks } }));
@@ -124,7 +131,7 @@ test("a shared authority preserves every managed occurrence across local object 
             objects: { Automation: [first, second] },
         }).id
     ).toBe(release!.id);
-    const duplicate = implementation(ontology, {
+    const duplicate = implementOntology(ontology, {
         objects: [{ values: queue.objects }, { values: queue.objects }],
     });
     expect(() => build(owned(compose({ id: "workspace", imports: { duplicate } })))).toThrow(
@@ -146,14 +153,14 @@ test("two implementations can provision one external ontology with distinct subs
         id,
         work: onSchedule({ every: { minutes: 10 } }, { actionType }),
     });
-    const cleaner = implementation(
+    const cleaner = implementOntology(
         s.ontology({ id: "cleaner", actionTypes: { clean: s.actionType({ parameters: {} }) } }),
         {
             objects: [{ ontology: monitor, values: { Monitor: [schedule("clean", "reap")] } }],
         }
     );
     const writer = (id: string, contract: typeof monitor = monitor) =>
-        implementation(
+        implementOntology(
             s.ontology({ id: "writer", actionTypes: { post: s.actionType({ parameters: {} }) } }),
             {
                 objects: [{ ontology: contract, values: { Monitor: [schedule("post", id)] } }],
@@ -172,7 +179,7 @@ test("two implementations can provision one external ontology with distinct subs
 });
 
 export function typeTests() {
-    implementation(ontology, {
+    implementOntology(ontology, {
         objects: {
             Automation: [
                 {
@@ -186,39 +193,39 @@ export function typeTests() {
         },
     });
     const timer = { every: 100 };
-    implementation(ontology, {
+    implementOntology(ontology, {
         // @ts-expect-error Invalid schedule action.
         objects: {
             Automation: [{ id: "unknown", subscription: onSchedule(timer, { actionType: "unknown" }) }],
         },
     });
-    implementation(ontology, {
+    implementOntology(ontology, {
         // @ts-expect-error Missing enabled.
         objects: {
             Automation: [{ id: "missing", subscription: onSchedule(timer, { actionType: "toggle" }) }],
         },
     });
     const invalid = onSchedule(timer, { actionType: "toggle", parameters: { enabled: 1 } });
-    implementation(ontology, {
+    implementOntology(ontology, {
         // @ts-expect-error Incorrect action parameter type.
         objects: { Automation: [{ id: "invalid", subscription: invalid }] },
     });
     // @ts-expect-error The key must be present on the selected row.
     onEnter(pending, { key: "absent", actionType: "archive" });
     const unknown = onEnter(pending, { key: "ticket", actionType: "close" });
-    implementation(ontology, {
+    implementOntology(ontology, {
         // @ts-expect-error The action does not exist.
         objects: { Automation: [{ id: "unknown", subscription: unknown }] },
     });
     const toggle = onEnter(pending, { key: "ticket", actionType: "toggle" });
-    implementation(ontology, {
+    implementOntology(ontology, {
         // @ts-expect-error The action needs an enabled parameter.
         objects: { Automation: [{ id: "toggle", subscription: toggle }] },
     });
 }
 
 test("a public action packages private delivery handlers and their result messages", () => {
-    const definition = implementation(ontology, {
+    const definition = implementOntology(ontology, {
         actionTypes: {
             process: privateAction(
                 { name: "test" },
@@ -296,7 +303,7 @@ test("a public action packages private delivery handlers and their result messag
 });
 
 test("private handlers cannot recursively submit public actions, including after a snapshot", () => {
-    const verify = implementation(ontology, {
+    const verify = implementOntology(ontology, {
         actionTypes: {
             verify: privateAction(
                 { name: "test" },
@@ -311,7 +318,7 @@ test("private handlers cannot recursively submit public actions, including after
             ),
         },
     });
-    const process = implementation(ontology, {
+    const process = implementOntology(ontology, {
         actionTypes: {
             process: privateAction(
                 { name: "test" },

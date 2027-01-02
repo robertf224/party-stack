@@ -3,7 +3,7 @@ import { readObjects, queryData } from "@party-stack/ontology-backend";
 import { materializeQuery, liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { provide, egress, compose, implementation, schema as s } from "@party-stack/ontology-spec";
+import { provide, egress, compose, implementOntology, schema as s } from "@party-stack/ontology-spec";
 import { user, compileQuery, queryBuilder, count, eq as equals } from "@party-stack/ontology-spec/query";
 import {
     user as principal,
@@ -61,7 +61,7 @@ const agent = module({
     exports: { messages: s.ontologyReference(chat), activity: s.ontologyReference(workflowOntology) },
     build({ model }) {
         const messages = provide(
-            implementation(chat, {
+            implementOntology(chat, {
                 functions: {
                     respond: { imports: { model: s.egressReference() }, run: { javascript: "respond" } },
                 },
@@ -79,7 +79,7 @@ const agent = module({
 });
 const modelHandler = (model: import("@party-stack/ontology-spec").EgressBinding) =>
     provide(
-        implementation(chat, {
+        implementOntology(chat, {
             functions: {
                 respond: {
                     imports: { model: s.egressReference() },

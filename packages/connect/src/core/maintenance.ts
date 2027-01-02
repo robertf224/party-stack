@@ -1,4 +1,4 @@
-import { provide, implementation, onEnter, type OntologyIR } from "@party-stack/ontology-spec";
+import { provide, implementOntology, onEnter, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, gt, lte, ne, or, now, queryBuilder } from "@party-stack/ontology-spec/query";
 import { buildModule, module, generateMigration } from "@party-stack/ontology-storage/module";
 import { connectOntology, type ConnectOntology } from "../spec/index.js";
@@ -105,7 +105,7 @@ export function deviceRelease(original: OntologyIR, options: ConnectSchedule, ha
               }));
     const device = module({
         build: () => ({
-            connections: implementation(ontology, {
+            connections: implementOntology(ontology, {
                 indexes: [...inventory.indexes!, ...renewals.indexes!],
                 migrations: [generateMigration(original, ontology)],
                 actionTypes: { ...actions, ...renewals.actionTypes },

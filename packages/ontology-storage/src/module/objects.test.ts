@@ -1,4 +1,4 @@
-import { schema as s, implementation, projected } from "@party-stack/ontology-spec";
+import { schema as s, implementOntology, projected } from "@party-stack/ontology-spec";
 import { deleteObject } from "@party-stack/ontology-spec/program";
 import { literal } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
@@ -30,9 +30,9 @@ const target = { objectType: "Setting", key: "language" };
 const properties = { id: target.key, label: "english" };
 
 test("an explicit lifecycle disambiguates writes and forbids undeclared operations", () => {
-    const ambiguous = buildModule(implementation(define())).manifest;
+    const ambiguous = buildModule(implementOntology(define())).manifest;
     expect(() => planObjectAction(ambiguous, target, "createObject", properties)).toThrow("compatible");
-    const { manifest } = buildModule(implementation(define({ create: "add", update: "rename" })));
+    const { manifest } = buildModule(implementOntology(define({ create: "add", update: "rename" })));
     expect(planObjectAction(manifest, target, "createObject", properties)).toEqual({
         name: "add",
         parameters: properties,
@@ -71,7 +71,7 @@ test("only optional direct fields without action defaults can be omitted from a 
                 }),
             }),
         });
-    const plain = buildModule(implementation(contract(false))).manifest;
+    const plain = buildModule(implementOntology(contract(false))).manifest;
     const minimal = { id: target.key };
     expect(planObjectAction(plain, target, "createObject", minimal)).toEqual({
         name: "create",
@@ -80,7 +80,7 @@ test("only optional direct fields without action defaults can be omitted from a 
     expect(() => planObjectAction(plain, target, "createObject", {})).toThrow("compatible");
     expect(() =>
         planObjectAction(
-            buildModule(implementation(contract(true))).manifest,
+            buildModule(implementOntology(contract(true))).manifest,
             target,
             "createObject",
             minimal

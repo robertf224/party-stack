@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { queryData } from "@party-stack/ontology-backend";
 import { makeHost, type BoundOntology } from "@party-stack/ontology-host";
-import { compose, getObject, implementation, egress, schema as s } from "@party-stack/ontology-spec";
+import { compose, getObject, implementOntology, egress, schema as s } from "@party-stack/ontology-spec";
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { compileQuery, queryBuilder } from "@party-stack/ontology-spec/query";
 import {
@@ -165,7 +165,7 @@ it.live(
                 primaryKey: "alice",
                 path: ["access"],
             } as const;
-            const handler = implementation(reports, {
+            const handler = implementOntology(reports, {
                 functions: {
                     download: { imports: { reports: s.egressReference() }, run: { javascript: "download" } },
                     offline: { javascript: "offline" },
@@ -194,7 +194,7 @@ it.live(
                 source: selected,
             });
             expect(Object.keys(graph.nodes)).toHaveLength(3);
-            const handlers = implementation(reports, {
+            const handlers = implementOntology(reports, {
                 functions: {
                     offline: (_, { env }) => Object.keys(env).join(","),
                     download: {

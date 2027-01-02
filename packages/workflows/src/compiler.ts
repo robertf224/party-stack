@@ -30,7 +30,8 @@ import {
  * actions and expression-valued subscriptions, with no control graph. */
 export type DeliveryRequest =
     | { readonly kind: "if"; readonly condition: Expression }
-    | Exclude<Invocation, { kind: "snapshot" }>
+    | { readonly kind: "fail"; readonly code: string }
+    | Invocation
     | (Extract<Invocation, { kind: "snapshot" }> & { readonly input: string });
 
 export interface Receiver {
@@ -109,7 +110,7 @@ interface Operation {
 }
 
 function invocation(request: DeliveryRequest): Invocation {
-    if (request.kind === "if") return { kind: "notify" };
+    if (request.kind === "if" || request.kind === "fail") return { kind: "notify" };
     if (request.kind === "snapshot") return { kind: request.kind, query: request.query, key: request.key };
     return request;
 }
@@ -134,6 +135,14 @@ function references(value: unknown, visit: (name: string) => Expression | undefi
     for (const child of Object.values(value)) references(child, visit);
 }
 
+/** Lower a single row-local action to a normal list-valued argument. A
+ * batch can only name one destination and has no control flow of its own. */
+export function batchArguments(input: string, parameters: RecordExpression): Expression {
+    const body = cloneDefinition(parameters);
+    references(body, (name) => (name === input ? { kind: "localReference", value: { name } } : undefined));
+    return { kind: "map", value: { binding: input, source: inputPath(input), body } };
+}
+
 /** Intersect incoming scopes before checking a shared tail. An input must
  * name the very same field on all paths, including timeout and empty arms. */
 export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
@@ -143,7 +152,7 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
         throw new TypeError("Choose distinct parameter names.");
     const declared = new Set(inputs.map((f) => f.name));
     for (const { request, save } of Object.values(plan.receivers)) {
-        if (request.kind === "snapshot") declared.add(request.input);
+        if (request.kind === "snapshot" && "input" in request) declared.add(request.input);
         if (save) declared.add(save);
     }
     const available = new Map([[plan.entry, inputs]]);
@@ -154,6 +163,8 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
         const index = indices.get(name)!;
         const node = plan.receivers[name]!;
         const { save, output } = node;
+        if (node.request.kind === "fail" && (!node.request.code.trim() || node.after !== undefined || output))
+            throw new TypeError("A domain rejection needs a code and must be terminal.");
         const before = available.get(name)!;
         const fields = [...before];
         const parent = scopes.get(name);
@@ -161,12 +172,15 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
             save !== undefined &&
             (!save.trim() ||
                 fields.some((f) => f.name === save) ||
-                !["applyAction", "call"].includes(node.request.kind))
+                !["applyAction", "call", "snapshot"].includes(node.request.kind))
         )
             throw new TypeError("Invalid delivery binding.");
         if (node.otherwise !== undefined && node.request.kind !== "if")
             throw new TypeError("An otherwise branch requires a condition.");
-        if ((node.each !== undefined) !== (node.request.kind === "snapshot"))
+        if (
+            (node.each !== undefined) !== (node.request.kind === "snapshot" && "input" in node.request) ||
+            (node.each !== undefined && save !== undefined)
+        )
             throw new TypeError("A snapshot requires an item handler.");
         const source = invocation(node.request);
         const request = prepareInvocation(ir, fields, source, save);
@@ -178,6 +192,11 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
         switch (request.kind) {
             case "snapshot": {
                 if (node.request.kind !== "snapshot") throw new TypeError("Missing snapshot input.");
+                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                if (!("input" in node.request)) {
+                    if (!save) throw new TypeError("A snapshot must supply a binding or an item handler.");
+                    break;
+                }
                 const { input } = node.request;
                 const item = field(input, request.item);
                 loop = {
@@ -194,7 +213,6 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
                 )
                     throw new TypeError("Invalid snapshot input.");
                 producers.set(item, index);
-                for (const f of request.query.inputs ?? []) captures.add(f.name);
                 break;
             }
             case "waitFor":
@@ -282,7 +300,11 @@ export function compileWorkflow(ir: OntologyIR, plan: DeliveryPlan<unknown>): Pr
         operations.map((op, step) => {
             const req = op.invocation;
             const label =
-                req.kind === "applyAction" ? req.action : req.kind === "call" ? req.function : req.kind;
+                req.kind === "applyAction" || req.kind === "applyActions"
+                    ? req.action
+                    : req.kind === "call"
+                      ? req.function
+                      : req.kind;
             return [op.name, { op, actionType: label + "_" + step, step }];
         })
     );
@@ -344,6 +366,8 @@ export function compileWorkflow(ir: OntologyIR, plan: DeliveryPlan<unknown>): Pr
     }
 
     function finish(name: string): Expression {
+        const { request } = plan.receivers[name]!;
+        if (request.kind === "fail") return recordExpression({ errorCode: literal(request.code) });
         const parent = actions.get(name)!.op.parent;
         if (parent) return iterate(parent, false);
         const output = plan.receivers[name]!.output;

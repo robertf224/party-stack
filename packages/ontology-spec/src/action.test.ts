@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import { provide } from "./index.js";
-import { egress, implementation, schema as s } from "./index.js";
+import { egress, implementOntology, schema as s } from "./index.js";
 
 const messages = s.ontology({
     id: "tickets",
@@ -17,7 +17,7 @@ const messages = s.ontology({
 test("JavaScript action modes infer the contract and expose only their phase's imports", () => {
     const destination = egress("https://alerts.example", { methods: ["POST"] });
     const mod = provide(
-        implementation(messages, {
+        implementOntology(messages, {
             actionTypes: {
                 save: {
                     mode: "atomic",

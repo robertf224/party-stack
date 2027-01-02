@@ -11,7 +11,7 @@ import { original, oldTasks } from "./examples/module.js";
 import { makeOntologyReplica } from "./live/OntologyReplica.js";
 import { loadTrustedJavaScript } from "./module-node.js";
 import {
-    implementation,
+    implementOntology,
     buildModule,
     encodeRelease,
     decodeRelease,
@@ -38,7 +38,7 @@ const tasks = s.ontology({
         }),
     }),
 });
-const release = buildModule(implementation(tasks, { actionTypes: { edit: editHandler } }));
+const release = buildModule(implementOntology(tasks, { actionTypes: { edit: editHandler } }));
 const server = () => makeTestRuntime(memoryRuntimeFixture("host", "module-actions"));
 
 it.live(
@@ -206,7 +206,7 @@ test("action identities cover artifacts, exports and handler names", async () =>
 });
 
 test("typed actions receive a read-only local view and return typed object edits", () => {
-    const app = implementation(ir, {
+    const app = implementOntology(ir, {
         actionTypes: {
             create: async ({ id, text }, ctx) => {
                 expectTypeOf(text).toEqualTypeOf<string>();
@@ -255,13 +255,13 @@ it.effect("a private implementation cannot invent a child in its return value", 
 test("a typed module rejects misspelled action names even alongside a valid action", () => {
     const create = { javascript: "export const create=()=>null" };
     // @ts-expect-error edits must implement a declared action
-    implementation(ir, { actionTypes: { create, creat: create } });
+    implementOntology(ir, { actionTypes: { create, creat: create } });
 });
 
 it.effect("a prediction alone cannot implement a write at the authority", () =>
     Effect.gen(function* () {
         const runtime = yield* server();
-        const installed = yield* deploy(buildModule(implementation(tasks))).pipe(
+        const installed = yield* deploy(buildModule(implementOntology(tasks))).pipe(
             Effect.provideService(Runtime, runtime)
         );
         const backend = yield* installed.open;

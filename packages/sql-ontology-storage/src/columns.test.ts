@@ -8,8 +8,9 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     inputPath,
+    membershipCheck,
     Expression,
-    implementation,
+    implementOntology,
     Type,
     type TypeDef,
     type QueryDocument,
@@ -60,7 +61,7 @@ const tags = field("tags");
 const seen = field("seen");
 const suffix = field("suffix");
 const orderBy = [{ field: group }, { field: cost }];
-const queue = implementation(
+const queue = implementOntology(
     {
         objectTypes: [
             {
@@ -346,7 +347,7 @@ const evolve = (dialect: Dialect) =>
             value: { id: String(i), body: `note-${i}` },
         }));
         yield* tables.putMany(previous, data);
-        const first = implementation(v1.ontology, {
+        const first = implementOntology(v1.ontology, {
             ...v1,
             indexes: [
                 { kind: "ordered", objectType: "Note", expressions: [inputPath("body")], name: "byBody" },
@@ -402,7 +403,7 @@ const reconcile = (dialect: Dialect) =>
         const active = yield* installModule({ ...base, module: first });
         const table = compiledModel(active.model).stores.get(active.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
-        const indexed = implementation(queue.ontology, {
+        const indexed = implementOntology(queue.ontology, {
             ...queue,
             migrations: [{ from: first, id: "add-indexes" }],
         });
@@ -413,7 +414,7 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         const sql = yield* SqlClient.SqlClient;
         expect(yield* sql`SELECT row_key FROM ${sql(current.member(tags)!)}`).toHaveLength(32);
-        const remove = implementation(queue.ontology, {
+        const remove = implementOntology(queue.ontology, {
             revision: "removed",
 
             migrations: [
@@ -431,7 +432,7 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
         yield* installModule(request);
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
-        const newer = implementation(queue.ontology, {
+        const newer = implementOntology(queue.ontology, {
             ...queue,
             revision: "again",
             migrations: [{ from: { revision: "removed", ontology: queue.ontology }, id: "readd-indexes" }],
@@ -949,3 +950,44 @@ test.each(["pg", "sqlite"] as const)(
     },
     30000
 );
+
+test("PostgreSQL enforces integer membership domains for named types", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const prefix = "checked";
+            const tables = yield* make({ prefix });
+            const module = implementOntology(
+                {
+                    types: [{ name: "Rank", type: Type.integer({ checks: [membershipCheck([-2, 0, 3])] }) }],
+                    objectTypes: [
+                        {
+                            name: "Item",
+                            displayName: "Item",
+                            pluralDisplayName: "Items",
+                            primaryKey: "id",
+                            properties: [
+                                property("id", Type.string()),
+                                property("rank", Type.reference("Rank")),
+                            ],
+                        },
+                    ],
+                    linkTypes: [],
+                    functions: [],
+                    actionTypes: [],
+                },
+                { revision: "1" }
+            );
+            const schema = yield* installModule({ tables, namespace: "checked", module });
+            const layout = columnLayouts(schema)[0]!;
+            expect(layout.columns.find((c) => c.name === "rank")?.domain?.values).toEqual([-2, 0, 3]);
+            const info = compileColumns(prefix, layout, "pg");
+            const [domain] = info.domains.keys();
+            expect(domain).toBeDefined();
+            const cast = (n: number) => sql`SELECT ${n}::${sql(domain!)}::integer AS value`;
+            expect(yield* cast(-2)).toEqual([{ value: -2 }]);
+            expect(yield* cast(0)).toEqual([{ value: 0 }]);
+            expect(yield* Effect.isFailure(cast(1))).toBe(true);
+        }).pipe(Effect.provide(PgliteClient.layer()))
+    );
+}, 30000);

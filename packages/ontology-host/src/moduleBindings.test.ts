@@ -11,7 +11,7 @@ import {
     cachedProxy,
     compose,
     moduleReference,
-    implementation,
+    implementOntology,
     provide,
     proxy,
     replica,
@@ -82,7 +82,7 @@ const catalog = (version = "1.0.0") =>
     decodeGraph(
         encodeGraph(
             build(
-                provide(implementation(app, { version }), {
+                provide(implementOntology(app, { version }), {
                     directory: provide(replica(directory), { upstream: slot }),
                     network: egressAuthority("https://example.org"),
                 })
@@ -165,7 +165,7 @@ it.live.each(["proxy", "cachedProxy", "replica"])(
             yield* host.deploy(
                 "directory-app",
                 build(
-                    provide(implementation(app), {
+                    provide(implementOntology(app), {
                         directory: slot,
                         network: egressAuthority("https://example.org"),
                     })
@@ -284,7 +284,7 @@ it.effect(
 it.effect("a dynamic export permits fixed or discovered schemas and still checks every grant", ({ expect }) =>
     Effect.gen(function* () {
         const discovered = module({ imports: inputs, exports: { directory: s.ontologyReference() } });
-        const parent = implementation(
+        const parent = implementOntology(
             s.ontology({
                 id: "catalog",
                 user: s.string(),
@@ -449,10 +449,10 @@ it.effect(
             );
             const session = yield* Scope.fork(disk);
             const host = yield* Scope.provide(start, session);
-            const application = build(provide(implementation(notebooks), { notes: provider }));
+            const application = build(provide(implementOntology(notebooks), { notes: provider }));
             yield* host.deploy("library", application, installer);
             const approval = { ...installer, for: { deployment: "library" } };
-            const unapproved = implementation(notes, {
+            const unapproved = implementOntology(notes, {
                 actionTypes: { add: { external: "administrator", version: "1" } },
             });
             for (const source of [unapproved, provide(proxy(notes), { upstream: unapproved })])
@@ -461,7 +461,7 @@ it.effect(
                 );
             const local = provide(
                 module({
-                    build: () => ({ notes: implementation(notes) }),
+                    build: () => ({ notes: implementOntology(notes) }),
                 })
             );
             const routes = router(notes, { "/add": { actionType: "add" } });
@@ -500,7 +500,7 @@ it.effect(
             expect((yield* readObjects((yield* shelf.open(second!.notes)).backend, all)).rows).toHaveLength(
                 0
             );
-            yield* recovered.deploy("local", build(implementation(notes, { version: "1.0.1" })), approval);
+            yield* recovered.deploy("local", build(implementOntology(notes, { version: "1.0.1" })), approval);
             expect((yield* Effect.flip(readObjects(saved.backend, all))).kind).toBe("NotFound");
             expect(yield* Effect.isFailure(shelf.open(first!.notes))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(platform))
@@ -557,15 +557,18 @@ it.effect(
                 }),
             });
             const graph = build(
-                provide(implementation(office), { people: crm.exports.customers, sales: crm.exports.orders })
+                provide(implementOntology(office), {
+                    people: crm.exports.customers,
+                    sales: crm.exports.orders,
+                })
             );
             const bundle = (version = "1.0.0") =>
                 decodeGraph(
                     encodeGraph(
                         build({
                             exports: {
-                                customers: implementation(customers),
-                                orders: implementation(orders, { version }),
+                                customers: implementOntology(customers),
+                                orders: implementOntology(orders, { version }),
                             },
                         })
                     )
@@ -577,10 +580,15 @@ it.effect(
                 "InvalidConfiguration"
             );
             for (const invalid of [
-                build({ exports: { customers: implementation(customers) } }),
-                build({ exports: { orders: implementation(customers), customers: implementation(orders) } }),
+                build({ exports: { customers: implementOntology(customers) } }),
                 build({
-                    exports: { customers: implementation(customers), orders: implementation(data("other")) },
+                    exports: { orders: implementOntology(customers), customers: implementOntology(orders) },
+                }),
+                build({
+                    exports: {
+                        customers: implementOntology(customers),
+                        orders: implementOntology(data("other")),
+                    },
                 }),
             ])
                 expect((yield* Effect.flip(host.plan("crm", invalid, settings))).kind).toBe(
@@ -590,7 +598,7 @@ it.effect(
             // grants taken from two different module declarations.
             const unrelated = module({ exports: { people: customers, orders } });
             const mixed = build(
-                provide(implementation(office), {
+                provide(implementOntology(office), {
                     people: crm.exports.customers,
                     sales: unrelated.exports.orders,
                 })

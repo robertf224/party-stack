@@ -189,11 +189,15 @@ export function compileColumns(
             // Each physical layout owns its domains. A retiring generation can
             // never invalidate an active table, even with a different enum.
             const label = domain.name;
-            const values = domain.values?.filter(safeValue);
+            const values = domain.values?.filter((v) =>
+                typeof v === "string"
+                    ? safeValue(v)
+                    : Number.isInteger(v) && v >= -2147483648 && v <= 2147483647
+            );
             const check = !values
                 ? ""
                 : values.length
-                  ? ` CHECK (VALUE IN (${values.map((v) => literal("pg", v)).join(",")}))`
+                  ? ` CHECK (VALUE IN (${values.map((v) => (typeof v === "number" ? String(v) : literal("pg", v))).join(",")}))`
                   : " CHECK (VALUE IS NULL)";
             const id = `${prefix.slice(0, 20)}_d_${hash(name, domain.id, base, check)}`;
             domains.set(id, { base, label, check });

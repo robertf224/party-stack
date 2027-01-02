@@ -5,7 +5,7 @@ import { coalesce, exprIr } from "./query/typed.js";
 import { hasDynamicReferences, referenceTargets } from "./utils/index.js";
 import { egressAuthority } from "./index.js";
 import {
-    implementation,
+    implementOntology,
     moduleSlots,
     Expression,
     adapter,
@@ -33,20 +33,20 @@ const home = s.ontology({
     context: { type: s.struct({ tenant: s.string() }) },
 });
 const contract = { ontology: board, range: "^1.0.0" };
-const game = implementation(home, { imports: { score: board, play: contract } });
+const game = implementOntology(home, { imports: { score: board, play: contract } });
 
 it("retains outstanding imports through nested and partial provision", () => {
     const cache = cachedProxy(contract);
     const partial = provide(game, { play: cache });
     expect(requirements(partial)).toEqual([["play", "upstream"], ["score"]]);
-    const scoreboard = implementation(board);
+    const scoreboard = implementOntology(board);
     // Both property-selected slots are implicit, even behind a private export.
     expect(requirements(provide(partial, { score: scoreboard }))).toEqual([
         ["play", "upstream"],
         ["score", "directory"],
         ["score", "editor"],
     ]);
-    const editor = implementation(s.ontology({ id: "editor" }));
+    const editor = implementOntology(s.ontology({ id: "editor" }));
     const directory = egressAuthority("https://public.example");
     // @ts-expect-error A stored egress grants HTTP, never an ontology.
     expect(() => provide(scoreboard, { directory: editor })).toThrow(/binding kind/);
@@ -61,15 +61,15 @@ it("retains outstanding imports through nested and partial provision", () => {
     // @ts-expect-error A resolved requirement cannot be provided twice.
     expect(() => provide(partial, { play: score })).toThrow(/Already provided/);
     // @ts-expect-error Instance identity comes from the contract, never a second module key.
-    implementation(home, { key: ["group"] });
+    implementOntology(home, { key: ["group"] });
     // @ts-expect-error Unknown member.
-    implementation(board, { exports: { objectTypes: { Task: ["secret"] } } });
+    implementOntology(board, { exports: { objectTypes: { Task: ["secret"] } } });
     // @ts-expect-error Physical providers belong to the host.
-    implementation(home, { provider: { name: "gateway" } });
+    implementOntology(home, { provider: { name: "gateway" } });
     // @ts-expect-error Only an owned implementation can manage local indexes.
-    implementation(home, { external: true, indexes: [] });
+    implementOntology(home, { external: true, indexes: [] });
     // @ts-expect-error Unknown call.
-    implementation(board, { exports: { actionTypes: ["publish"] } });
+    implementOntology(board, { exports: { actionTypes: ["publish"] } });
 });
 
 it("links typed fields and dynamic allocations without granting access through declarations or data", () => {
@@ -109,20 +109,20 @@ it("links typed fields and dynamic allocations without granting access through d
         }),
     });
     const imports = { editor, fixed: home };
-    const root = implementation(app, { imports });
+    const root = implementOntology(app, { imports });
     expectTypeOf<OntologyReferenceTargets<typeof app>>().toEqualTypeOf<"editor">();
     expectTypeOf<keyof ModuleEnvironment<typeof imports, typeof app>>().toEqualTypeOf<"fixed">();
     expect(hasDynamicReferences(app)).toBe(true);
     expect(referenceTargets(app)).toEqual(new Set(["directory", "editor"]));
     expect(moduleSlots(root).targets).toEqual(new Set(["directory", "editor"]));
     expect(referenceTargets(exportedOntology(app))).toEqual(new Set(["editor"]));
-    const partial = provide(root, { directory: implementation(directory) });
+    const partial = provide(root, { directory: implementOntology(directory) });
     expect(requirements(partial)).toEqual([["editor"], ["fixed"]]);
     // @ts-expect-error Dynamic allocations still take ontology providers.
     expect(() => provide(root, { directory: egress("https://public.example") })).toThrow(/binding kind/);
     // @ts-expect-error A slot cannot be provided twice.
-    expect(() => provide(partial, { directory: implementation(directory) })).toThrow(/Already provided/);
-    expect(() => provide(root, { literal: implementation(directory) })).toThrow(/Unknown import/);
+    expect(() => provide(partial, { directory: implementOntology(directory) })).toThrow(/Already provided/);
+    expect(() => provide(root, { literal: implementOntology(directory) })).toThrow(/Unknown import/);
 
     const other = s.ontology({
         actionTypes: { use: s.actionType({ parameters: { data: s.ontologyReference() } }) },
@@ -130,7 +130,7 @@ it("links typed fields and dynamic allocations without granting access through d
     expect(hasDynamicReferences(other)).toBe(false);
     expect(referenceTargets(other)).toEqual(new Set());
     // @ts-expect-error A dynamic parameter alone does not declare a dependency.
-    expect(() => provide(implementation(other), { directory: implementation(directory) })).toThrow(
+    expect(() => provide(implementOntology(other), { directory: implementOntology(directory) })).toThrow(
         /Unknown import/
     );
 });
@@ -138,7 +138,10 @@ it("links typed fields and dynamic allocations without granting access through d
 it("exports a closed signature, including referenced value types without implicit object exports", () => {
     const selection = { objectTypes: { Task: ["id", "address"] } } as const;
     // Narrowing the public API cannot change how the implementation is linked.
-    expect(requirements(implementation(board, { exports: selection }))).toEqual([["directory"], ["editor"]]);
+    expect(requirements(implementOntology(board, { exports: selection }))).toEqual([
+        ["directory"],
+        ["editor"],
+    ]);
     const api = exportedOntology(board, selection);
     expect(api.types.map((t) => t.name)).toEqual(["Address"]);
     expect(api.objectTypes.map((t) => t.name)).toEqual(["Task"]);
@@ -182,7 +185,7 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     const signature = s.functionSignature({ parameters: {}, returnType: s.string() });
     const ontology = s.ontology({ id: "example", functions: { clock: signature, offline: signature } });
     const example = provide(
-        implementation(ontology, {
+        implementOntology(ontology, {
             imports: { home },
             functions: {
                 clock: {
@@ -204,7 +207,7 @@ it("only a function's own fixed egress names enter its typed environment", () =>
     );
     expect(requirements(example)).toEqual([["home"]]);
     // @ts-expect-error A separate permissions map cannot grant access.
-    expect(() => implementation(ontology, { egress: { typo: ["time"] } })).toThrow(/imports/);
+    expect(() => implementOntology(ontology, { egress: { typo: ["time"] } })).toThrow(/imports/);
 });
 
 it("infers the public surface of a disjoint composition without copying action implementations", () => {
@@ -326,8 +329,11 @@ it("adapters distinguish fixed imports from typed inputs to a future instance", 
     const partial = provide(mixed, { api: service });
     expect(partial.parameters).toEqual({ catalog: s.string(), events: s.egressReference() });
     expect(provide(partial, { events: service }).parameters).toEqual({ catalog: s.string() });
-    // @ts-expect-error A deployment cannot convert a scalar parameter into outbound access.
-    expect(() => provide(partial, { catalog: service })).toThrow(/property/);
+    expect(provide(partial, { catalog: "people" }).parameters).toEqual({ events: s.egressReference() });
+    if (false) {
+        // @ts-expect-error A scalar input does not accept a network grant.
+        provide(partial, { catalog: service });
+    }
     // @ts-expect-error A list of names is not an import.
     expect(() => adapter(home, "directory", { egress: ["service"] })).toThrow(/imports/);
     // @ts-expect-error Supplying a second grant cannot replace the concrete import.
@@ -392,7 +398,7 @@ it("functions and actions receive only their declared runtime grants", () => {
     });
     const supplied = egress("https://example.org");
     const handler = provide(
-        implementation(calendar, {
+        implementOntology(calendar, {
             functions: {
                 next: {
                     imports: { api: s.egressReference(), clock: s.egressReference() },
@@ -422,7 +428,7 @@ it("functions and actions receive only their declared runtime grants", () => {
     // @ts-expect-error The clock is fixed at build time.
     createOntology(handler, { api, submit, clock: api });
     expect(() =>
-        implementation(calendar, {
+        implementOntology(calendar, {
             // @ts-expect-error A declaration cannot install an outbound destination.
             functions: { next: { imports: { api: supplied }, run: () => "soon" } },
             actionTypes: { sync: { mode: "effect", imports: { api: s.egressReference() }, run: () => {} } },

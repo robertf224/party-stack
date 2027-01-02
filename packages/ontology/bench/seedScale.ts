@@ -4,7 +4,8 @@
  * Do not retain the data or depend on the order in which an app requests pages. */
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
-import { Type, StringConstraint, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 
 const [rows = 1_000_000, seed = 42] = process.argv.slice(2).map(Number);
 ok(Number.isSafeInteger(rows) && rows > 0);
@@ -33,9 +34,7 @@ const ir: OntologyIR = {
                 field(
                     "status",
                     Type.string({
-                        constraint: StringConstraint.enum({
-                            options: ["new", "seen", "complete"].map((value) => ({ value })),
-                        }),
+                        ...stringChoices(["new", "seen", "complete"].map((value) => ({ value }))),
                     })
                 ),
                 field("score", Type.integer({})),

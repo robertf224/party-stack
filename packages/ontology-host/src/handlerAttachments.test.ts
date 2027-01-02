@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import {
-    implementation,
+    implementOntology,
     schema as s,
     slice,
     type AttachmentReader,
@@ -58,7 +58,7 @@ const ir = s.ontology({
 });
 
 it("limits reads to functions and effect actions, and uploads to effect actions", () => {
-    implementation(ir, {
+    implementOntology(ir, {
         functions: {
             preview: async (_, ctx) => {
                 if (false) {
@@ -145,7 +145,7 @@ const setup = Effect.fnUntraced(function* () {
                 }),
             }),
     });
-    const target = implementation(ir, {
+    const target = implementOntology(ir, {
         functions: { preview: { javascript: "app" }, metadata: { javascript: "app" } },
         actionTypes: {
             write: { mode: "effect", javascript: "app" },

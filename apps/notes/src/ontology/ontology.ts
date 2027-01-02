@@ -1,11 +1,5 @@
-import {
-    Type,
-    Expression,
-    StringConstraint,
-    ObjectEdit,
-    type OntologyIR,
-    type TypeDef,
-} from "@party-stack/ontology";
+import { Type, Expression, ObjectEdit, type OntologyIR, type TypeDef } from "@party-stack/ontology";
+import { stringChoices } from "@party-stack/ontology-spec";
 import {
     and,
     user,
@@ -70,9 +64,9 @@ const definition = {
                 property(
                     "kind",
                     Type.string({
-                        constraint: StringConstraint.enum({
-                            options: ["note", "secure", "login"].map((value) => ({ value, label: value })),
-                        }),
+                        ...stringChoices(
+                            ["note", "secure", "login"].map((value) => ({ value, label: value }))
+                        ),
                     })
                 ),
                 property("favorite", Type.boolean({})),

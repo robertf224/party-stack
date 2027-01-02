@@ -1,16 +1,7 @@
 import { schema as s } from "@party-stack/ontology-spec";
 
-const status = s.string({
-    constraint: {
-        kind: "enum",
-        value: {
-            options: [
-                { value: "active", label: "Active" },
-                { value: "needs-auth", label: "Needs authentication" },
-                { value: "inactive", label: "Inactive" },
-            ],
-        },
-    },
+const status = s.oneOf(["active", "needs-auth", "inactive"], {
+    labels: { active: "Active", "needs-auth": "Needs authentication", inactive: "Inactive" },
 });
 
 /** Reusable schema fragments for composing an inventory into a larger ontology.

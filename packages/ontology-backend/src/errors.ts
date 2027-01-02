@@ -1,9 +1,17 @@
+import {
+    valueChecks,
+    type ActionTypeDef,
+    type Check,
+    type NamedTypeDef,
+    type TypeDef,
+    type ValidationIssue,
+} from "@party-stack/ontology-spec";
+import { checkDetails } from "@party-stack/ontology-spec/effect";
 import { OntologyStorageError } from "@party-stack/ontology-storage";
 import { BlobStorageError } from "@party-stack/ontology-storage/blobs";
-import { Predicate, Schema, SchemaIssue, Redacted } from "effect";
+import { Predicate, Schema, type SchemaIssue, Redacted } from "effect";
 import { HttpClientError } from "effect/http";
 import { RpcClientError } from "effect/rpc";
-import type { ValidationIssue } from "@party-stack/ontology-spec";
 
 export type { ValidationIssue };
 export const ValidationIssueSchema = Schema.Struct({
@@ -356,6 +364,7 @@ export function classifyBackendFailure(operation: string, cause: unknown): Backe
 }
 
 export interface ErrorProjectionContext {
+    readonly contract?: { action: ActionTypeDef; types: readonly NamedTypeDef[] };
     /** Visible action parameter paths. Hidden/fixed parameters must not appear in public issues. */
     readonly parameters?: readonly string[];
     readonly objectReferenceParameters?: readonly string[];
@@ -366,10 +375,58 @@ export type ErrorProjection =
     | "forward"
     | "projected"
     | ((error: BackendError, context: ErrorProjectionContext) => BackendError);
+// Reconstruct authored diagnostics from the public signature. Never forward
+// arbitrary provider text, a path into a hidden parameter, or a bound predicate.
+function publicCheck(
+    issue: ValidationIssue,
+    contract: NonNullable<ErrorProjectionContext["contract"]>
+): ValidationIssue | undefined {
+    const path = issue.path ?? [];
+    function find(checks: readonly Check[] | undefined, offset: number): ValidationIssue | undefined {
+        const matches = checks?.filter(
+            (check) =>
+                check.code === issue.code &&
+                (check.code !== undefined || check.message === issue.message) &&
+                (check.path?.length ?? 0) === path.length - offset &&
+                (check.path ?? []).every((key, i) => path[i + offset] === key)
+        );
+        if (!matches || matches.length !== 1) return;
+        const [rule] = matches;
+        if (!rule || (!rule.code && !rule.message)) return;
+        return {
+            message: rule.message ?? "A check failed.",
+            messageSource: rule.message ? "configured" : "standard",
+            source: issue.source,
+            category: "custom",
+            ...(rule.code && { code: rule.code }),
+            ...(path.length && { path }),
+        };
+    }
+    if (issue.source === "submission") return find(contract.action.checks, 0);
+    if (issue.source !== "parameter") return;
+    let type: TypeDef | undefined = contract.action.parameters.find((p) => p.name === path[0])?.type;
+    for (let i = 1, depth = 0; type && depth < 64; depth++) {
+        const diagnostic = find(valueChecks(type), i);
+        if (diagnostic) return diagnostic;
+        if (type.kind === "reference") {
+            const name: string = type.value.name;
+            type = contract.types.find((t) => t.name === name)?.type;
+        } else if (type.kind === "optional") type = type.value.type;
+        else if (type.kind === "struct") {
+            const name = path[i++];
+            type = type.value.fields.find((f) => f.name === name)?.type;
+        } else if (type.kind === "list" && typeof path[i] === "number") {
+            type = type.value.elementType;
+            i++;
+        } else return;
+    }
+    return;
+}
 export function projectValidationIssue(
     issue: ValidationIssue,
     context: ErrorProjectionContext
 ): ValidationIssue | undefined {
+    if (issue.category === "custom" && context.contract) return publicCheck(issue, context.contract);
     const parameter = issue.path?.[0];
     if (!Predicate.isString(parameter) || !context.parameters?.includes(parameter)) return undefined;
     if (issue.category === "input") {
@@ -448,17 +505,50 @@ export type UnauthenticatedError = BackendError<"Unauthenticated">;
 
 /** Schema diagnostics retain paths without echoing input values or internal schemas. */
 export function schemaValidationIssues(error: Schema.SchemaError): readonly ValidationIssue[] {
-    return SchemaIssue.makeFormatterStandardSchemaV1({
-        leafHook: (issue) => (issue._tag === "MissingKey" ? "A value is required." : "Enter a valid value."),
-        checkHook: () => "Enter a valid value.",
-    })(error.issue).issues.map((issue) => ({
-        message: issue.message,
-        path: issue.path?.flatMap((part) =>
-            typeof part === "string" || typeof part === "number" ? [part] : []
-        ),
-        category: "input",
-        code: issue.message === "A value is required." ? "required" : "type",
-        source: "parameter",
-        messageSource: "standard",
-    }));
+    const issues: ValidationIssue[] = [];
+    function visit(issue: SchemaIssue.Issue, path: readonly (string | number)[]): void {
+        switch (issue._tag) {
+            case "Pointer":
+                return visit(issue.issue, [...path, ...issue.path.filter((key) => typeof key !== "symbol")]);
+            case "Encoding":
+                return visit(issue.issue, path);
+            case "Composite":
+            case "AnyOf":
+                if (issue.issues.length) return issue.issues.forEach((child) => visit(child, path));
+                break;
+            case "Filter": {
+                // Only a filter compiled from an ontology check carries
+                // configured diagnostics. Arbitrary schema messages can
+                // contain private values and must never be forwarded.
+                const configured = checkDetails(issue.filter);
+                if (
+                    !configured ||
+                    (configured.code === undefined &&
+                        configured.message === undefined &&
+                        !configured.path?.length)
+                )
+                    return visit(issue.issue, path);
+                issues.push({
+                    path: [...path, ...(configured.path ?? [])],
+                    category: "custom",
+                    source: "parameter",
+                    ...(configured.code !== undefined && { code: configured.code }),
+                    message: configured.message ?? "Enter a valid value.",
+                    messageSource: configured.message === undefined ? "standard" : "configured",
+                });
+                return;
+            }
+        }
+        const required = issue._tag === "MissingKey";
+        issues.push({
+            path,
+            category: "input",
+            code: required ? "required" : "type",
+            source: "parameter",
+            message: required ? "A value is required." : "Enter a valid value.",
+            messageSource: "standard",
+        });
+    }
+    visit(error.issue, []);
+    return issues;
 }

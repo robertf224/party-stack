@@ -96,6 +96,40 @@ The deployment supplies the destination and permissions. The stored reference
 carries an opaque `grant` that must match the owning property when opened.
 Queries and parameter defaults cannot issue approvals.
 
+Use `checks` for deterministic predicates. Each check can supply a public `message`,
+a stable `code` and a relative `path`. Every check must pass. Use `or` within one
+check for alternatives that share a diagnostic.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { gte, lt, matches } from "@party-stack/ontology-spec/expression";
+
+const slot = s.integer({ checks: [{ test: (n) => gte(n, 0), message: "Choose a positive slot or zero." }] });
+const book = s.actionType({
+    parameters: {
+        room: s.string({ checks: [{ test: (v) => matches(v, "^[A-Z][0-9]+$") }] }),
+        from: slot,
+        to: slot,
+    },
+    checks: [
+        {
+            test: ({ from, to }) => lt(from, to),
+            code: "InvalidInterval",
+            message: "Choose an end after the start.",
+            path: ["to"],
+        },
+    ],
+});
+```
+
+`matches` searches for a literal RE2 pattern of up to 4096 characters. `oneOf`
+accepts a nonempty array of strings or 32-bit integers. It emits membership
+against a literal set. Both SDK generation and hand-authored models infer the
+literal union. String suggestions carry labels and do not close the set.
+To migrate raw string IR, replace the old enum constraint with `stringChoices(options)`
+or replace a regex with `checks: [patternCheck(pattern)]`. Regenerate pulled schemas.
+Attachment byte and image constraints still require trusted file metadata.
+
 Programs compile to an atomic block of object edits. The callback supplies `createObject`
 and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
 `@party-stack/ontology-spec/program` to choose a group of edits.
@@ -281,7 +315,7 @@ values and nanosecond-precision timestamps. Temporal schemas use this package's
 `temporal-polyfill` instances, matching existing ontology value types.
 
 Generated codecs cover all current TypeDef kinds, including recursive named
-models, tagged unions/results, string-key records, enum/regex constraints,
+models, tagged unions/results, string-key records, expression checks,
 attachments, and object references. Integers validate as signed 32-bit numbers;
 float/double values must be finite JS numbers (no float32 rounding is performed).
 Attachment schemas validate handle shape and declared media types, not byte size,
