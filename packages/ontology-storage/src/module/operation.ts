@@ -40,7 +40,7 @@ export type OperationInput = {
     readonly session: Fields;
     readonly parentObject: import("@party-stack/ontology-spec").ParentObject | null;
     readonly user?: string | number;
-    readonly caller?: string | number;
+    readonly invokedBy?: string | number;
     readonly imports: readonly string[];
 } & (
     | {
@@ -63,7 +63,7 @@ export const guestEgress = (egress: Outbound) => guestOperation({ egress });
 function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
     return async (input: string, send: GuestSend) => {
         const message = wire.decode(input) as OperationInput;
-        const { imports, phase, user, caller } = message;
+        const { imports, phase, user, invokedBy } = message;
         const call = async <A>(command: Fields, upload?: ReadableStream<Uint8Array>) => {
             const reply = await send(wire.encode(command), upload);
             if (command.kind === "fetch" && typeof reply !== "string") return reply as A;
@@ -131,7 +131,7 @@ function guestOperation(entry: { action: Handler } | { egress: Outbound }) {
             session: message.session,
             parentObject: message.parentObject,
             user,
-            caller,
+            invokedBy,
             transaction: async (body) => {
                 const { result, reads, writes } = await decide(body);
                 if (writes.length || reads.length > 1) await call({ kind: "commit", reads, writes });

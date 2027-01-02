@@ -130,10 +130,9 @@ The planner can then fill a sparse window across multiple pages. Return
 `"unsupported"` for shapes you cannot serve. The planner can choose a
 different shape for watching than for reading.
 
-`capabilityKey(document)` opts in to caching `supports` decisions for equivalent
-documents on this adapter. Use it only when both the execution and watch
-decisions are invariant for that key. Skip it if support depends on a particular
-literal, such as the position of a wildcard. The cache stores no query results.
+Keep `supports(document)` cheap and synchronous. The planner checks the
+actual fragment, including literals. For example, you can accept `abc%`
+and decline `%abc` even though both patterns are strings.
 
 A source can set `readLimits: { maxOverfetchFactor: 1.5, maxUnboundedRows: 5000 }`.
 A 20-row window then has a 30-candidate budget. Spare rows fit inside it.

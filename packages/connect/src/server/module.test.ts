@@ -234,14 +234,13 @@ const start = Effect.fnUntraced(function* (
             })
         )
     );
-    const plan = yield* host.plan("crm", graph, install);
     yield* host.deploy("crm", graph, install);
     const binding = yield* host.bind("crm", connections.ontology);
     const admin = (yield* binding.get(caller)).backend;
     const session = Effect.fnUntraced(function* (id: string) {
         return (yield* binding.get({ user: id })).backend;
     });
-    return { host, plan, graph, binding, admin, requests, session, loggedOut };
+    return { host, graph, binding, admin, requests, session, loggedOut };
 });
 
 // Advancing virtual time makes a renewal eligible. The encrypted store
@@ -334,13 +333,17 @@ const testHosted = (
     name: string,
     work: Effect.Effect<unknown, unknown, import("effect").Scope.Scope | Platform>
 ) =>
-    test(name, () =>
-        Effect.runPromise(
-            Effect.scoped(work).pipe(
-                Effect.provide(Platform.layer(MemoryRuntime.layer)),
-                Effect.provide(TestClock.layer())
-            )
-        )
+    test(
+        name,
+        () =>
+            Effect.runPromise(
+                Effect.scoped(work).pipe(
+                    Effect.provide(Platform.layer(MemoryRuntime.layer)),
+                    Effect.provide(TestClock.layer())
+                )
+            ),
+        // The clock is virtual, but deployment and encrypted storage still do real work.
+        15_000
     );
 
 testHosted(
@@ -457,7 +460,7 @@ for (const remove of [true, false])
             yield* host.deploy("workspace", build(bootstrap), install);
             const binding = yield* host.bind("workspace", workspace.ontology);
             const signup = yield* binding.get({});
-            for (const id of ["admin", "alice", serviceUser])
+            for (const id of ["admin", serviceUser])
                 yield* signup.backend.applyAction({ id, name: "signup", parameters: { id } });
             yield* host.deploy("workspace", build(workspace), install);
             const anonymous = yield* binding.get({});

@@ -167,7 +167,7 @@ function failure(name: string, error: ConnectError) {
 
 async function execute(parameters: Record<string, unknown>, ctx: StateActionContext, cleanup?: unknown) {
     const task = Effect.gen(function* () {
-        const { name, caller } = ctx;
+        const { name, invokedBy } = ctx;
         const runtime = state(ctx);
         const { store, values, now } = runtime;
         const logic = yield* credentialActions(
@@ -219,7 +219,7 @@ async function execute(parameters: Record<string, unknown>, ctx: StateActionCont
         // Interactive grants always belong to the originating principal.
         const shared =
             name === "connectClientCredentials" || (name === "connectApiKey" && parameters.shared === true);
-        const ops = yield* logic.open(store, values, shared ? ctx.user : caller);
+        const ops = yield* logic.open(store, values, shared ? ctx.user : invokedBy);
         return yield* ops.apply(request);
     });
     const result = await Effect.runPromise(Effect.result(task));

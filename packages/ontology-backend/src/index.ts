@@ -58,7 +58,6 @@ export {
     type QuerySettings,
     watchObjects,
     objectRead,
-    structuralQueryKey,
     type QueryAdapter,
     liveQueryHandler,
     type BackendLiveQuery,

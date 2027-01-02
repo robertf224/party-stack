@@ -60,11 +60,14 @@ export interface StateContext<
     O extends OntologyDefinition = OntologyDefinition,
     Slot extends string = string,
 > {
+    /** Effective user for this handler's reads and writes. */
     readonly user: string | number | undefined;
     /** A service account and a background continuation do not inherit session claims. */
     readonly session: Readonly<Partial<Omit<NonNullable<O["context"]>, "user">>>;
     readonly parentObject: import("./client.js").ParentObject | null;
-    readonly caller?: string | number;
+    /** Immediate invoker's user ID before applying `runAs`. A later
+     * delivery may have a different invoker from the initial request. */
+    readonly invokedBy?: string | number;
     readonly now: () => Promise<number>;
     readonly transaction: <A>(body: (state: ActionTransaction<O>) => Promise<A>) => Promise<A>;
     /** Wait during an effect action or outbound request for a condition on its authorized

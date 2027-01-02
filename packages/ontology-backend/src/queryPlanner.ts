@@ -6,19 +6,13 @@ import { Effect, Stream, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { intersectReadLimits, type ReadLimits } from "./readLimits.js";
 import { objectSubset } from "./subset.js";
-import type {
-    QueryAdapter,
-    QueryReader,
-    QuerySupport,
-    QueryExecutionOptions,
-    MaintainQuery,
-} from "./query.js";
+import type { QueryAdapter, QueryReader, QueryExecutionOptions, MaintainQuery } from "./query.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Index, Query as StorageQuery } from "@party-stack/ontology-storage";
 
-/** Opt in only for capabilities invariant under replacement of a literal
- * by one of the same primitive type. Never cache translations or results. */
-export const structuralQueryKey = (document: QueryDocument) =>
+/** A probe's row count can guide join order across literals of the same
+ * type. Only the provider can decide whether it supports a given value. */
+const cardinalityKey = (document: QueryDocument) =>
     JSON.stringify(document, (_key, node) =>
         node?.kind === "literal"
             ? { kind: "literal", type: node.value?.value === null ? "null" : typeof node.value?.value }
@@ -43,33 +37,18 @@ export const objectDocument = (
     };
 };
 
-/** Physical choices live as long as this bound provider. A fresh reader and
- * execution callback bind each snapshot. Never cache values, transactions,
- * literals, grants or watch registrations. */
-export function queryPlanner(
-    adapter: Pick<QueryAdapter, "supports" | "capabilityKey" | "indexes" | "estimateRows">
-) {
-    const { supports, capabilityKey } = adapter;
-    const decisions = new Map<string, QuerySupport>();
-    const support = (document: QueryDocument) => {
-        if (!supports) return undefined;
-        const key = capabilityKey?.(document);
-        if (key === undefined) return supports(document);
-        const hit = decisions.get(key);
-        if (hit) return hit;
-        const result = supports(document);
-        if (decisions.size >= 256) decisions.delete(decisions.keys().next().value!);
-        decisions.set(key, result);
-        return result;
-    };
+/** Remember estimates on the bound provider. Each snapshot gets a fresh
+ * reader and execution callback. Check support against the actual fragment. */
+export function queryPlanner(adapter: Pick<QueryAdapter, "supports" | "indexes" | "estimateRows">) {
     const counts = new Map<string, number>();
     return {
-        support,
         reader: (reader: QueryReader) => planningReader(reader, adapter, counts),
         fragments: (execute: QueryExecutionOptions["pushdown"]): QueryExecutionOptions["pushdown"] =>
             execute &&
             ((fragment, inputs) =>
-                (support(fragment)?.execute ?? "exact") === "exact" ? execute(fragment, inputs) : undefined),
+                (adapter.supports?.(fragment)?.execute ?? "exact") === "exact"
+                    ? execute(fragment, inputs)
+                    : undefined),
     };
 }
 
@@ -141,7 +120,7 @@ function planningReader(
                 const size = indexedRows(scan.where, index);
                 if (size !== undefined) return size;
             }
-            return counts.get(structuralQueryKey(document));
+            return counts.get(cardinalityKey(document));
         },
         loadSubset(type, scan, columns, requested) {
             const rows = reader.loadSubset(type, scan, columns, requested);
@@ -150,7 +129,7 @@ function planningReader(
             return rows.pipe(
                 Effect.tap((result) =>
                     Effect.sync(() => {
-                        const key = structuralQueryKey(fragment(type, scan));
+                        const key = cardinalityKey(fragment(type, scan));
                         if (result.length === scan.limit) {
                             if ((counts.get(key) ?? Infinity) < result.length) counts.delete(key);
                             return;

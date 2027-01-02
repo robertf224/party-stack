@@ -119,7 +119,7 @@ const launch = Effect.fnUntraced(function* () {
                     const data = await ctx.encrypted.encrypt(value as string);
                     forged = data;
                     stale = ctx;
-                    await ctx.transaction((tx) => tx.put("Entry", { id, data, owner: ctx.caller }));
+                    await ctx.transaction((tx) => tx.put("Entry", { id, data, owner: ctx.invokedBy }));
                     return ctx.user;
                 }),
                 relay: guestAction(async ({ id }, ctx) => {

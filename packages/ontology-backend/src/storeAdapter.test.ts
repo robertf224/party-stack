@@ -9,14 +9,7 @@ import { Temporal } from "temporal-polyfill";
 import { expect } from "vitest";
 import { BackendError } from "./errors.js";
 import { CurrentExecutionContext } from "./policy.js";
-import {
-    queryData,
-    readObjects,
-    liveQuery,
-    structuralQueryKey,
-    resultChanges,
-    executeQuery,
-} from "./query.js";
+import { queryData, readObjects, liveQuery, resultChanges, executeQuery } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OwnedReadTransaction } from "./owned.js";
@@ -55,7 +48,6 @@ it.effect(
                 ir,
                 context: { user: "default" },
                 store: {
-                    capabilityKey: structuralQueryKey,
                     supports: (doc) => {
                         offers.push(doc);
                         return { execute: "exact" };
@@ -79,7 +71,7 @@ it.effect(
                     Effect.provideService(CurrentExecutionContext, { user: "request" })
                 )
             ).toEqual({ matches: [], echo: "b" });
-            expect(offers).toHaveLength(1);
+            expect(offers).toEqual([inputDoc, inputDoc]);
             expect(reads).toEqual([
                 { context: { user: "default" }, inputs: { key: "a" }, readLimits },
                 { context: { user: "request" }, inputs: { key: "b" }, readLimits: undefined },

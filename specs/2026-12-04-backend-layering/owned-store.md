@@ -12,9 +12,8 @@ accepted work with another implementation.
 
 ```ts
 const store: OwnedStoreAdapter = {
-    // Optional, cheap planning information. Omit the key for value-dependent support.
+    // Optional, cheap planning information for the current fragment.
     supports: (document) => ({ execute: engine.support(document) }),
-    capabilityKey: (document) => engine.invariantKey(document),
     estimateRows: (fragment) => engine.estimateRows(fragment),
     indexes: (objectType) => engine.readyIndexes(objectType),
 

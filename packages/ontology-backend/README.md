@@ -60,18 +60,17 @@ transaction appends to. A cursor older than the retention floor yields `HistoryE
 `changes.watch` supplies wake-up hints. A reconnecting reader resumes with `pull`.
 
 `backend.supports(document)` exposes the same local decision the adapter
-planner uses, including its optional structural cache. In-process layers can
+planner uses for this document. In-process layers can
 forward an exact fragment to the child’s authorized `execute`. A candidate
 scan still needs the residual evaluator, and an unsupported document may be
 split into independent roots. Physical reads still check the request and
 budgets. An adapter can decline a fragment synchronously
 before I/O. Once it starts the read, errors propagate to the caller.
 
-`capabilityKey(document)` optionally identifies equivalent answers to
-`supports`. Return the same key only if execution and watch support agree
-for both documents. For example, include the relevant pattern shape when
-a provider accepts only prefix matches. Omit the hook if a safe equivalence
-is difficult to prove. It never caches data or authorization decisions.
+Keep `supports` cheap and synchronous. Check literal values when they
+matter. A source may support `abc%` while declining `%abc`. The planner
+can reuse observed row counts to choose which side of a join to read
+first. Those estimates never decide whether a read or watch is supported.
 
 An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
 Start without a cursor for the current authorized rows. Apply the whole response and

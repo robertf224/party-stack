@@ -467,14 +467,10 @@ const backend = makeOntologyBackend({
   If declined, it recursively splits independent roots and lowers remaining work through the
   storage evaluator. Correlated reads stay attached until the parent bindings are available.
   Policy and entity-grant evaluation keep their trusted reader.
-- Support decisions are uncached by default. Use `structuralQueryKey` only when replacing
-  a literal with another of the same primitive type preserves support. The cache holds
-  up to 256 decisions per adapter instance. It never stores executable statements or results.
-  Building the key walks the whole fragment. For Foundry and Salesforce the support check
-  itself is cheaper, so both skip the cache. For example, `ILIKE 'abc%'` and `ILIKE '%abc'`
-  produce the same structural key. A provider that can only execute the first pattern must
-  inspect the value on each call or choose a key that distinguishes them. Value-dependent
-  translations such as the choice of a prefix bound run on each request.
+- Each proposed read or watch checks support against the actual document. For example,
+  a provider with a prefix index can accept `ILIKE 'abc%'` and decline `ILIKE '%abc'`.
+  A planner can reuse row counts across similar probes to choose a join order. Those
+  counts cannot establish provider support, coverage or an empty answer.
 - Providers implement `execute` for documents they can handle. A keyed object reader
   can use `objectExecutor` to implement the object projections needed by the evaluator.
   An aggregate implementation can use `aggregateRead` and `aggregateResult`.

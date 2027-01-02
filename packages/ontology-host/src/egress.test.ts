@@ -846,7 +846,7 @@ it.live(
                                   if (
                                       !request.source ||
                                       ctx.user !== "bot" ||
-                                      ctx.caller !== "alice" ||
+                                      ctx.invokedBy !== "alice" ||
                                       "id" in ctx ||
                                       "afterCommit" in ctx
                                   )

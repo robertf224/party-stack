@@ -303,7 +303,7 @@ Effect.gen(function* () {
     // This example uses the reversible Notes rename from the storage guide.
     const owner = yield* makeOwnedBackend({ module: notes.manifest, namespace: "notes" });
     const older = yield* owner.atRevision("1");
-    const result = yield* older.backend.query(oldDocument);
+    const { data: result } = yield* older.backend.execute(oldDocument);
 });
 ```
 
@@ -313,7 +313,7 @@ Old views allow compatible finite and live reads and translated actions. They ex
 history, retention, file access, decryption and functions. Keep the same action ID on retry.
 
 [Store options](../../specs/2026-12-04-backend-layering/owned-store.md) are independent.
-`supports`, `capabilityKey`, `estimateRows` and `indexes` guide planning. `execute` and
+`supports`, `estimateRows` and `indexes` guide planning. `execute` and
 `liveQuery` accept exact document plans. `append` and `expire` customize batch writes.
 `capture` binds committed history. `migrations` can own a physical deployment.
 

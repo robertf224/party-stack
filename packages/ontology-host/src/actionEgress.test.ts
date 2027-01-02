@@ -198,7 +198,7 @@ it.live(
                 guestAction(async (_, ctx) => {
                     const api = await ctx.egress.open(ctx.env[slot]!);
                     await api.fetch("/api/" + slot, { method: "POST" });
-                    return ctx.caller + "/" + ctx.user;
+                    return ctx.invokedBy + "/" + ctx.user;
                 });
             const host = yield* authenticatedHost({
                 loadJavaScript: () =>

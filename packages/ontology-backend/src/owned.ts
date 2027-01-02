@@ -271,8 +271,7 @@ export interface OwnedStorageService {
 /** Opt in independently. The store is trusted with private data. Authorized
  * views always run their own grants and never receive private native results.
  * A supported fragment must have the same result as evaluating it exactly. */
-export interface OwnedStoreAdapter
-    extends StoreWrites, Pick<QueryAdapter, "capabilityKey" | "estimateRows" | "indexes"> {
+export interface OwnedStoreAdapter extends StoreWrites, Pick<QueryAdapter, "estimateRows" | "indexes"> {
     /** A single transactionally tagged log for all owned types. Optional on
      * first install. The binding keeps its original log across restarts. */
     readonly capture?: StoreCapture;
@@ -462,9 +461,12 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     });
     const tables = options.tables;
     const store = options.store;
+    const supports = (document: QueryDocument) => ({
+        execute: store?.supports?.(document).execute ?? "exact",
+        watch: "unsupported" as const,
+    });
     const planner = queryPlanner({
-        supports: store?.supports && ((document) => ({ ...store.supports!(document), watch: "unsupported" })),
-        capabilityKey: store?.capabilityKey,
+        supports,
         estimateRows: store?.estimateRows,
         indexes: store?.indexes,
     });
@@ -1465,7 +1467,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         // An owned reader can plan a complete document in one transaction,
         // even with no native document executor. Its Tables may still execute
         // joins, projections and grouped fragments inside that snapshot.
-        supports: (document) => planner.support(document) ?? { execute: "exact", watch: "unsupported" },
+        supports,
         ...(replay
             ? selectedDelivery(
                   JSON.stringify([source, schemaHash, ...(generation ? [generation] : [])]),

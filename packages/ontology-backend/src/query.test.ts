@@ -46,7 +46,6 @@ import {
     readObjects,
     objectRead,
     objectDocument,
-    structuralQueryKey,
     liveQuery,
     materializeQuery,
     retainQueryDemand,
@@ -165,7 +164,7 @@ it.effect("entity subscriptions plan all named roots and refuse partial coverage
     })
 );
 
-it.effect("reuses native capability decisions across literals and splits only declined roots", () =>
+it.effect("splits only declined roots and checks each plan before executing it", () =>
     Effect.gen(function* () {
         const planned: string[][] = [];
         const executed: string[][] = [];
@@ -177,7 +176,6 @@ it.effect("reuses native capability decisions across literals and splits only de
             sourceId: "roots",
             action: () => undefined,
             executeFunction: () => Effect.die("unused"),
-            capabilityKey: structuralQueryKey,
             supports: (doc) => {
                 planned.push(names(doc));
                 return { execute: doc.select.length <= 2 ? "exact" : "unsupported", watch: "exact" };
@@ -218,7 +216,8 @@ it.effect("reuses native capability decisions across literals and splits only de
             expect(result).toEqual({ a: [{ id }], b: [{ id }], c: [{ id }] });
             yield* adapter.watch!(request(id))!;
         }
-        expect(planned).toEqual([["a", "b", "c"], ["a"], ["b", "c"]]);
+        expect(planned).toEqual(expect.arrayContaining([["a", "b", "c"], ["a"], ["b", "c"]]));
+        planned.length = 0;
         expect(executed).toEqual([["a"], ["b", "c"], ["a"], ["b", "c"]]);
         expect(watched).toEqual([
             ["a", "b", "c"],
@@ -236,7 +235,7 @@ it.effect("reuses native capability decisions across literals and splits only de
                 })
             ))._tag
         ).toBe("Failure");
-        expect(planned).toHaveLength(3);
+        expect(planned).toEqual([]);
     })
 );
 
@@ -310,9 +309,10 @@ it.effect("rejects malformed and unsupported candidate evidence without broadeni
     })
 );
 
-it.effect("checks value-dependent prefix support on every request by default", () =>
+it.effect("checks literal-dependent support separately for reads and watches", () =>
     Effect.gen(function* () {
         const scans: boolean[] = [];
+        const watches: boolean[] = [];
         const backend = makeOntologyBackend({
             ir,
             name: "prefix",
@@ -323,7 +323,14 @@ it.effect("checks value-dependent prefix support on every request by default", (
                 const filter = objectRead(doc)?.subset.where;
                 const pattern = filter?.kind === "ilike" ? filter.value.right : undefined;
                 const prefix = pattern?.kind === "literal" && pattern.value.value === "abc%";
-                return { execute: !filter || prefix ? "exact" : "unsupported", watch: "unsupported" };
+                return {
+                    execute: !filter || prefix ? "exact" : "unsupported",
+                    watch: !filter || !prefix ? "exact" : "unsupported",
+                };
+            },
+            watch: (doc) => {
+                watches.push(Boolean(objectRead(doc)?.subset.where));
+                return Effect.succeed(Stream.never);
             },
             execute: objectExecutor((subset) => {
                 scans.push(Boolean(subset.where));
@@ -334,12 +341,13 @@ it.effect("checks value-dependent prefix support on every request by default", (
             ...objectSubset("Issue"),
             where: ilike(field("row", "title"), literal(pattern)),
         });
-        const prefix = query("abc%");
-        const suffix = query("%abc");
-        expect(structuralQueryKey(objectDocument(prefix))).toBe(structuralQueryKey(objectDocument(suffix)));
-        yield* readObjects(backend, prefix);
-        yield* readObjects(backend, suffix);
+        for (const pattern of ["abc%", "%abc"]) {
+            const subset = query(pattern);
+            yield* readObjects(backend, subset);
+            yield* backend.watch!(objectDocument(subset))!;
+        }
         expect(scans).toEqual([true, false]);
+        expect(watches).toEqual([false, true]);
     })
 );
 

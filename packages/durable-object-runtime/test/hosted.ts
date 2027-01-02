@@ -91,7 +91,7 @@ export class HostedEgress extends DurableObject<unknown> {
                                 Effect.succeed({
                                     request: handler.functions.request.run,
                                     notify: guestAction(async (_, ctx) => {
-                                        if (ctx.user !== "service" || ctx.caller !== "alice")
+                                        if (ctx.user !== "service" || ctx.invokedBy !== "alice")
                                             throw new Error("Unexpected identity");
                                         const api = await ctx.egress.open(ctx.env.team!);
                                         return (await api.fetch("/api/team")).text();

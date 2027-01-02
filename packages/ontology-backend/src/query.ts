@@ -443,7 +443,7 @@ export type QuerySupport = {
     readonly candidatePaging?: "cursor";
     readonly watch: "exact" | "unsupported";
 };
-export { objectDocument, structuralQueryKey } from "./queryPlanner.js";
+export { objectDocument } from "./queryPlanner.js";
 
 /** Recognize one independent, source-bound identity or column projection. */
 export function objectRead(document: QueryDocument): ObjectRead | undefined {
@@ -475,9 +475,8 @@ export function objectRead(document: QueryDocument): ObjectRead | undefined {
 
 export interface QueryAdapter {
     readonly supports?: (query: QueryDocument) => QuerySupport;
-    readonly capabilityKey?: (query: QueryDocument) => string | undefined;
-    /** Cheap local cardinality hint for one filtered scan. Never cached as
-     * capability support and never used to prove that a result is empty. */
+    /** Cheap local cardinality hint for one filtered scan. A zero estimate
+     * cannot prove that a result is empty. */
     readonly estimateRows?: (fragment: QueryDocument) => number | undefined;
     /** Already known indexes. A unique equality or membership lookup gives
      * the planner a small cardinality estimate without querying statistics. */
@@ -746,10 +745,6 @@ function invalidatedReads(
     );
 }
 
-/** Per-binding estimates, isolated from the capability cache. Remember only
- * counts from complete first pages, by shape, never literal values or rows.
- * A different literal can have a very different cost, so a hit only chooses
- * the first probe. A full probe invalidates a stale small estimate. */
 /** Native fragments are attempted before the common evaluator lowers a
  * selection into independent roots, correlated reads and residual work. */
 export function makeOntologyBackend(
@@ -771,7 +766,6 @@ export function makeOntologyBackend(
         action: _lookup,
         maxConcurrentRequests,
         supports,
-        capabilityKey,
         estimateRows,
         indexes,
         watch,
@@ -781,8 +775,7 @@ export function makeOntologyBackend(
     if (maxConcurrentRequests !== undefined && provider.requestBudget !== undefined)
         throw new TypeError("A shared transport already defines maxConcurrentRequests.");
     const requests = provider.requestBudget ?? requestBudget(maxConcurrentRequests);
-    const planner = queryPlanner({ supports, capabilityKey, estimateRows, indexes });
-    const support = planner.support;
+    const planner = queryPlanner({ supports, estimateRows, indexes });
     const planScan = (
         subset: ObjectSubset,
         select: readonly string[] | undefined,
@@ -801,7 +794,7 @@ export function makeOntologyBackend(
         for (const requested of candidates(subset)) {
             for (const columns of select ? [select, undefined] : [undefined]) {
                 const fragment = objectDocument(requested, columns);
-                const decision = support(fragment);
+                const decision = supports?.(fragment);
                 if (decision?.execute === "unsupported") continue;
                 if (decision?.execute === "inexact") {
                     // A native projection may have dropped the values needed
@@ -852,7 +845,7 @@ export function makeOntologyBackend(
                     const physical: ObjectSubset = probe
                         ? { ...part, page: { ...part.page, limit: remaining + 1 } }
                         : part;
-                    if (probe && support(objectDocument(physical, columns))?.execute === "unsupported")
+                    if (probe && supports?.(objectDocument(physical, columns))?.execute === "unsupported")
                         return Effect.fail(overLimit());
                     return load(physical, columns, { limits: allowance.limits, maxRows: remaining })?.pipe(
                         Effect.flatMap((snapshot) => {
@@ -958,7 +951,7 @@ export function makeOntologyBackend(
     const readerFor = (limits?: ReadLimits) => {
         const aggregate: NonNullable<QueryReader["aggregate"]> = (objectType, query) => {
             const doc = aggregateDocument(objectType, query);
-            if ((support(doc)?.execute ?? "exact") !== "exact") return Effect.succeed(undefined);
+            if ((supports?.(doc)?.execute ?? "exact") !== "exact") return Effect.succeed(undefined);
             const result = execute(doc, { readLimits: intersectReadLimits(provider.readLimits, limits) });
             return result
                 ? result.pipe(Effect.flatMap((value) => aggregateSnapshot(query, value)))
@@ -973,7 +966,7 @@ export function makeOntologyBackend(
     const sharedReader = readerFor();
     const planWatch: Watch = (document) => {
         if (!watch) return;
-        if (support(document)?.watch !== "unsupported") return watch(document);
+        if (supports?.(document)?.watch !== "unsupported") return watch(document);
         if (document.select.length > 1)
             return together(document.select.map((item) => planWatch({ ...document, select: [item] })));
         const leaf = objectRead(document);
@@ -983,7 +976,7 @@ export function makeOntologyBackend(
         }
         for (const part of candidates(leaf.subset)) {
             const candidate = objectDocument(part);
-            if (support(candidate)?.watch === "exact") return watch(candidate);
+            if (supports?.(candidate)?.watch === "exact") return watch(candidate);
         }
         return;
     };
@@ -1037,10 +1030,10 @@ export function makeOntologyBackend(
                     : undefined
             ),
         watch: watch && planWatch,
-        // One planner decision serves the local evaluator and surrounding
+        // The same support check serves the local evaluator and surrounding
         // layers. Never promote an inexact candidate scan to a projection.
         supports: (document) => {
-            const choice = support(document);
+            const choice = supports?.(document);
             return {
                 ...choice,
                 execute: choice?.execute ?? "exact",

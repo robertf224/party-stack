@@ -491,7 +491,7 @@ function operation(
             session: handlerIdentity(context).session,
             parentObject: (yield* CurrentInvocation)?.parentObject ?? null,
             user,
-            caller,
+            invokedBy: caller,
             imports: issued,
             ...(call.phase === "egress"
                 ? { phase: call.phase, event: call.http.event }
