@@ -3,11 +3,14 @@ import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream } from "effect";
 import { BackendError } from "./errors.js";
+import { packagePredictions } from "./predictions.js";
 import { objectExecutor, makeOntologyBackend } from "./query.js";
 import { compileObjectSubset } from "./subset.js";
 import type { OntologyBackendService, SubsetWatchEvent } from "./index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 export interface MetadataBackendOptions {
+    /** Only supply for a projected, authorized definition of an installed release. */
+    readonly release?: { readonly id: string; readonly generation: number };
     /** Emits when the definition this backend describes has been replaced. Watches report it as
      * a reset, so a replica of the metadata reloads it. */
     readonly replaced?: Stream.Stream<unknown, BackendError>;
@@ -20,6 +23,7 @@ export function makeMetadataBackend(
     const schema = metaOntology;
     // Meta rows always carry ids; a definition without them is given its defaults.
     ir = withDefinitionIds(cloneDefinition(ir));
+    const packaged = options.release && packagePredictions(ir.actionTypes, options.release);
 
     return makeOntologyBackend({
         ir: schema,
@@ -33,6 +37,7 @@ export function makeMetadataBackend(
                         Ontology: [
                             {
                                 id: "ontology",
+                                ...(packaged && { release: packaged.manifest }),
                                 ontologyId: ir.id,
                                 displayName: ir.displayName,
                                 description: ir.description,
@@ -44,7 +49,8 @@ export function makeMetadataBackend(
                         ObjectType: ir.objectTypes,
                         ValueType: ir.types,
                         LinkType: ir.linkTypes,
-                        ActionType: ir.actionTypes,
+                        ActionType: packaged?.contracts ?? ir.actionTypes,
+                        Prediction: packaged?.artifacts ?? [],
                         Function: ir.functions,
                     };
                     const type = schema.objectTypes.find((type) => type.name === subset.objectType);

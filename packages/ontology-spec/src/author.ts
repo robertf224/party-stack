@@ -432,9 +432,12 @@ export function actionType<
     const fields = normalize<F>(parameters);
     const compile = (build: Program<Normalized<NoInfer<F>>>) =>
         atomicProgram(build(inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>));
-    const rules = checks?.length
-        ? lowerChecks(checks, inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>)
-        : undefined;
+    // An explicit empty set can request removal of managed criteria. Omission
+    // leaves an existing external action's checks outside this declaration.
+    const rules =
+        checks !== undefined
+            ? lowerChecks(checks, inputReferences(Object.keys(fields), fields) as Inputs<Normalized<F>>)
+            : undefined;
     return {
         fields,
         options: {

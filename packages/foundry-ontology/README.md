@@ -110,10 +110,46 @@ are preserved as suggestions. Object-query and struct-field prefills are omitted
 until the expression model supports them, and failures from the private endpoint
 do not prevent public action metadata from loading.
 
-Submission criteria stay with Foundry. The public action metadata used here
-doesn't supply their predicates. A private OMS response can include rules
-with their own read permissions, even when a rule only compares two inputs.
-Pulling an ontology never copies those rules or messages into action checks.
+### Submission criteria
+
+By default a pull leaves submission criteria in Foundry. To include portable
+checks and their failure messages in a distributed definition, explicitly list
+the approved action type RIDs in `foundryTarget({ ..., submissionCriteria: [rid] })`.
+The adapter checks rule read permissions and parameter identity. It supports
+boolean combinations of comparisons on required, editable inputs, including
+numeric ordering, list membership and list length. It skips a whole criterion
+if any branch depends on the caller, groups, object properties, hidden inputs
+or an unsupported operator.
+
+To edit criteria, build a module with only the affected action contracts.
+Declare a unique `code` and a public `message` for each check. Use a separate
+deployment destination for the existing actions on a non-default branch.
+
+```ts
+const target = foundryTarget({
+    baseUrl,
+    ontologyRid,
+    connection,
+    deploy: {
+        submissionCriteria: { createNote: actionTypeRid },
+        ontologyBranchRid,
+        expectedOntologyVersion,
+    },
+});
+```
+
+`ontology plan` reads those actions and dry-runs a single batch. Review the
+new codes and the rule RIDs to update or remove. Pass the resulting digest
+to `ontology deploy --review`. Deploy checks the branch version and proposed
+changes again. It leaves the branch unmerged. This path uses the private
+ontology metadata service and has been tested against SDK-shaped fixtures.
+
+Previously imported native rules use their RID as the check code. Omitting
+one preserves it. New checks carry a `party-stack.check` type class and are
+managed as a set per action. An explicit `checks: []` removes every managed
+check on the selected action. Omitting `checks` blocks that deployment.
+Updates reject redacted actions and any native settings that the writer
+cannot preserve, such as webhooks or notifications.
 
 For a partial form, the adapter can use criteria visible to the current user
 to report a condition that cannot pass. An unresolved or redacted alternative

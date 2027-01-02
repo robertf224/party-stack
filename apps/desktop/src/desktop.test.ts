@@ -1,3 +1,4 @@
+import { BackendError } from "@party-stack/ontology-backend";
 import { httpClient } from "@party-stack/ontology/http";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { packageWebApp, unpackWebApp } from "@party-stack/web-apps/archive";
@@ -37,6 +38,7 @@ const setup = Effect.fnUntraced(function* (
         online: boolean;
         reads?: string[];
         hold?: Promise<void>;
+        reject?: (id: string) => boolean;
         traffic?: { bytes: number; responses: number };
     } = {
         online: true,
@@ -84,6 +86,15 @@ const setup = Effect.fnUntraced(function* (
                                     ...attachments,
                                     read: (...args: Parameters<typeof attachments.read>) => {
                                         connection.reads!.push(args[0].id);
+                                        if (connection.reject?.(args[0].id))
+                                            return Effect.fail(
+                                                new BackendError({
+                                                    kind: "Forbidden",
+                                                    retryable: false,
+                                                    operation: "read",
+                                                    message: "Package download denied.",
+                                                })
+                                            );
                                         const request = attachments.read(...args);
                                         const hold = connection.hold;
                                         return hold
@@ -214,6 +225,60 @@ test(
                     download.resolve();
                 }
                 await wait(desktop, ({ apps }) => expect(apps.music?.current?.manifest.version).toBe(2));
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    15000
+);
+
+test(
+    "a failed package can roll back without releasing the active graph or delaying a different app",
+    () =>
+        Effect.gen(function* () {
+            let denied: string | undefined;
+            let block = false;
+            const desktop = yield* setup({
+                online: true,
+                reads: [],
+                reject: (id) => {
+                    if (block) denied ??= id;
+                    return denied === id;
+                },
+            });
+            const records = desktop.catalog.replica.demand.pins.list.pipe(
+                Effect.map((pins) => pins.filter((pin) => pin.name === "daybreak/releases"))
+            );
+            const installed = () => Effect.runPromise(records);
+            yield* Effect.promise(async () => {
+                await desktop.install("music", "music@1");
+                await wait(desktop, ({ apps }) => expect(apps.music?.current?.manifest.version).toBe(1));
+                const [original] = await installed();
+                expect(original?.inputs).toEqual({ id: "music@1" });
+                block = true;
+                await desktop.request("music", "music@2");
+                await wait(desktop, ({ apps }) => {
+                    expect(apps.music?.error).toBe("Package download denied.");
+                    expect(apps.music?.current?.manifest.version).toBe(1);
+                });
+                expect(await installed()).toContainEqual(original);
+                await desktop.install("documents", "documents@1");
+                await wait(desktop, ({ apps }) => {
+                    expect(apps.documents?.current?.manifest.version).toBe(1);
+                    expect(apps.documents?.error).toBeUndefined();
+                });
+                await desktop.request("music", "music@1");
+                await wait(desktop, ({ apps }) => {
+                    expect(apps.music?.installation.desired).toBe("music@1");
+                    expect(apps.music?.current?.manifest.version).toBe(1);
+                    expect(apps.music?.error).toBeUndefined();
+                });
+                expect(await installed()).toContainEqual(original);
+                expect(await installed()).toHaveLength(2);
+                await desktop.uninstall("music");
+                await vi.waitFor(async () =>
+                    expect((await installed()).map((record) => record.inputs)).toEqual([
+                        { id: "documents@1" },
+                    ])
+                );
             });
         }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
     15000

@@ -1219,6 +1219,7 @@ export const makeHost = Effect.fn("Host.make")(function* <C = never>(
         const view = exposeBinding(
             {
                 ...projected.view,
+                release: Object.freeze({ id: deployment.release, generation: deployment.generation }),
                 ...(openExport && { openExport }),
                 ...((upstreamEgress || Object.values(node.egress ?? {}).some((edge) => edge.reference)) && {
                     // Only the transaction bridge may supply its own snapshot.

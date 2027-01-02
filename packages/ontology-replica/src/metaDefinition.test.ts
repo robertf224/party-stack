@@ -9,11 +9,18 @@ import {
 } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { Type } from "@party-stack/ontology-spec";
+import { schema as s, Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
+import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { alwaysOnlineConnectivity, MemoryRuntime, Runtime, Platform } from "@party-stack/runtime";
+import {
+    alwaysOnlineConnectivity,
+    makeNetworkLinks,
+    MemoryRuntime,
+    Runtime,
+    Platform,
+} from "@party-stack/runtime";
 import { Effect, PubSub, Stream, SubscriptionRef } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
@@ -39,9 +46,19 @@ const v1: OntologyIR = {
 const label = { name: "label", displayName: "Label", type: Type.string({}) };
 
 /** Metadata that can be edited and taken offline. Watches report each edit. */
-const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string } = {}) =>
+const editableMetadata = (
+    initial: OntologyIR,
+    options: { readonly slow?: string; readonly release?: boolean } = {}
+) =>
     Effect.gen(function* () {
-        let current = initial;
+        let generation = 0;
+        const publish = (ir: OntologyIR) => {
+            generation++;
+            const release = { id: "release-" + generation, generation };
+            return makeMetadataBackend(ir, options.release ? { release } : {});
+        };
+        let current = publish(initial);
+        const predictions = new Map<string, unknown>();
         let edited = false;
         let offline = false;
         const edits = yield* PubSub.unbounded<void>();
@@ -54,7 +71,7 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
                 message: "Offline.",
             });
         const backend: OntologyBackendService = {
-            ...makeMetadataBackend(initial),
+            ...current,
             execute: (requestDocument, requestSettings) => {
                 if (requestSettings?.coverage)
                     return coverageSelection(requestDocument, requestSettings).pipe(
@@ -63,7 +80,15 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
                                 if (offline) return Effect.fail(unavailable());
                                 const objectType = subset.from.source.objectType;
                                 reads.push(objectType);
-                                const load = readObjects(makeMetadataBackend(current), subset);
+                                const load = readObjects(current, subset).pipe(
+                                    Effect.tap(({ rows }) =>
+                                        Effect.sync(() => {
+                                            if (objectType === "Prediction")
+                                                for (const row of rows)
+                                                    predictions.set(String(row.key), row.value.program);
+                                        })
+                                    )
+                                );
                                 // After an edit, this type's metadata arrives later than the rest.
                                 return edited && objectType === options.slow
                                     ? Effect.delay(load, "300 millis")
@@ -75,9 +100,7 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
                 return (() => {
                     const document = requestDocument;
                     const settings = requestSettings;
-                    return offline
-                        ? Effect.fail(unavailable())
-                        : queryData(makeMetadataBackend(current), document, settings);
+                    return offline ? Effect.fail(unavailable()) : queryData(current, document, settings);
                 })().pipe(Effect.map((data) => ({ data })));
             },
 
@@ -89,9 +112,10 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
         return {
             backend,
             reads,
+            predictions,
             edit: (next: OntologyIR) =>
                 Effect.suspend(() => {
-                    current = next;
+                    current = publish(next);
                     edited = true;
                     return PubSub.publish(edits, undefined);
                 }),
@@ -204,6 +228,122 @@ test("a dynamic definition opens offline from the metadata it read before", asyn
                 Effect.map(open, (replica) => expect(itemProperties(replica.ir)).toEqual(["id", "label"]))
             );
             expect(metadata.reads.length).toBe(reads);
+        }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
+    );
+});
+
+test("a cached projected release replays offline intent when only its prediction changes", async () => {
+    const projected = (id: string) =>
+        s.ontology({
+            objectTypes: { Item: s.objectType({ primaryKey: "id", properties: { id: s.string() } }) },
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({ parameters: {}, prediction: () => [createObject("Item", { id })] }),
+                other: s.actionType({
+                    parameters: {},
+                    prediction: () => [createObject("Item", { id: "other" })],
+                }),
+            }),
+        });
+    const before = projected("first");
+    const after = projected("second");
+    const request = { id: "queued", name: "add", parameters: {} };
+    const links = (catalog: boolean, data: boolean) => [
+        { kind: "wifi" as const, available: catalog, networks: ["catalog"] },
+        { kind: "ethernet" as const, available: data, networks: ["data"] },
+    ];
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const metadata = yield* editableMetadata(before, { release: true });
+            const runtime = yield* (yield* Platform).acquire({ owner: "anonymous", namespace: "artifacts" });
+            const networkLinks = yield* makeNetworkLinks(links(true, true));
+            const sent: string[] = [];
+            const open = makeReplica({
+                definition: {
+                    kind: "dynamic",
+                    meta: { ...metadata.backend, networks: ["catalog"] },
+                    select: { actionTypeNames: ["add"] },
+                },
+                backend: {
+                    ...dataBackend(before),
+                    networks: ["data"],
+                    applyAction: (action) =>
+                        Effect.sync(() => {
+                            sent.push(action.id);
+                            return { operationId: action.id, outcome: "committed" as const };
+                        }),
+                },
+            }).pipe(Effect.provideService(Runtime, { ...runtime, networkLinks }));
+            const verify = Effect.fnUntraced(function* (replica: Effect.Success<typeof open>, id: string) {
+                expect(yield* replica.outbox.entries).toMatchObject([
+                    { state: "queued", invocation: request, prediction: "applied" },
+                ]);
+                expect(yield* replica.get("Item", id)).toEqual({ id });
+                expect(yield* replica.confirmed.get("Item", id)).toBeUndefined();
+                expect(yield* replica.confirmed.get("Item", "a")).toEqual({ id: "a" });
+                expect(sent).toEqual([]);
+            });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const r = yield* open;
+                    expect(r.ir.actionTypes.map((a) => a.name)).toEqual(["add"]);
+                    expect(r.ir.actionTypes[0]!.program).toBeUndefined();
+                    expect([...metadata.predictions.values()]).toEqual([before.actionTypes[0]!.prediction]);
+                    yield* r.demand.acquire(
+                        { from: { source: { objectType: "Item" }, binding: "i" } },
+                        { resultType: "complete" }
+                    );
+                })
+            );
+            // Only metadata and application tables survive closing each scope.
+            yield* networkLinks.set(links(false, false));
+            const reads = metadata.reads.length;
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const r = yield* open;
+                    yield* r.outbox.enqueue(request, { optimistic: true });
+                    yield* verify(r, "first");
+                })
+            );
+            expect(metadata.reads).toHaveLength(reads);
+
+            // The metadata connection recovers while dispatch remains offline.
+            yield* networkLinks.set(links(true, false));
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const r = yield* open;
+                    yield* verify(r, "first");
+                    yield* metadata.edit(after);
+                    yield* r.definition.changes.pipe(
+                        Stream.filter((ir) =>
+                            equalValues(ir.actionTypes[0]?.prediction, after.actionTypes[0]!.prediction)
+                        ),
+                        Stream.runHead,
+                        Effect.timeout("3 seconds")
+                    );
+                    yield* verify(r, "second");
+                    expect(yield* r.get("Item", "first")).toBeUndefined();
+                    expect([...metadata.predictions.values()]).toEqual([
+                        before.actionTypes[0]!.prediction,
+                        after.actionTypes[0]!.prediction,
+                    ]);
+                })
+            );
+            yield* networkLinks.set(links(false, false));
+            const updated = metadata.reads.length;
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const r = yield* open;
+                    yield* verify(r, "second");
+                    // A prediction changes the overlay only. Dispatch the original
+                    // invocation once and retire the overlay on confirmation.
+                    yield* networkLinks.set(links(false, true));
+                    yield* r.outbox.wait(request.id).pipe(Effect.timeout("3 seconds"));
+                    expect(sent).toEqual([request.id]);
+                    expect(yield* r.outbox.entries).toEqual([]);
+                    expect(yield* r.get("Item", "second")).toBeUndefined();
+                })
+            );
+            expect(metadata.reads).toHaveLength(updated);
         }).pipe(Effect.scoped, Effect.provide(Platform.layer(MemoryRuntime.layer)))
     );
 });

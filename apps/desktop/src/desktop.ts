@@ -8,7 +8,7 @@ import { group, makeConnections, partition, type Connect, type Profile } from ".
 import { loadPackage } from "./install";
 import { observations } from "./journal";
 import { downloads, installations, releaseById, type Installation, type Workspace } from "./model";
-import { appDemand, audioPin, catalogDemand, packagePin, retain } from "./retain";
+import { appDemand, audioPin, catalogDemand, releasePin, retain } from "./retain";
 import type { HostedReplica } from "@party-stack/ontology-host";
 
 export interface RunningApp {
@@ -122,7 +122,13 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
         state: import("@party-stack/ontology-spec/query").QueryResult<typeof choices>
     ) {
         const ready: Installation[] = [];
-        const { status } = yield* retain(store.replica.demand.pins, catalogDemand(state.installations));
+        yield* retain(store.replica.demand.pins, catalogDemand);
+        const releases = yield* reconcilePin(
+            store.replica,
+            releasePin,
+            { device: local.replica },
+            { readiness: "perRoot" }
+        );
         const apps: Snapshot["apps"] = {};
         const audio = new Map<string, "saving" | "saved" | "failed">();
         const keep = new Set<string>();
@@ -153,9 +159,10 @@ export const makeDesktop = Effect.fn("Desktop.open")(function* (
                 for (const revision of new Set([row.active, row.desired])) {
                     if (!revision) continue;
                     keep.add(revision);
-                    const pin = status(packagePin(revision));
-                    if (pin?.error) slot.error = pin.error.message;
-                    if (!pin?.ready && revision !== row.active) continue;
+                    const status = releases.keys.get(revision);
+                    if (status === "failed") slot.error = releases.errors.get(revision)?.message;
+                    if (status === "missing") slot.error = "Package unavailable.";
+                    if (status !== "ready" && revision !== row.active) continue;
                     const result = yield* Effect.result(read(id, revision, row.group));
                     if (result._tag === "Failure") {
                         slot.error = message(result.failure);

@@ -1,8 +1,12 @@
 import { makeConnectManager, acquireConfiguredConnection, toWebEgress } from "@party-stack/connect";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Platform, Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { makeFoundryMetadataBackend } from "../backend.js";
+import { updateFoundrySubmissionCriteria } from "./criteriaUpdate.js";
+import type { FoundryCriteriaDeployment } from "./criteria.js";
+export type { FoundryCriteriaDeployment } from "./criteria.js";
+import { makeFoundryConnectionClient, makeFoundryMetadataBackend } from "../backend.js";
 import { makeFoundryServiceConnector } from "../serviceConnector.js";
 import { type FoundryDeployment } from "./plan.js";
 import { prepareFoundryDeployment } from "./prepare.js";
@@ -36,9 +40,11 @@ export interface FoundryTargetOptions {
     connection: FoundryTargetConnection;
     /** API names known to return streamed values. Ordinary lists remain lists. */
     streamingFunctions?: readonly string[];
+    /** Action type RIDs explicitly approved for publishing portable submission checks. */
+    submissionCriteria?: readonly string[];
     pull?: Omit<OntologyPullConfig, "backend">;
     /** Omit to expose a read-only target. */
-    deploy?: FoundryDeployment;
+    deploy?: FoundryDeployment | FoundryCriteriaDeployment;
 }
 
 const connect = Effect.fn("Foundry.connect")(function* (options: FoundryTargetOptions) {
@@ -94,19 +100,57 @@ export function foundryTarget(options: FoundryTargetOptions) {
     const destination = options.deploy;
     const prepare = (release: ModuleRelease | ReleaseGraph) =>
         prepareFoundryDeployment(release, options.ontologyRid, destination);
-    const deploy: OntologyTarget["deploy"] =
-        destination &&
-        ((release) =>
-            Effect.gen(function* () {
-                const { plan, publication } = yield* prepare(release);
-                if (!publication) return yield* Effect.fail(new TypeError(plan.blockers.join(" ")));
-                const { fetch } = yield* toWebEgress(yield* connect(options));
-                return yield* Effect.tryPromise({
-                    try: (signal) => publish(publication, options.baseUrl, fetch, signal),
-                    catch: (cause) =>
-                        cause instanceof Error ? cause : new Error("Foundry publication failed."),
-                });
-            }));
+    const reconcile = Effect.fn("Foundry.submissionCriteria")(function* (
+        release: ModuleRelease | ReleaseGraph,
+        mode: { dryRun: true } | { dryRun: false; review?: string }
+    ) {
+        const { plan, criteria } = yield* prepare(release);
+        if (!criteria) return yield* Effect.fail(new TypeError(plan.blockers.join(" ")));
+        const destinationId = moduleFingerprint({ baseUrl: options.baseUrl, plan });
+        const [reviewedTarget, reviewedPatch, ...extra] = mode.dryRun ? [] : (mode.review ?? "").split(".");
+        if (!mode.dryRun && (reviewedTarget !== destinationId || !reviewedPatch || extra.length))
+            return yield* Effect.fail(
+                new TypeError("Review this branch, version and submission criteria before deploying.")
+            );
+        const client = yield* makeFoundryConnectionClient({
+            baseUrl: options.baseUrl,
+            ontologyId: options.ontologyRid,
+            egress: yield* connect(options),
+        });
+        const result = yield* Effect.tryPromise({
+            try: () =>
+                updateFoundrySubmissionCriteria(client, { ...criteria, dryRun: mode.dryRun, reviewedPatch }),
+            catch: (cause) =>
+                cause instanceof Error
+                    ? cause
+                    : new Error("Foundry submission criteria reconciliation failed."),
+        });
+        return {
+            plan: { ...plan, changes: result.changes, changed: result.changed },
+            review: destinationId + "." + result.patch,
+            id: plan.id,
+            changed: result.changed,
+        };
+    });
+    const hasCriteria = destination && "submissionCriteria" in destination;
+    const deploy: OntologyTarget["deploy"] = hasCriteria
+        ? (release, review) =>
+              Effect.map(reconcile(release, { dryRun: false, review }), ({ id, changed }) => ({
+                  id,
+                  changed,
+              }))
+        : destination &&
+          ((release) =>
+              Effect.gen(function* () {
+                  const { plan, publication } = yield* prepare(release);
+                  if (!publication) return yield* Effect.fail(new TypeError(plan.blockers.join(" ")));
+                  const { fetch } = yield* toWebEgress(yield* connect(options));
+                  return yield* Effect.tryPromise({
+                      try: (signal) => publish(publication, options.baseUrl, fetch, signal),
+                      catch: (cause) =>
+                          cause instanceof Error ? cause : new Error("Foundry publication failed."),
+                  });
+              }));
     const target = {
         pull: {
             ...options.pull,
@@ -115,10 +159,15 @@ export function foundryTarget(options: FoundryTargetOptions) {
                     baseUrl: options.baseUrl,
                     ontologyId: options.ontologyRid,
                     egress: yield* connect(options),
+                    ...(options.submissionCriteria && { submissionCriteria: options.submissionCriteria }),
                     ...(options.streamingFunctions && { streamingFunctions: options.streamingFunctions }),
                 });
             }),
         },
+        ...(hasCriteria && {
+            review: (release: ModuleRelease | ReleaseGraph) =>
+                Effect.map(reconcile(release, { dryRun: true }), ({ plan, review }) => ({ plan, review })),
+        }),
         ...(deploy && { deploy }),
     } satisfies OntologyTarget;
     return {

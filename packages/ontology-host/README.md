@@ -202,6 +202,23 @@ Reserve `host.publish(graph)` and direct graph inputs to `host.plan` or
 `installation` supports local bootstrap without an installer identity. It
 rejects credentials, caller-supplied IDs and installs that need an owner.
 
+### Download predictions for an installed release
+
+On a hosted endpoint the meta ontology's `Ontology.release` contains the
+installed graph digest, its deployment generation and the prediction digests
+for visible actions. `ActionType` rows contain their public contracts. A
+`Prediction` row carries a portable atomic program. The host packages these
+rows after projecting the caller's view. A digest from another user's view
+does not grant access to their program.
+
+The regular metadata pull reads only the programs for the selected actions
+and checks each digest against the action ID, name, parameter types and
+program before returning a definition. The authenticated descriptor is the
+trust root. The replica keeps those rows for offline use and replays pending
+intent when a predictor changes. No server bundle or import credential is
+part of this download. Standalone metadata providers can still supply inline
+predictions.
+
 ## Scheduled actions
 
 A subscription belongs to a property on an object. Create that object through

@@ -1,7 +1,10 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { querySnapshots } from "@party-stack/ontology-backend/query";
-import { Type, type QueryDocument } from "@party-stack/ontology-spec";
+import { Type, type Expression, type Query, type QueryDocument } from "@party-stack/ontology-spec";
 import {
+    and,
+    eq,
+    exists,
     field,
     inArray,
     input,
@@ -10,7 +13,7 @@ import {
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { compareScalar, relationships } from "@party-stack/ontology-storage/query";
+import { compareScalar, conjuncts, relationships } from "@party-stack/ontology-storage/query";
 import { Effect, Stream } from "effect";
 import { pinDefinitionKey, pinRecordKey, type PinRecord, type PinWrite } from "./systemOntology.js";
 import type { ReplicaService } from "./service.js";
@@ -21,15 +24,46 @@ export type DownloadState = "pending" | "ready" | "missing" | "failed";
 export interface PinSelection {
     /** A covered miss is distinguishable from a locally available entity. */
     readonly keys: ReadonlyMap<Key, DownloadState>;
-    readonly error?: PinRecord["error"];
+    readonly errors: ReadonlyMap<Key, NonNullable<PinRecord["error"]>>;
+}
+
+interface SelectionOptions {
+    /** Acquire independent root graphs when one slow or failed download
+     * must not hold up the rest. The default batches all keys together. */
+    readonly readiness?: "together" | "perRoot";
 }
 const invalid = (message: string) =>
     new BackendError({ kind: "InvalidRequest", retryable: false, operation: "pin", message });
 
-/** Retention is local to one replica. Split a positive equality using the
- * query planner's own proof. Only the key set crosses the boundary. All
- * policy and nested byte selections remain with the destination. */
-function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
+/** EXISTS (p OR q) is the union of two positive semijoins. Distribute
+ * just one disjunction, keeping filters shared by its arms. Never split a
+ * negation or expand a product of disjunctions. */
+function branches(query: Query): Query[] {
+    if (!query.where) return [query];
+    const terms = conjuncts(query.where);
+    for (const term of terms) {
+        const replace = (arm: Expression): Query => ({
+            ...query,
+            where: and(...terms.map((x) => (x === term ? arm : x))),
+        });
+        if (term.kind === "or" && term.value.expressions.every((arm) => arm.kind === "exists"))
+            return term.value.expressions.map(replace);
+        if (term.kind !== "exists") continue;
+        const inner = term.value.query;
+        if (!inner.where) continue;
+        const filters = conjuncts(inner.where);
+        const union = filters.find((x) => x.kind === "or");
+        if (union)
+            return union.value.expressions.map((arm) =>
+                replace(exists({ ...inner, where: and(...filters.map((x) => (x === union ? arm : x))) }))
+            );
+    }
+    return [query];
+}
+
+/** Retention is local to one replica. Prove each branch independently.
+ * Only keys cross the boundary. Policy and bytes stay with the target. */
+function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources, options?: SelectionOptions) {
     const definitions = Object.fromEntries(Object.entries(sources).map(([key, source]) => [key, source.ir]));
     const first = pin.query.select[0];
     const issue = validateQueryDocument(target.ir, pin.query, { mode: "pin", sources: definitions })[0];
@@ -43,21 +77,25 @@ function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
     )
         throw invalid("Select one list of objects with a named source and no external parameters.");
     const { query } = first.value;
-    const relation = relationships(target.ir, query, definitions);
-    const link = relation?.links[0];
-    const name = link?.from.source.ontology;
+    const relations = branches(query).map((branch) => {
+        const relation = relationships(target.ir, branch, definitions);
+        const link = relation?.links[0];
+        if (!relation || relation.links.length !== 1 || !link || link.rootKey !== relation.primaryKey)
+            throw invalid("Every branch must match the target primary key by a positive EXISTS equality.");
+        return { ...relation, link };
+    });
+    const relation = relations[0];
+    const name = relation?.link.from.source.ontology;
     if (
         !name ||
         !Object.hasOwn(sources, name) ||
         !relation ||
-        relation.links.length !== 1 ||
-        !link ||
-        link.rootKey !== relation.primaryKey ||
+        relations.some(({ link }) => link.from.source.ontology !== name) ||
         query.from.source.ontology ||
         query.page ||
         query.groupBy
     )
-        throw invalid("Match the target primary key with a single positive EXISTS equality.");
+        throw invalid("Match an unwindowed target to a single named source.");
     const source = sources[name]!;
     const object = target.ir.objectTypes.find((o) => o.name === relation.objectType)!;
     const key = resolveType(target.ir, object.properties.find((p) => p.name === object.primaryKey)!.type);
@@ -66,25 +104,34 @@ function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
     // No dynamic source capabilities or unrelated properties enter durable
     // storage. Both documents must validate in their independent scopes.
     const driver: QueryDocument = {
-        select: [
-            sub("selection", {
+        select: relations.map(({ link }, index) =>
+            sub("selection" + index, {
                 from: { binding: link.from.binding, source: { objectType: link.from.source.objectType } },
                 where: link.where,
                 select: [selectField("key", field(link.from.binding, link.relatedKey))],
-            }),
-        ],
+            })
+        ),
     };
     const primary = field(query.from.binding, relation.primaryKey);
-    const membership = inArray(primary, input("ids"));
-    const where = relation.where
-        ? { kind: "and" as const, value: { expressions: [relation.where, membership] } }
-        : membership;
+    const restrict = (predicate: Expression) => (relation.where ? and(relation.where, predicate) : predicate);
+    const where = restrict(inArray(primary, input("ids")));
+    const inputs = [{ name: "ids", displayName: "ids", type: Type.list({ elementType: key }) }];
+    const independent = options?.readiness === "perRoot";
+    const scalar = key.kind === "string" ? Type.string({}) : Type.integer({});
     const document: QueryDocument = {
-        inputs: [{ name: "ids", displayName: "ids", type: Type.list({ elementType: key }) }],
-        select: [{ ...first, value: { ...first.value, query: { ...query, where } } }],
+        inputs: independent ? [{ name: "id", displayName: "id", type: scalar }] : inputs,
+        select: [
+            {
+                ...first,
+                value: {
+                    ...first.value,
+                    query: { ...query, where: independent ? restrict(eq(primary, input("id"))) : where },
+                },
+            },
+        ],
     };
     const local: QueryDocument = {
-        inputs: document.inputs,
+        inputs,
         select: [
             sub("selection", {
                 from: query.from,
@@ -103,8 +150,8 @@ function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
     const family = pinDefinitionKey(definition);
     const keys = (data: Record<string, unknown>) => {
         const distinct = new Set<Key>();
-        for (const { key: value } of data.selection as { key?: Key }[])
-            if (value != null) distinct.add(value);
+        for (const rows of Object.values(data) as { key?: Key }[][])
+            for (const { key: value } of rows) if (value != null) distinct.add(value);
         return [...distinct].sort(compareScalar);
     };
     const install = Effect.fn("Replica.reconcilePin")(function* (
@@ -112,51 +159,64 @@ function plan(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
     ): Effect.fn.Return<PinSelection, BackendError> {
         const ids = keys(data);
         const selected = new Set(ids);
-        const record = { ...definition, inputs: { ids } };
-        const desired = ids.length ? pinRecordKey(record) : undefined;
         const pins = target.demand.pins;
-        const previous = (yield* pins.list).filter((row) => row.name === pin.name);
-        const current = previous.find((row) => row.id === desired);
+        const previous = new Map((yield* pins.list).filter((p) => p.name === pin.name).map((p) => [p.id, p]));
+        const current = new Map<Key, PinRecord>();
+        const desired = new Set<string>();
+        const set: PinWrite[] = [];
+        for (const roots of independent ? ids.map((id) => [id]) : ids.length ? [ids] : []) {
+            const record = { ...definition, inputs: independent ? { id: roots[0] } : { ids } };
+            const id = pinRecordKey(record);
+            desired.add(id);
+            const match = previous.get(id);
+            if (match) for (const root of roots) current.set(root, match);
+            else set.push(record);
+        }
         const retained = new Set<Key>();
         const remove: string[] = [];
-        // Keep the last complete, overlapping content during replacement.
-        // A crash here leaves two ordinary pins, reconciled again on reopen.
-        for (const entry of previous) {
-            let overlap = false;
-            if (entry.ready && entry.definition === family && Array.isArray(entry.inputs.ids)) {
-                for (const id of entry.inputs.ids as Key[])
-                    if (selected.has(id)) {
-                        overlap = true;
+        // Keep each complete, overlapping graph until its replacement is ready.
+        // A crash here leaves ordinary pins, reconciled again on reopen.
+        for (const entry of previous.values()) {
+            let hold = false;
+            if (entry.ready && entry.definition === family) {
+                const roots = independent ? [entry.inputs.id] : entry.inputs.ids;
+                if (Array.isArray(roots))
+                    for (const id of roots as Key[]) {
+                        if (!selected.has(id)) continue;
                         retained.add(id);
+                        if (!current.get(id)?.ready) hold = true;
                     }
             }
-            if (entry.id !== desired && (current?.ready || !overlap)) remove.push(entry.id);
+            if (!desired.has(entry.id) && !hold) remove.push(entry.id);
         }
-        const set = desired && !current ? [record] : [];
         if (set.length || remove.length) yield* pins.update({ set, remove });
         const present = retained.size
-            ? new Set(keys(yield* target.query(local, { inputs: record.inputs, readFrom: "local" })))
+            ? new Set(keys(yield* target.query(local, { inputs: { ids }, readFrom: "local" })))
             : new Set<Key>();
         const states = new Map<Key, DownloadState>();
-        for (const id of ids)
-            states.set(
-                id,
-                retained.has(id) && present.has(id)
-                    ? "ready"
-                    : current?.ready
-                      ? "missing"
-                      : current?.error
-                        ? "failed"
-                        : "pending"
-            );
-        return { keys: states, ...(current?.error && { error: current.error }) };
+        const errors = new Map<Key, NonNullable<PinRecord["error"]>>();
+        for (const id of ids) {
+            const record = current.get(id);
+            if (retained.has(id) && present.has(id)) states.set(id, "ready");
+            else if (record?.ready) states.set(id, "missing");
+            else if (record?.error) {
+                states.set(id, "failed");
+                errors.set(id, record.error);
+            } else states.set(id, "pending");
+        }
+        return { keys: states, errors };
     });
     return { source, driver, install };
 }
 
-const prepare = (target: ReplicaService, pin: PinWrite, sources: ReplicaSources) =>
+const prepare = (
+    target: ReplicaService,
+    pin: PinWrite,
+    sources: ReplicaSources,
+    options?: SelectionOptions
+) =>
     Effect.try({
-        try: () => plan(target, pin, sources),
+        try: () => plan(target, pin, sources, options),
         catch: (e) => (e instanceof BackendError ? e : invalid("Invalid joined pin.")),
     });
 
@@ -165,18 +225,24 @@ const prepare = (target: ReplicaService, pin: PinWrite, sources: ReplicaSources)
 export const reconcilePin = Effect.fn("Replica.resolveSelection")(function* (
     target: ReplicaService,
     pin: PinWrite,
-    sources: ReplicaSources
+    sources: ReplicaSources,
+    options?: SelectionOptions
 ) {
-    const { source, driver, install } = yield* prepare(target, pin, sources);
+    const { source, driver, install } = yield* prepare(target, pin, sources, options);
     return yield* install(yield* source.query(driver));
 });
 
 /** A scoped subscription keeps one durable pin family in sync with another
  * replica. Pausing or closing never deletes the last installed content.
  * Reopen this stream to resume. Clear the family explicitly to uninstall. */
-export function followPin(target: ReplicaService, pin: PinWrite, sources: ReplicaSources) {
+export function followPin(
+    target: ReplicaService,
+    pin: PinWrite,
+    sources: ReplicaSources,
+    options?: SelectionOptions
+) {
     return Stream.unwrap(
-        Effect.map(prepare(target, pin, sources), ({ source, driver, install }) =>
+        Effect.map(prepare(target, pin, sources, options), ({ source, driver, install }) =>
             querySnapshots(source.liveQuery(driver, { waitFor: "complete" })).pipe(
                 Stream.zipLatest(target.demand.pins.changes),
                 // An invalidation may temporarily weaken even a previously

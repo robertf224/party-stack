@@ -816,6 +816,14 @@ export type Ontology = {
     user?: TypeDef;
     context?: ContextDef;
     policy?: PolicyDef;
+    release?: {
+        id: string;
+        generation: v.integer;
+        predictions: Array<{
+            actionTypeId: string;
+            artifact: string;
+        }>;
+    };
 };
 
 /** A named type definition that can be referenced by other types. */
@@ -916,6 +924,11 @@ export type Function = {
     deprecated?: Deprecation;
 };
 
+export type Prediction = {
+    id: string;
+    program: AtomicProgram;
+};
+
 export type MetaOntologyContext = Record<string, unknown>;
 export type MetaOntology = {
     context: MetaOntologyContext;
@@ -949,6 +962,11 @@ export type MetaOntology = {
             primaryKey: "name";
             properties: Function;
             readable: keyof Function;
+        };
+        Prediction: {
+            primaryKey: "id";
+            properties: Prediction;
+            readable: keyof Prediction;
         };
     };
     linkTypes: {

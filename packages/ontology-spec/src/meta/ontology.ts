@@ -14,7 +14,39 @@ const identified = new Set([
     "FunctionDef",
     "NamedTypeDef",
 ]);
-const requireId = (type: NamedTypeDef): NamedTypeDef => {
+// A deployment can change predictions without changing the ontology definition.
+// Keep the release on the metadata row and load programs separately by artifact ID.
+const release: FieldDef = {
+    name: "release",
+    displayName: "Release",
+    type: Type.optional(
+        Type.struct([
+            { name: "id", displayName: "Release ID", type: Type.string() },
+            { name: "generation", displayName: "Generation", type: Type.integer() },
+            {
+                name: "predictions",
+                displayName: "Predictions",
+                type: Type.list(
+                    Type.struct([
+                        { name: "actionTypeId", displayName: "Action type ID", type: Type.string() },
+                        { name: "artifact", displayName: "Artifact", type: Type.string() },
+                    ])
+                ),
+            },
+        ])
+    ),
+};
+const prediction: NamedTypeDef = {
+    name: "Prediction",
+    type: Type.struct([
+        { name: "id", displayName: "Artifact ID", type: Type.string() },
+        { name: "program", displayName: "Program", type: Type.reference("AtomicProgram") },
+    ]),
+};
+
+const asMetadata = (type: NamedTypeDef): NamedTypeDef => {
+    if (type.name === "OntologyDescriptor" && type.type.kind === "struct")
+        return { ...type, type: Type.struct([...type.type.value.fields, release]) };
     if (!identified.has(type.name)) return type;
     if (type.type.kind !== "struct") throw new Error(`${type.name} must be a struct.`);
     return {
@@ -26,7 +58,7 @@ const requireId = (type: NamedTypeDef): NamedTypeDef => {
         }),
     };
 };
-const metaTypes = OntologyIRSchema.types.filter((type) => type.name !== "OntologyIR").map(requireId);
+const metaTypes = OntologyIRSchema.types.filter((type) => type.name !== "OntologyIR").map(asMetadata);
 
 function lift(
     schema: Pick<OntologyIR, "types">,
@@ -58,7 +90,7 @@ function lift(
 
 export default {
     ...lift(
-        { types: metaTypes },
+        { types: [...metaTypes, prediction] },
         {
             OntologyDescriptor: {
                 name: "Ontology",
@@ -83,6 +115,11 @@ export default {
                 primaryKey: "name",
                 displayName: "Action type",
                 pluralDisplayName: "Action types",
+            },
+            Prediction: {
+                primaryKey: "id",
+                displayName: "Prediction",
+                pluralDisplayName: "Predictions",
             },
             FunctionDef: {
                 name: "Function",

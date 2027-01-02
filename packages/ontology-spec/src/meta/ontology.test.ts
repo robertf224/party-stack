@@ -1,11 +1,13 @@
 import { IconNames, type IconName } from "@party-stack/icons";
+import { Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { compileEffectSchemas } from "../codecs/compiler.js";
 import { IconNameOptions as irIcons } from "../ir/generated/constants.js";
 import canonicalOntology from "../ir/schema.js";
 import { IconNameOptions as metaIcons } from "./generated/constants.js";
 import metaOntology from "./ontology.js";
 import type { IconName as IrIconName } from "../ir/generated/types.js";
-import type { IconName as MetaIconName } from "./generated/types.js";
+import type { IconName as MetaIconName, Ontology, Prediction } from "./generated/types.js";
 
 describe("meta ontology runtime fields", () => {
     it("keeps generated IR and metadata icon names in sync with the icon vocabulary", () => {
@@ -74,6 +76,28 @@ describe("meta ontology runtime fields", () => {
                 },
             },
         });
+    });
+
+    it("loads release metadata and its prediction separately without requiring a deployment", () => {
+        const { objectSchemas } = compileEffectSchemas(metaOntology);
+        const ontology = Schema.decodeUnknownSync(objectSchemas.Ontology!);
+        expect(ontology({ id: "ontology" })).toEqual({ id: "ontology" });
+        const deployed: Ontology = {
+            id: "ontology",
+            release: {
+                id: "release-1",
+                generation: 2,
+                predictions: [{ actionTypeId: "createTask", artifact: "program-1" }],
+            },
+        };
+        expect(ontology(deployed)).toEqual(deployed);
+        const artifact: Prediction = { id: "program-1", program: { kind: "atomic", edits: [] } };
+        const prediction = Schema.decodeUnknownSync(objectSchemas.Prediction!);
+        expect(prediction(artifact)).toEqual(artifact);
+        expect(() => prediction({ ...artifact, program: { kind: "unknown", edits: [] } })).toThrow(
+            /program.*kind/
+        );
+        expect(metaOntology.objectTypes.find(({ name }) => name === "Prediction")?.primaryKey).toBe("id");
     });
 
     it("requires the ids a definition may leave out", () => {

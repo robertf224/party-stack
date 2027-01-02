@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import {
+    BackendError,
     objectResult,
     coverageSelection,
     objectExecutor,
@@ -1376,6 +1377,7 @@ const contentFixture = Effect.fnUntraced(function* (idleRetentionMs = 0) {
         bytes: new MemoryBlobBytesStore(),
     });
     const calls: unknown[] = [];
+    const unavailable = new Set<string>();
     const replica = yield* makeReplica({
         ...f,
         ir,
@@ -1385,8 +1387,15 @@ const contentFixture = Effect.fnUntraced(function* (idleRetentionMs = 0) {
         live: false,
         attachments: {
             read: (file, range) =>
-                Effect.sync(() => {
+                Effect.gen(function* () {
                     calls.push([file.id, range]);
+                    if (unavailable.has(file.id))
+                        return yield* new BackendError({
+                            kind: "Forbidden",
+                            retryable: false,
+                            operation: "read",
+                            message: "Cannot download " + file.id,
+                        });
                     const { offset = 0, length = 8 } = range ?? {};
                     return {
                         ...byteSource(new Blob(["abcdefgh"]).slice(offset, offset + length)),
@@ -1395,7 +1404,7 @@ const contentFixture = Effect.fnUntraced(function* (idleRetentionMs = 0) {
                 }),
         },
     });
-    return { blobs, replica, calls, data: f.data };
+    return { blobs, replica, calls, data: f.data, unavailable };
 });
 const issues = queryBuilder<{
     objectTypes: { Issue: { primaryKey: "id"; properties: { id: string; file?: attachment } } };
@@ -1725,4 +1734,129 @@ it.effect("a durable pin follows another replica's complete selection and resume
         expect((yield* reconcilePin(a.replica, crossPin, sources)).keys.size).toBe(0);
         expect(yield* records).toEqual([]);
     })
+);
+
+const projectsFrom = (where: import("@party-stack/ontology-spec").Expression) => ({
+    name: "saved",
+    attachments: "all" as const,
+    query: {
+        select: [
+            q.sub("projects", {
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where,
+                select: [
+                    q.sub("issues", {
+                        from: { source: q.related(q.local("p"), "issues"), binding: "child" },
+                        select: [],
+                    }),
+                ],
+            }),
+        ],
+    },
+});
+const choice = (where: import("@party-stack/ontology-spec").Expression, ontology = "local") =>
+    q.exists({ from: { source: { objectType: "Issue", ontology }, binding: "i" }, where });
+
+it.effect("a joined pin unions selected keys and isolates errors in nested downloads during rollback", () =>
+    Effect.gen(function* () {
+        const target = yield* contentFixture();
+        const source = yield* contentFixture();
+        target.unavailable.add("file-b");
+        const id = q.field("p", "id");
+        const current = q.field("i", "id");
+        const next = q.field("i", "project");
+        const selection = projectsFrom(
+            choice(
+                q.and(
+                    q.ne(next, q.literal("removed")),
+                    q.or(q.eq(current, id), q.and(q.ne(next, q.literal("none")), q.eq(id, next)))
+                )
+            )
+        );
+        const sync = reconcilePin(
+            target.replica,
+            selection,
+            { local: source.replica },
+            { readiness: "perRoot" }
+        );
+        const inventory = target.replica.demand.pins.list;
+        source.data.Issue = [
+            { id: "a", project: "b" },
+            { id: "c", project: "removed" },
+        ];
+        expect([...(yield* sync).keys]).toEqual([
+            ["a", "pending"],
+            ["b", "pending"],
+        ]);
+        const failed = yield* sync;
+        expect([...failed.keys]).toEqual([
+            ["a", "ready"],
+            ["b", "failed"],
+        ]);
+        expect([...failed.errors.keys()]).toEqual(["b"]);
+        const original = (yield* inventory).find((r) => r.inputs.id === "a")!;
+        expect(original.ready).toBe(true);
+        expect(JSON.stringify(original.query)).not.toContain('"ontology":"local"');
+
+        // Another root, and a covered miss, settle while b still fails.
+        source.data.Issue = [
+            { id: "a", project: "b" },
+            { id: "c", project: "a" },
+            { id: "missing", project: "none" },
+        ];
+        yield* sync;
+        expect([...(yield* sync).keys]).toEqual([
+            ["a", "ready"],
+            ["b", "failed"],
+            ["c", "ready"],
+            ["missing", "missing"],
+        ]);
+        expect(yield* inventory).toHaveLength(4);
+        source.data.Issue = [{ id: "a", project: "a" }];
+        const rollback = yield* sync;
+        expect([...rollback.keys]).toEqual([["a", "ready"]]);
+        expect(rollback.errors.size).toBe(0);
+        expect(yield* inventory).toEqual([original]);
+        expect(target.calls.filter((call) => Array.isArray(call) && call[0] === "file-a")).toHaveLength(1);
+        source.data.Issue = [{ id: "a", project: "removed" }];
+        expect((yield* sync).keys.size).toBe(0);
+        expect(yield* inventory).toEqual([]);
+    })
+);
+
+it.effect(
+    "every arm of a joined pin must prove a positive equality from one source before replacing demand",
+    () =>
+        Effect.gen(function* () {
+            const { replica } = yield* contentFixture();
+            const source = yield* contentFixture();
+            source.data.Issue = [
+                { id: "a", project: "b" },
+                { id: "b", project: "c" },
+            ];
+            const sources = { local: source.replica, other: source.replica };
+            const id = q.field("p", "id");
+            const current = q.eq(id, q.field("i", "id"));
+            const next = q.eq(q.field("i", "project"), id);
+            const valid = projectsFrom(q.and(q.ne(id, q.literal("b")), q.or(choice(current), choice(next))));
+            const sync = reconcilePin(replica, valid, sources);
+            yield* sync;
+            expect([...(yield* sync).keys]).toEqual([
+                ["a", "ready"],
+                ["b", "missing"],
+                ["c", "ready"],
+            ]);
+            const before = yield* replica.demand.pins.list;
+            expect(before.map((p) => p.inputs)).toEqual([{ ids: ["a", "b", "c"] }]);
+            for (const invalid of [
+                q.or(choice(current), choice(next, "other")),
+                choice(q.or(current, q.not(next))),
+                choice(q.or(current, q.eq(q.field("i", "id"), q.literal("a")))),
+                q.or(choice(current), q.eq(id, q.literal("a"))),
+            ])
+                expect(yield* Effect.isFailure(reconcilePin(replica, projectsFrom(invalid), sources))).toBe(
+                    true
+                );
+            expect(yield* replica.demand.pins.list).toEqual(before);
+        })
 );

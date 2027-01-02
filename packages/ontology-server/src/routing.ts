@@ -388,6 +388,7 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                     yield* contractHash(ir),
                 ]);
                 const configuration: OntologyRpcServerOptions<R> = {
+                    release: view.release,
                     replicaIdentity,
                     ir,
                     context,

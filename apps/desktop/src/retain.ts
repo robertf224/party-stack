@@ -2,7 +2,7 @@ import { definePin } from "@party-stack/ontology";
 import { pinRecordKey, type ReplicaPins, type PinWrite, type PinRecord } from "@party-stack/ontology-replica";
 import { Effect } from "effect";
 import { type Manifest } from "./artifact";
-import { documents, issues, tracks, savedAudio, type Installation, installedPin, libraryPin } from "./model";
+import { documents, issues, tracks, savedAudio, installedReleases, libraryPin } from "./model";
 
 // The controller owns just these families. Two apps in a shared group can
 // retain the same query independently. Replica GC accounts for both owners.
@@ -14,15 +14,8 @@ const sets = {
     tracks: definePin("tracks", { query: tracks }),
 };
 
-export const packagePin = (id: string) => ({ ...installedPin, name: prefix + "releases", inputs: { id } });
-export function catalogDemand(installed: readonly Installation[]): PinWrite[] {
-    return [
-        { ...libraryPin, name: prefix + "apps" },
-        ...installed.flatMap((row) =>
-            row.desired ? [row.desired, row.active].filter(Boolean).map(packagePin) : []
-        ),
-    ];
-}
+export const releasePin = definePin(prefix + "releases", { query: installedReleases });
+export const catalogDemand = [{ ...libraryPin, name: prefix + "apps" }];
 
 export function appDemand(manifest: Manifest) {
     return manifest.pins.map((key) => ({ ...sets[key], name: prefix + manifest.app + "/" + key }));
@@ -30,7 +23,11 @@ export function appDemand(manifest: Manifest) {
 
 export function planPins(previous: readonly PinRecord[], desired: readonly PinWrite[]) {
     const current = new Map(
-        previous.filter((p) => p.name.startsWith(prefix) && p.name !== audioPin.name).map((p) => [p.id, p])
+        previous
+            .filter(
+                (p) => p.name.startsWith(prefix) && p.name !== audioPin.name && p.name !== releasePin.name
+            )
+            .map((p) => [p.id, p])
     );
     const unique = new Map(desired.map((p) => [pinRecordKey(p), p]));
     const set = Array.from(unique)

@@ -35,7 +35,10 @@ export function makeFoundryMetadataBackend(options: {
     requestBudget?: OntologyBackendService["requestBudget"];
     /** Public query metadata does not distinguish a streamed array from an ordinary list. */
     streamingFunctions?: readonly string[];
+    /** Action type RIDs explicitly approved for publishing portable submission checks. */
+    submissionCriteria?: readonly string[];
 }): OntologyBackendService {
+    const criteria = new Set(options.submissionCriteria);
     const streams = new Set(options.streamingFunctions);
     const unsupported = (operation: string) =>
         Effect.fail(
@@ -144,7 +147,11 @@ export function makeFoundryMetadataBackend(options: {
                             ]);
                             return {
                                 values: metadata.map((value) =>
-                                    convertFoundryMetaActionType(value, oms.get(value.actionType.rid))
+                                    convertFoundryMetaActionType(
+                                        value,
+                                        oms.get(value.actionType.rid),
+                                        criteria.has(value.actionType.rid)
+                                    )
                                 ),
                                 // The leading window, so a later page of the same search is covered too.
                                 fulfilled: windowed && {

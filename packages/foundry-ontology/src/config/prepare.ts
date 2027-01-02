@@ -7,6 +7,7 @@ import {
 } from "@party-stack/ontology-storage/module";
 import { Effect } from "effect";
 import { planFoundryAutomations, isFoundryAutomation } from "./automations.js";
+import { planCriteria, type FoundryCriteriaDeployment } from "./criteria.js";
 import { planObjectPolicies } from "./objectPolicies.js";
 import { plan as planFunctions, type FoundryDeployment, type Publication } from "./plan.js";
 import type { ModuleRelease } from "@party-stack/ontology-spec";
@@ -16,7 +17,7 @@ import type { ModuleRelease } from "@party-stack/ontology-spec";
 export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
     input: ModuleRelease | ReleaseGraph,
     ontologyRid: string,
-    target?: FoundryDeployment
+    target?: FoundryDeployment | FoundryCriteriaDeployment
 ) {
     const value = yield* Effect.try({
         try: () => ("nodes" in input ? verifyGraph(input) : verifyRelease(input)),
@@ -72,9 +73,11 @@ export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
     }
     if (!target) blockers.push("Configure a Foundry deployment destination.");
     let publication: Publication | undefined;
+    let criteria: ReturnType<typeof planCriteria> | undefined;
     if (target) {
         try {
-            publication = planFunctions(value, ontologyRid, target);
+            if ("submissionCriteria" in target) criteria = planCriteria(value, target);
+            else publication = planFunctions(value, ontologyRid, target);
         } catch (cause) {
             blockers.push(cause instanceof Error ? cause.message : "Invalid Foundry publication.");
         }
@@ -85,7 +88,12 @@ export const prepareFoundryDeployment = Effect.fn("Foundry.plan")(function* (
         functions: releases.flatMap((r) => r.manifest.ontology.functions.map((f) => f.name)),
         automations,
         objectPolicies,
+        ...(criteria && { submissionCriteria: criteria }),
         blockers,
     };
-    return { plan, publication: blockers.length ? undefined : publication };
+    return {
+        plan,
+        criteria: blockers.length ? undefined : criteria,
+        publication: blockers.length ? undefined : publication,
+    };
 });

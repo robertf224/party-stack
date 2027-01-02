@@ -371,3 +371,124 @@ test("a definition read back from its metadata has the same hash", async () => {
         );
     }
 });
+
+const release = { id: "release-1", generation: 1 };
+const predicted: OntologyIR = {
+    ...ir,
+    actionTypes: ["begin", "finish"].map((name) => ({
+        ...ir.actionTypes[0]!,
+        name,
+        prediction: { kind: "atomic", edits: [] },
+    })),
+};
+
+test("metadata fetches only selected portable artifacts and omits server implementations", async () => {
+    const backend = makeMetadataBackend(
+        {
+            ...predicted,
+            actionTypes: predicted.actionTypes.map((action) => ({
+                ...action,
+                program: { kind: "atomic", edits: [] },
+            })),
+        },
+        { release }
+    );
+    const responses: Record<string, unknown>[] = [];
+    const load = (names: string[]) =>
+        Effect.runPromise(
+            pull(
+                {
+                    execute: (request) =>
+                        backend.execute(request).pipe(
+                            Effect.tap(({ data }) =>
+                                Effect.sync(() => {
+                                    responses.push(data);
+                                })
+                            )
+                        ),
+                },
+                { actionTypeNames: names }
+            )
+        );
+    await load([]);
+    expect(responses).toHaveLength(1);
+    expect(responses[0]?.descriptors).toMatchObject([
+        { release: { ...release, predictions: [{ actionTypeId: "begin" }, { actionTypeId: "finish" }] } },
+    ]);
+    responses.length = 0;
+    expect((await load(["finish"])).actionTypes).toEqual([predicted.actionTypes[1]]);
+    expect(responses).toHaveLength(2);
+    expect(JSON.stringify(responses[0]?.actionTypes)).not.toMatch(/"(prediction|program)"/);
+    expect(responses[1]?.predictions).toHaveLength(1);
+    expect(responses[1]?.predictions).toMatchObject([{ program: predicted.actionTypes[1]!.prediction }]);
+});
+
+test("missing, substituted, duplicated and stale prediction data fail closed before transforms", async () => {
+    const backend = makeMetadataBackend(predicted, { release });
+    for (const corruption of ["missing", "changed", "duplicate", "old-shape", "injected", "wrong-action"]) {
+        let transformed = false;
+        const result = await Effect.runPromise(
+            pull(
+                {
+                    execute: (request) =>
+                        backend.execute(request).pipe(
+                            Effect.map((response) => {
+                                const data = { ...response.data };
+                                if (Array.isArray(data.predictions)) {
+                                    const [first, second] = data.predictions;
+                                    if (corruption === "missing") data.predictions = [first];
+                                    if (corruption === "changed")
+                                        data.predictions = [
+                                            { ...first, program: { kind: "atomic", edits: [{}] } },
+                                            second,
+                                        ];
+                                    if (corruption === "duplicate") data.predictions = [first, first];
+                                }
+                                if (Array.isArray(data.descriptors) && corruption === "wrong-action") {
+                                    const [{ release, ...descriptor }] = data.descriptors;
+                                    const [a, b] = release.predictions;
+                                    data.descriptors = [
+                                        {
+                                            ...descriptor,
+                                            release: {
+                                                ...release,
+                                                predictions: [
+                                                    { ...a, artifact: b.artifact },
+                                                    { ...b, artifact: a.artifact },
+                                                ],
+                                            },
+                                        },
+                                    ];
+                                }
+                                if (Array.isArray(data.actionTypes)) {
+                                    const [a, b] = data.actionTypes;
+                                    if (corruption === "old-shape")
+                                        data.actionTypes = [
+                                            {
+                                                ...a,
+                                                parameters: [{ name: "x", id: "x", type: Type.string({}) }],
+                                            },
+                                            b,
+                                        ];
+                                    if (corruption === "injected")
+                                        data.actionTypes = [
+                                            { ...a, prediction: { kind: "atomic", edits: [] } },
+                                            b,
+                                        ];
+                                }
+                                return { ...response, data };
+                            })
+                        ),
+                },
+                {
+                    transform: (definition) => {
+                        transformed = true;
+                        return definition;
+                    },
+                }
+            ).pipe(Effect.result)
+        );
+        expect(result, corruption).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
+        expect(transformed).toBe(false);
+    }
+});

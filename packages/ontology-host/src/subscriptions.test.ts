@@ -1166,21 +1166,20 @@ it.effect.each(["active", "revoked", "moved", "restored", "unrelated"] as const)
             if (replaced)
                 yield* resumed.applyAction({ id: "new", name: "authorize", parameters: { id: "alice" } });
             yield* TestClock.adjust(100);
+            // The clock only schedules delivery. Wait for its durable result
+            // before inspecting callbacks so a slow authorization read cannot
+            // race a fixed number of synchronous observations.
+            const runs = yield* settled(readObjects(resumed, listed), (r) =>
+                ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
+            );
             if (replaced) {
-                const runs = yield* settled(readObjects(resumed, listed), (r) =>
-                    ["failed", "completed", "uncertain"].includes(String(r.rows[0]?.value.status))
-                );
                 expect(calls).toEqual([]);
                 expect(runs.rows[0]?.value).toMatchObject({ status: "failed", failure: "ContractChanged" });
                 expect(outcomes).toEqual([]);
                 return;
             }
-            expect(
-                yield* settled(
-                    Effect.sync(() => outcomes),
-                    (xs) => xs.length > 0
-                )
-            ).toEqual([mode !== "revoked"]);
+            expect(runs.rows[0]?.value.status).toBe(mode === "revoked" ? "failed" : "completed");
+            expect(outcomes).toEqual([mode !== "revoked"]);
             expect(calls).toEqual(mode === "revoked" ? [] : [["https://delivery.example/check", "alice"]]);
         }).pipe(Effect.scoped, Effect.provide(platform))
 );

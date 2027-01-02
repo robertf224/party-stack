@@ -27,6 +27,8 @@ interface Data {
 interface Metadata {
     refetchInterval?: number | false;
     streamingFunctions?: readonly string[];
+    /** Action type RIDs explicitly approved for publishing portable submission checks. */
+    submissionCriteria?: readonly string[];
     maxConcurrentRequests?: number;
 }
 
@@ -78,6 +80,7 @@ export const makeFoundryMetadataBackend = Effect.fnUntraced(function* (options: 
         client: yield* makeFoundryConnectionClient(options),
         refetchInterval: options.refetchInterval,
         streamingFunctions: options.streamingFunctions,
+        submissionCriteria: options.submissionCriteria,
         requestBudget: requestBudget(options.maxConcurrentRequests),
     });
 });
@@ -106,6 +109,7 @@ export const makeFoundryAdapter = Effect.fn("Foundry.adapter")(function* (option
         client,
         refetchInterval: options.refetchInterval,
         streamingFunctions: options.streamingFunctions,
+        submissionCriteria: options.submissionCriteria,
         requestBudget: shared,
     });
     const { context, maxOverfetchFactor, maxUnboundedRows, select } = options;

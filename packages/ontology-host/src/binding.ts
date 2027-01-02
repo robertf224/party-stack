@@ -41,6 +41,8 @@ const bound: unique symbol = Symbol.for("@party-stack/ontology-host/BoundOntolog
 /** Only the host can grant a view suitable for serving to another client. */
 export interface BoundOntology extends OntologyView {
     readonly [bound]: true;
+    /** Immutable identity of the active installed graph. A projected view never exposes the graph itself. */
+    readonly release?: { readonly id: string; readonly generation: number };
     /** A separately authorized ontology from this installation. It is
      * absent from ordinary domain RPCs and application projections. */
     readonly openExport: (contract: OntologyIR) => OpenOntology;

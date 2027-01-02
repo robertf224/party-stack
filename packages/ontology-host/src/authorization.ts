@@ -1139,6 +1139,7 @@ export function exposeBinding(
                 return exposeBinding(
                     {
                         ...slice.view,
+                        release: view.release,
                         ...(parent && {
                             replicaIdentity: {
                                 key: identity([parent.key, selection]),

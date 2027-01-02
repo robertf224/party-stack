@@ -287,6 +287,7 @@ export type OntologyRpcRequest =
  * state inspection. Restricted sources must also project their returned state.
  */
 export interface OntologyRpcServerOptions<R = never> extends ErrorProjectionOptions {
+    readonly release?: import("@party-stack/ontology-backend/meta").MetadataBackendOptions["release"];
     readonly replicaIdentity?: OntologyDescription["replicaIdentity"];
     /** Already projected client context. Never use request payloads as trusted context. */
     readonly context?: Record<string, unknown>;
@@ -729,6 +730,7 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
                     return yield* Layer.buildWithScope(
                         baseOntologyRpcHandlers({
                             backend: makeMetadataBackend(options.ir, {
+                                release: options.release,
                                 ...(replica && {
                                     replaced: replica.definition.changes.pipe(
                                         Stream.filter((ir) => ir !== boundTo),

@@ -5,6 +5,7 @@ import { projectLifecycle, publicUserType, userObjectName } from "@party-stack/o
 import { and, inArray, field } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { queryData } from "./execution.js";
+import { selectPredictions } from "./predictions.js";
 import { objectSubset } from "./subset.js";
 import { BackendError } from "./index.js";
 import type { OntologyBackendService } from "./index.js";
@@ -12,6 +13,7 @@ import type { OmittedDefinition, OntologyIR } from "@party-stack/ontology-spec";
 import type {
     ActionType,
     ObjectType,
+    Prediction,
     Function as MetaFunction,
     TypeDef,
     Ontology as OntologyDescriptor,
@@ -139,7 +141,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const objectTypes = rows<ObjectType>(result.objectTypes);
     const descriptors = rows<OntologyDescriptor>(result.descriptors);
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
-    const actionTypes = rows<ActionType>(result.actionTypes);
+    let actionTypes = rows<ActionType>(result.actionTypes);
     const functions = rows<MetaFunction>(result.functions);
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
@@ -149,6 +151,28 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     if (descriptors.length !== 1 || descriptors[0]?.id !== "ontology")
         return yield* invalid("Metadata must expose exactly one Ontology descriptor with id ontology.");
     const descriptor = descriptors[0];
+    if (descriptor.release !== undefined) {
+        const invalidPrediction = () =>
+            invalid("The release's prediction manifest and selected artifacts do not agree.");
+        const selection = yield* Effect.try({
+            try: () => selectPredictions(actionTypes, descriptor.release!),
+            catch: invalidPrediction,
+        });
+        if (selection.ids.length) {
+            const result = yield* queryData(backend, {
+                select: [
+                    q.sub(
+                        "predictions",
+                        select("Prediction", { where: inArray(field("id"), selection.ids) })
+                    ),
+                ],
+            });
+            actionTypes = yield* Effect.try({
+                try: () => selection.resolve(rows<Prediction>(result.predictions)),
+                catch: invalidPrediction,
+            });
+        }
+    }
 
     for (const [kind, requested, definitions] of [
         ["object types", objectTypeNames, objectTypes],

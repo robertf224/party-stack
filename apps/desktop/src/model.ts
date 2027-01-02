@@ -1,7 +1,16 @@
 import { definePin } from "@party-stack/ontology";
 import { schema as s, type ObjectOf } from "@party-stack/ontology-spec";
 import { createOntology, deleteObject, updateObject } from "@party-stack/ontology-spec/program";
-import { and, contains, ensureContent, eq, exists, queryBuilder } from "@party-stack/ontology-spec/query";
+import {
+    and,
+    contains,
+    ensureContent,
+    eq,
+    exists,
+    ne,
+    or,
+    queryBuilder,
+} from "@party-stack/ontology-spec/query";
 import { user, eq as equal, literal, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { catalog } from "./catalog";
 export { catalog, catalogExports } from "./catalog";
@@ -142,7 +151,9 @@ export const documentById = data(args)
     .select(({ d }) => ({ title: d.title, body: d.body }));
 // App data and device choices have different authorities. Keep their
 // relationship in the query, including which bytes to keep offline.
-const deviceChoices = queryBuilder<Device>("device").from({ choice: "Download" });
+const onDevice = queryBuilder<Device>("device");
+const deviceChoices = onDevice.from({ choice: "Download" });
+const installed = onDevice.from({ app: "Installation" });
 export const savedAudio = tracks
     .where(({ track }) =>
         exists(deviceChoices.where(({ choice }) => and(eq(choice.app, "music"), eq(choice.track, track.id))))
@@ -150,11 +161,23 @@ export const savedAudio = tracks
     .select(({ track }) => ({ audio: ensureContent(track.audio) }));
 
 export const libraryPin = definePin("catalog", { query: apps });
-export const installedPin = definePin("installed", {
-    query: releaseById.select(({ r }) => ({
+// Keep both graphs until activation commits. An uninstall clears desired,
+// even while the last active revision is still present in the local row.
+export const installedReleases = directory
+    .from({ r: "Release" })
+    .where(({ r }) =>
+        exists(
+            installed.where(({ app }) =>
+                and(
+                    ne(app.desired, ""),
+                    or(eq(app.desired, r.id), and(ne(app.active, ""), eq(app.active, r.id)))
+                )
+            )
+        )
+    )
+    .select(({ r }) => ({
         artifact: ensureContent(r.artifact),
         files: assets
             .where(({ file }) => contains(r.assetIds, file.id))
             .select(({ file }) => ({ content: ensureContent(file.content) })),
-    })),
-});
+    }));

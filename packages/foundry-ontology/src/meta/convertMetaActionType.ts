@@ -9,6 +9,7 @@ import {
     convertOmsActionParameterStringSuggestions,
 } from "./convertOmsActionParameterMetadata.js";
 import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
+import { readFoundrySubmissionCriteria } from "./submissionCriteria.js";
 import type { ActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import type {
     ActionLogicRule,
@@ -819,7 +820,8 @@ function convertLogicStep(
 
 export function convertFoundryMetaActionType(
     actionType: ActionTypeFullMetadata,
-    omsMetadata?: ActionTypeOmsMetadata
+    omsMetadata?: ActionTypeOmsMetadata,
+    includeChecks = false
 ): MetaActionType {
     // The public API keys parameters by their current name. Enrich them only
     // from metadata describing this same action and parameter. A missing ID is
@@ -869,7 +871,7 @@ export function convertFoundryMetaActionType(
     const defaultsByParameter = convertOmsActionParameterDefaults(omsMetadata, parameters);
     const foundryIcon = omsMetadata?.actionType.metadata?.displayMetadata?.icon;
 
-    return {
+    const action: MetaActionType = {
         id: actionType.actionType.rid,
         name: toOntologyActionTypeName(actionType.actionType.apiName),
         displayName: actionType.actionType.displayName ?? actionType.actionType.apiName,
@@ -890,4 +892,9 @@ export function convertFoundryMetaActionType(
         ],
         ...(fullLogicRules.length && { prediction: { kind: "atomic", edits: fullLogicRules } }),
     };
+    if (includeChecks && omsMetadata) {
+        const checks = readFoundrySubmissionCriteria(action, omsMetadata.actionType);
+        if (checks.length) return { ...action, checks };
+    }
+    return action;
 }

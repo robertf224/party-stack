@@ -121,10 +121,21 @@ Reopen it at startup. To uninstall, stop the stream and call
 watching both choices and pin changes can call `reconcilePin` once per
 invalidation instead. Use one writer for each family.
 
-Joined pins currently require an unwindowed target list with one positive
-`exists` equality on its primary key and no external inputs. The driving
-filter must be independent of the target context. Extra projections and
-nested selections on the target remain ordinary pin queries.
+A joined pin selects an unwindowed target list with no external inputs.
+Match the target primary key to a named source using positive `exists`
+equalities. A finite `or` can combine equalities inside `exists` or combine
+several `exists` predicates on the same source. Each branch must prove a
+key match independently. The source filters must be independent of the
+target context. Nested graph and attachment selections stay on the target.
+
+By default one acquisition covers all distinct keys. When each root needs
+to install independently, pass `{ readiness: "perRoot" }` as the fourth
+argument to `followPin` or `reconcilePin`. The replica maintains one durable
+record per root under the same name. Check `status.keys` and `status.errors`
+by primary key. For example, select releases matching either the active
+or desired version of each installed app. Updating the local active version
+after successful verification releases the old package. A stalled download
+only delays the app waiting for it.
 
 ## Streamed functions
 
