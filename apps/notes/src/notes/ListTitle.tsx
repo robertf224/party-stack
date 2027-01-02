@@ -1,13 +1,13 @@
 import { Folder, Trash2 } from "lucide-react";
 import { FolderTitle, folderTitleFragment } from "./FolderTitle";
-import type { FragmentRef } from "@party-stack/ontology-react";
+import type { FragmentData } from "@party-stack/ontology/query";
 
 export function ListTitle({
     view,
     folder,
 }: {
     view: string;
-    folder?: FragmentRef<typeof folderTitleFragment>;
+    folder?: FragmentData<typeof folderTitleFragment>;
 }) {
     if (view.startsWith("folder:") && folder) return <FolderTitle folder={folder} />;
     const Icon = view === "trash" ? Trash2 : Folder;

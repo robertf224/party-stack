@@ -12,7 +12,7 @@ import type { ReactNode } from "react";
 const AuthenticationContext = createContext<AuthenticationClient | undefined>(undefined);
 
 /** Own authentication commands and a reactive view of Connect's saved accounts. The
- * surrounding environment owns the transport and browser authentication runtime.
+ * surrounding environment owns the transport and browser authentication platform.
  */
 export function AuthenticationProvider({
     ontology = "connect",
@@ -25,10 +25,10 @@ export function AuthenticationProvider({
     const environment = useOntologyEnvironment();
     const { client } = environment;
     const overrides = useViewOptions(props);
-    const runtime = overrides.runtime ?? environment.runtime;
+    const platform = overrides.platform ?? environment.platform;
     const open = useMemo(
-        () => () => createAuthenticationClient({ client, ontology, runtime }),
-        [client, ontology, runtime]
+        () => () => createAuthenticationClient({ client, ontology, platform }),
+        [client, ontology, platform]
     );
     return (
         <OwnedResource open={open}>

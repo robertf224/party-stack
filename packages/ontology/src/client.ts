@@ -3,7 +3,7 @@ import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyServerClient } from "@party-stack/ontology-server/rpc";
 
 /** Open one shared transport at an application boundary. Selected views borrow it. */
-export async function createOntologyClient(
+export async function createOntologyServerClient(
     open: Effect.Effect<OntologyServerClient, BackendError, Scope.Scope>
 ) {
     const scope = Effect.runSync(Scope.make());

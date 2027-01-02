@@ -1,8 +1,14 @@
 export * from "@party-stack/ontology-spec";
+export { module } from "@party-stack/ontology-storage/module";
 export * from "./live/index.js";
 export * from "./OntologyPullConfig.js";
 export type { OntologyObject } from "@party-stack/ontology-spec";
 export * from "./meta/pull.js";
+export {
+    editableMetadataOntology,
+    type EditableMetadata,
+    type PatchOntologyParameters,
+} from "@party-stack/ontology-spec/meta";
 export type {
     MetaOntology,
     LinkType as MetaLinkType,
@@ -12,19 +18,19 @@ export type {
     ActionType as MetaActionType,
     Function as MetaFunction,
 } from "@party-stack/ontology-spec/meta";
-export { createMetaLiveOntology } from "./meta/generated/live.js";
+export { query as metaQuery } from "./meta/generated/query.js";
+export { createMetaOntologyReplica, makeMetaOntologyReplica } from "./meta/generated/live.js";
 export * from "./runtime/index.js";
-export { ontologyCollections } from "./tanstack/descriptors.js";
-export type { OntologyCollectionDescriptors, OntologyLinkDefinitions } from "./tanstack/descriptors.js";
-
-export { createOntologyClient } from "./client.js";
+export { createOntologyServerClient } from "./client.js";
 export type {
     OntologyServerClient,
-    OntologyClient,
-    OntologyClientOptions,
+    OntologyEndpoint,
+    OntologyEndpointOptions,
+    OntologyAddress,
+    ReferenceAddress,
     OntologyDescription,
-    OntologyClientDefinition,
-    OntologyClientDefinitionStatus,
+    OntologyEndpointDefinition,
+    OntologyEndpointDefinitionStatus,
 } from "@party-stack/ontology-server/rpc";
 
 export type { BackendError } from "@party-stack/ontology-backend";

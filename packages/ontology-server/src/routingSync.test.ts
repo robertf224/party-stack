@@ -1,11 +1,12 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { Type } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { makeOntologyServer } from "./routing.js";
+import { replicaResolver, makeOntologyServer } from "./routing.js";
 
 const ir = {
     types: [],
@@ -18,7 +19,7 @@ const ir = {
             displayName: "Issue",
             pluralDisplayName: "Issues",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -48,36 +49,34 @@ test("native checkpoints share the managed route owner and return its installed 
         Effect.scoped(
             Effect.gen(function* () {
                 const upstream = yield* backend("checkpoint-upstream");
-                const server = yield* makeOntologyServer({
-                    enableRealtime: true,
-                    replicas: {},
-                    routes: {
-                        "workspaces/:workspaceId/issues": {
-                            dangerouslyAllowInternalAccess: true,
-                            open: () =>
-                                Effect.gen(function* () {
-                                    yield* Effect.acquireRelease(
+                const localReplicas = yield* makeReplicaHost({
+                    resolve: {
+                        "workspaces/:workspaceId/issues": () =>
+                            Effect.gen(function* () {
+                                yield* Effect.acquireRelease(
+                                    Effect.sync(() => {
+                                        opened++;
+                                        active++;
+                                    }),
+                                    () =>
                                         Effect.sync(() => {
-                                            opened++;
-                                            active++;
-                                        }),
-                                        () =>
-                                            Effect.sync(() => {
-                                                active--;
-                                            })
-                                    );
-                                    return {
-                                        kind: "replica" as const,
-                                        backend: upstream,
-                                        definition: { kind: "static" as const, ir },
-                                        live: false,
-                                    };
-                                }),
-                        },
+                                            active--;
+                                        })
+                                );
+                                return {
+                                    backend: upstream,
+                                    definition: { kind: "static" as const, ir },
+                                    live: false,
+                                };
+                            }),
                     },
                 });
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
+                });
                 const target = "workspaces/first/issues";
-                expect(yield* server.syncOnce(target)).toEqual({ pins: [] });
+                expect(yield* localReplicas.syncOnce(target)).toEqual({ pins: [] });
                 expect(opened).toBe(1);
                 expect(active).toBe(1);
                 yield* Effect.scoped(
@@ -86,19 +85,19 @@ test("native checkpoints share the managed route owner and return its installed 
                         yield* bound.options.replica!.demand.pins.set({ name: "issues", query });
                     })
                 );
-                expect(yield* server.syncOnce(target)).toMatchObject({
+                expect(yield* localReplicas.syncOnce(target)).toMatchObject({
                     pins: [{ name: "issues", ready: true }],
                 });
                 expect(opened).toBe(1);
                 expect(active).toBe(1);
-                expect(yield* server.partitions).toMatchObject([{ ontology: target }]);
-            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+                expect(yield* localReplicas.partitions).toMatchObject([{ ontology: target }]);
+            }).pipe(Effect.provide(Platform.layer(MemoryRuntime.layer)))
         )
     );
     expect(active).toBe(0);
 });
 
-test("native checkpoints reject routes without a replica", async () => {
+test("transports expose no lifecycle controls", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -112,10 +111,10 @@ test("native checkpoints reject routes without a replica", async () => {
                         },
                     },
                 });
-                expect(yield* Effect.result(server.syncOnce("issues"))).toMatchObject({
-                    _tag: "Failure",
-                    failure: { operation: "server.syncOnce", kind: "InvalidRequest", retryable: false },
-                });
+                expect(server).not.toHaveProperty("syncOnce");
+                expect(server).not.toHaveProperty("forget");
+                expect(server).not.toHaveProperty("invalidate");
+                expect(server).not.toHaveProperty("partitions");
             })
         )
     );

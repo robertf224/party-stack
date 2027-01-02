@@ -1,17 +1,17 @@
 # React ontologies
 
-Let the provider open and close a view, or supply an existing one. Query components can use module-level collection
-descriptors; they do not need to pass a client or call an ontology hook.
+Let the provider open and close a view or supply an existing one. Components can
+pass typed queries directly to the hooks.
 
 ```tsx
 import { OntologyProvider } from "@party-stack/ontology-react";
 import { httpClient } from "@party-stack/ontology/http";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Suspense } from "react";
 
 const options = {
     client: httpClient("/api/ontology/rpc"),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
 };
 
 <Suspense fallback={<p>Opening…</p>}>
@@ -29,15 +29,15 @@ nearest error boundary. No browser resources open during server rendering.
 For a view acquired elsewhere:
 
 ```tsx
-import { OntologyProvider } from "@party-stack/ontology-react";
-import { eq, useLiveSuspenseQuery } from "@tanstack/react-db";
-import { objects } from "./ontology/generated/collections";
-import type { AppOntology } from "./ontology/generated/types";
+import { OntologyProvider, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { eq } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
 
 function Issues() {
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ issue: objects.Issue }).where(({ issue }) => eq(issue.status, "Open")),
-    });
+    const { data } = useLiveSuspenseQuery(
+        query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open")),
+        { waitFor: "complete" }
+    );
     return (
         <ul>
             {data.map((issue) => (
@@ -55,11 +55,36 @@ function Issues() {
 ```
 
 The provider borrows an existing view. Its owner calls `ontology.cleanup()`.
-`ontology generate` emits `generated/collections.ts`. You can also declare descriptors
-manually with a primary-key map, such as `ontologyCollections<AppOntology>({ Issue: "id" })`.
-Descriptors and `ontology.objects` resolve to the same client-owned collections.
-The helper also returns `cachedObjects`, which reads the local cache
-without acquiring remote demand.
+
+## Read a query
+
+`useLiveQuery(query, options)` returns a snapshot with `status` set to
+`"loading"`, `"ready"` or `"error"`. A ready result has `data` and
+`completeness`. `useLiveSuspenseQuery(query, options)` returns the same ready
+snapshot. It suspends until the first answer and throws errors to the nearest
+error boundary. Both hooks also take an existing live query handle. For example,
+`useLiveQuery(view.liveQuery(tasks))` works without a provider. A Suspense
+read needs a provider to own demand before the component commits.
+
+Use `readFrom: "replica"` to acquire missing rows and show predictions.
+Use `"local"` to read only resident rows. Use `"committed"` to ask the
+source directly. Grouped queries default to committed, other queries to replica.
+`waitFor` chooses the first acceptable answer. `"local"` can be empty
+while loading. `"prefix"` waits for a proven start or a complete result.
+When `completeness === "prefix"`, only `data.slice(0, prefixLength)` is
+proven. `"complete"` waits for the requested window, including a confirmed
+empty page. After the first answer a weaker proof updates the snapshot without
+hiding the UI. An upstream coverage proof can still represent cached data.
+
+The same active query shares one subscription within a view. Changing inputs
+or read settings opens a distinct view of the query. Growing an ordered limit
+can reuse the earlier prefix. For a search that should keep old results on
+screen, pass React's `useDeferredValue` result into the query. A pending
+transition is released when superseded. Closing the provider also releases
+reads that suspended before committing. An unclaimed first render expires
+after a minute, or five seconds after an answer arrives. A still-mounted
+reader can retry. Server rendering uses an already available snapshot or
+the Suspense fallback and starts no demand.
 
 ## Select an ontology from a server
 
@@ -70,7 +95,7 @@ saved connection ID.
 ```tsx
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 const client = workerClient(
     () =>
@@ -79,7 +104,7 @@ const client = workerClient(
             name: "app",
         })
 );
-const options = { runtime: webRuntime({ storage: "memory" }) };
+const options = { platform: webPlatform({ storage: "memory" }) };
 
 <OntologyEnvironmentProvider client={client} {...options}>
     <Suspense fallback={<p>Opening…</p>}>
@@ -94,15 +119,14 @@ A named `OntologyProvider` can override defaults with direct props, such as
 `label="Issues"` or `demand={issueDemand}`. Nested groups such as `cache` and
 `writes` are replaced as a group. Keep object-valued inputs stable between renders.
 
-Changing the selected name closes the previous tab view. The server owns its
+Changing the selected name closes the previous tab view. The worker’s
+[replica host](../ontology-host/README.md#work-offline-without-a-server) retains its
 persistent replicas independently. For HTTP, use
 `httpClient("/api/ontology/rpc")` instead. The environment opens the client once
 and closes it on unmount; selected views borrow its transport.
 
-Use `useOntology<AppOntology>()` for actions, attachments and offline pins. The
-provider supplies TanStack DB's `DbProvider`; collection descriptors need no
-client argument. Authentication uses ordinary actions on the `connect` ontology;
-there is no installation-specific React context or account subscription protocol.
+Use `useOntology<AppOntology>()` for actions, attachments and offline pins.
+Authentication uses ordinary actions on the `connect` ontology.
 
 ## Authentication
 
@@ -132,31 +156,89 @@ function SignInButton() {
 }
 ```
 
-`authenticationObjects`, exported from `@party-stack/ontology/authentication`,
-contains typed collection descriptors for `OAuthConnection`, `ApiKeyConnection`,
-`ExternalSessionConnection`, and service/application configuration. Use them with
-`useLiveSuspenseQuery` inside `AuthenticationProvider` to build a reactive profile
-switcher. Selection belongs to the app; commands come from `useAuthentication()`.
-`signOut(account)` retains an inactive account; `forget(account)` removes its saved
-row. Both accept `{ kind: "oauth" | "api-key" | "external-session", id }`, also
+Use `authenticationQuery.from({ account: "OAuthConnection" })` with
+`useLiveSuspenseQuery` inside `AuthenticationProvider`. Import the builder from
+`@party-stack/ontology/authentication`. Your app owns the selection and
+`useAuthentication()` supplies the commands. `signOut(account)` retains an
+inactive account. `forget(account)` removes its saved row. Both accept
+`{ kind: "oauth" | "api-key" | "external-session", id }`, also
 returned by sign-in and one-shot inventory commands. Application replicas and
 queued actions remain until explicitly removed.
-The descriptors resolve against this view. Authentication commands run
+The query resolves against this view. Authentication commands run
 directly against Connect's ordinary backend actions; they never enter the local
 replica outbox. Sign-in starts from the event handler, not provider construction.
 
 ## Component fragments and files
 
-Fragment definitions and hooks are re-exported from `@party-stack/db-fragments`.
-Import root query hooks directly from `@tanstack/react-db` and configure retention
-through its native query options. A fragment's `.include` uses a native `include`;
-`useFragment(ref)` returns `{ data }`, where `data` is the selected row or `undefined` if it no longer exists. Plural
-fragments use `defineListFragment` and `useListFragment`. The parent query owns
-membership and lifetime. See the Notes app for nested editor/folder/attachment
-fragments, or [the fragment package](../db-fragments/README.md) for a small example.
-Arguments are inferred from defaults such as `(row, { includeBody = false })`.
-Use a parameter annotation such as `(row, args: Args)` for required arguments or
-constrained types, and bind them with `fragment.include(row, args)`.
+Declare a reusable projection with the generated query builder. By default the
+parent receives the selected values. To let a child subscribe to its own
+field, list the field in `fragments` on a local or pull-through entity query.
+
+```tsx
+import {
+    useLiveSuspenseQuery,
+    useFragment,
+    useListFragment,
+    type FragmentRef,
+    type ListFragmentRef,
+} from "@party-stack/ontology-react";
+import { related, type FragmentData } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const card = query.fragment("Project", (project) => ({ title: project.title }));
+const projects = query.from({ project: "Project" }).select(({ project }) => ({
+    id: project.id,
+    preview: card(project),
+    tasks: query
+        .from({ task: related(project, "tasks") })
+        .orderBy(({ task }) => task.title)
+        .limit(5)
+        .select(({ task }) => ({ id: task.id, title: task.title })),
+}));
+
+function Projects() {
+    const { data } = useLiveSuspenseQuery(projects, { fragments: ["preview", "tasks"] });
+    return data.map((row) => (
+        <section key={row.id}>
+            <Preview value={row.preview} />
+            <Tasks items={row.tasks} />
+        </section>
+    ));
+}
+
+function Preview({ value }: { value: FragmentRef<FragmentData<typeof card>> }) {
+    const { data } = useFragment(value);
+    return <h2>{data.title}</h2>;
+}
+
+function Tasks({ items }: { items: ListFragmentRef<{ id: string; title: string }> }) {
+    const page = useListFragment(items, { pageSize: 20 });
+    return (
+        <>
+            {page.data.map((task) => (
+                <p key={task.id}>{task.title}</p>
+            ))}
+            {page.hasNextPage && (
+                <button disabled={page.isFetchingNextPage} onClick={page.fetchNextPage}>
+                    More
+                </button>
+            )}
+        </>
+    );
+}
+```
+
+A title edit updates its preview. The parent wakes on a change to the order,
+membership, unmasked data or coverage. Keep the parent mounted while reading
+its references. Removing a row ends updates to its old references.
+
+The first five tasks come from the parent. Clicking More opens the same
+selection at limit 25 for that project alone. React keeps the existing page
+visible during the transition. The page size defaults to the original limit.
+A full window enables another request, which can return the same rows at the
+end of the list. Growth requires a direct equality with the parent's primary
+key, as produced by a to-many relationship. The replica can reuse a verified
+prefix and fetch just its missing suffix.
 
 ```tsx
 import { useAttachmentMetadata, useAttachmentUrl } from "@party-stack/ontology-react";
@@ -182,10 +264,9 @@ URLs. Pending reads remain owned by the provider even without a committed reader
 Closing the provider aborts pending reads and revokes all its cached URLs. This
 request lifetime is separate from the replica's stored attachment bytes.
 
-Pins use ordinary TanStack DB queries: bind a named descriptor with
-`ontology.pins(downloadFolder)`, query its typed `.collection`, and call `.set(inputs)`
-or `.remove(inputs)` directly. Joins on `pin.inputs.folderId` can add download
-status to a folder list. No dedicated React pin hook is needed.
+Read named offline pins with
+`useLiveSuspenseQuery(ontology.pins(downloadFolder).entries)`. Call
+`.set(inputs)` or `.remove(inputs)` on the same pin handle to change them.
 
 Attachment hooks return the URL or selected metadata directly. Loading suspends and
 failures reach the error boundary; disabled or absent attachments return `undefined`.

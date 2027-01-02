@@ -2,7 +2,7 @@ import { Effect, Stream } from "effect";
 import { expect, test } from "vitest";
 import { Table } from "../model.js";
 import { decodeKey, keyCode, scalarKey } from "../query/evaluate.js";
-import { and, eq, field, gt, inArray, or } from "../table-api.js";
+import { and, contains, eq, field, gt, inArray, or } from "../table-api.js";
 import { queryRows } from "./index.js";
 import type { DriverTransaction, Entry, Range, StoredIndex } from "../driver/index.js";
 import type { Key, Query } from "../model.js";
@@ -13,6 +13,7 @@ interface Note {
     readonly favorite: boolean | undefined;
     readonly keep: boolean;
     readonly n: number;
+    readonly tags?: readonly string[];
 }
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const fixture = (values: readonly Note[]) => {
@@ -23,7 +24,8 @@ const fixture = (values: readonly Note[]) => {
         data: table.encode(value),
     }));
     const byKey = new Map(rows.map((row) => [row.key, row]));
-    const indexes: readonly StoredIndex[] = ["trashed", "favorite", "n"].map((name) => ({
+    const indexes: readonly StoredIndex[] = ["trashed", "favorite", "n", "tags"].map((name) => ({
+        multiEntry: name === "tags",
         table: table.name,
         name,
         version: 1,
@@ -33,12 +35,17 @@ const fixture = (values: readonly Note[]) => {
         indexes.map((index) => [
             index.name,
             values
-                .map((value): Entry => ({
-                    table: table.name,
-                    index: index.name,
-                    key: keyCode(value.id),
-                    value: scalarKey(value[index.name as "trashed" | "favorite" | "n"]),
-                }))
+                .flatMap((value): Entry[] => {
+                    const items: Iterable<string | number | boolean | undefined> = index.multiEntry
+                        ? new Set(value.tags)
+                        : [value[index.name as "trashed" | "favorite" | "n"]];
+                    return Array.from(items, (item) => ({
+                        table: table.name,
+                        index: index.name,
+                        key: keyCode(value.id),
+                        value: scalarKey(item),
+                    }));
+                })
                 .sort((a, b) => compare(a.value, b.value) || compare(a.key, b.key)),
         ])
     );
@@ -111,6 +118,30 @@ const notes = (count: number): Note[] =>
         keep: n % 7 === 0,
         n,
     }));
+
+test("one membership bucket seeks past the cursor and reads only its page, including repeated tags", async () => {
+    const values = notes(10_000).map((row) => ({
+        ...row,
+        tags: row.n % 2 ? ["other"] : ["other", "draft", "draft"],
+    }));
+    const f = fixture(values);
+    const page = await Effect.runPromise(
+        f.read({
+            where: contains(field("tags"), "draft"),
+            after: { key: values[9000]!.id, values: [] },
+            limit: 101,
+        })
+    );
+    expect(page.map((row) => row.key)).toEqual(
+        values
+            .slice(9001)
+            .filter((row) => row.tags.includes("draft"))
+            .slice(0, 101)
+            .map((row) => row.id)
+    );
+    expect(f.stats.indexEntries).toBe(101);
+    expect(f.stats.hydrated).toBe(101);
+});
 
 test("implicit-key delivery pages read equality-index candidates once instead of rescanning every prefix", async () => {
     const values = notes(1436);

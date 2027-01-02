@@ -1,12 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
+import { createOntologyServerClient } from "./client.js";
 
 test("the Promise client facade owns one transport and cleanup is idempotent", async () => {
     let opened = 0,
         closed = 0;
-    const client = await createOntologyClient(
+    const client = await createOntologyServerClient(
         Effect.acquireRelease(
             Effect.sync(() => {
                 opened++;
@@ -26,7 +26,7 @@ test("the Promise client facade owns one transport and cleanup is idempotent", a
 test("failed client startup releases already acquired transport resources", async () => {
     let closed = false;
     await expect(
-        createOntologyClient(
+        createOntologyServerClient(
             Effect.gen(function* () {
                 yield* Effect.addFinalizer(() =>
                     Effect.sync(() => {

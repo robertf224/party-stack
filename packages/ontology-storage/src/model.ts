@@ -1,21 +1,20 @@
 import { decodeValue, encodeValue } from "./storage/values.js";
-import type { Expression } from "@party-stack/ontology-spec";
+import type {
+    Expression,
+    RowKey,
+    RowField,
+    RowScalar,
+    RowCursor,
+    RowOrder,
+    RowQuery,
+} from "@party-stack/ontology-spec";
 
-export type Key = string | number;
-export type Scalar =
-    | string
-    | number
-    | bigint
-    | boolean
-    | Date
-    | null
-    | undefined
-    | { readonly [Symbol.toStringTag]: "Temporal.Instant" | "Temporal.PlainDate"; toString(): string };
-/** Explicit reference; scalar literals never become field names based on position. */
-export interface Field {
-    readonly _tag: "Field";
-    readonly path: readonly string[];
-}
+export type Key = RowKey;
+export type Field = RowField;
+export type Scalar = RowScalar;
+export type Cursor = RowCursor;
+export type Order = RowOrder;
+export type Query = RowQuery;
 export interface Row<A> {
     readonly key: Key;
     readonly value: A;
@@ -45,24 +44,6 @@ export const rowBinding = "row";
 export type Filter = Expression;
 /** A builder operand: a field reference, a scalar literal or a filter expression. */
 export type Operand = Field | Scalar | Expression;
-export interface Order {
-    readonly field: Field;
-    readonly direction?: "asc" | "desc";
-    /** Explicit nullish placement groups null and undefined as equal ordering values. */
-    readonly nulls?: "first" | "last";
-}
-export interface Cursor {
-    readonly values: readonly Scalar[];
-    readonly key: Key;
-}
-export interface Query {
-    readonly where?: Filter;
-    readonly orderBy?: readonly Order[];
-    readonly limit?: number;
-    readonly offset?: number;
-    /** Exclusive keyset cursor in the query's complete sort order. */
-    readonly after?: Cursor;
-}
 /** One object type's rows, filtered, grouped and reduced. Expressions read the storage row
  * binding; other operands are literals. Each measure is an aggregate expression (count, sum,
  * avg, min, max or percentile) whose arguments read the row. */
@@ -82,6 +63,12 @@ export interface ReadTable<A> {
     readonly name: string;
     /** Version this when the persisted representation or index meaning changes. */
     readonly version: number;
+    /** If declared, this top-level property of every decoded row equals its storage key.
+     * This must also hold for existing rows of this version. Checked on writes. */
+    readonly keyField?: string;
+    /** Finite query hint. This table's decoder accepts these columns alone
+     * as well as a whole row. Never install on an entity or writable handle. */
+    readonly columns?: readonly string[];
     readonly decode: (encoded: string) => A;
 }
 export interface Table<A> extends ReadTable<A> {
@@ -95,6 +82,7 @@ export const Table = {
     make<A>(options: {
         readonly name: string;
         readonly codec?: ValueCodec<A>;
+        readonly keyField?: string;
         readonly version?: number;
     }): Table<A> {
         if (!options.name || !Number.isSafeInteger(options.version ?? 1) || (options.version ?? 1) < 1) {
@@ -103,6 +91,7 @@ export const Table = {
         return {
             name: options.name,
             version: options.version ?? 1,
+            ...(options.keyField === undefined ? {} : { keyField: options.keyField }),
             encode: (value) => encodeValue(options.codec ? options.codec.encode(value) : value),
             decode: (encoded) =>
                 options.codec ? options.codec.decode(decodeValue(encoded)) : (decodeValue(encoded) as A),

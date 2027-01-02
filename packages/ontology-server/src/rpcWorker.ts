@@ -1,11 +1,11 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
+import { replicaBackend } from "@party-stack/ontology-host/replica";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { RpcClient, RpcServer } from "effect/rpc";
 import { Worker, type WorkerRunner } from "effect/workers";
 import { projectOntologyBackend } from "./authorization.js";
-import { replicaServerBackend } from "./composition.js";
 import { withInternalCommands } from "./internalAccess.js";
+import { withReferences } from "./referencePath.js";
 import { ontologyServerDispatch, selectOntology } from "./routing.js";
 import {
     makeOntologyProtocolClient,
@@ -14,9 +14,8 @@ import {
     makeOntologyRpcClient,
 } from "./rpc.js";
 import type { OntologyServer } from "./routing.js";
-import type { OntologyRpcServerOptions, OntologyServerClient, OntologyClientOptions } from "./rpc.js";
+import type { OntologyRpcServerOptions, OntologyServerClient, OntologyEndpointOptions } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { WorkerError } from "effect/workers/WorkerError";
@@ -69,12 +68,6 @@ export const serveOntologyWorker = Effect.fn("OntologyServer.serveWorker")(funct
         router = {
             _tag: "OntologyServer",
             bind: (...args) => Effect.flatMap(Deferred.await(ready), (server) => server.bind(...args)),
-            invalidate: (target) =>
-                Effect.flatMap(Deferred.await(ready), (server) => server.invalidate(target)),
-            forget: (target) => Effect.flatMap(Deferred.await(ready), (server) => server.forget(target)),
-            partitions: Effect.flatMap(Deferred.await(ready), (server) => server.partitions),
-            syncOnce: (target, settings) =>
-                Effect.flatMap(Deferred.await(ready), (server) => server.syncOnce(target, settings)),
         };
     } else if ("_tag" in options) router = options;
     return yield* RpcServer.make(OntologyRpcs).pipe(
@@ -91,7 +84,7 @@ export const serveOntologyWorker = Effect.fn("OntologyServer.serveWorker")(funct
 /** The platform spawner supplies one Worker, SharedWorker or MessagePort.
  * The enclosing scope owns RPC requests, streams and the connection lifetime.
  */
-export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(function* (options?: {
+export const makeOntologyWorkerClient = Effect.fn("OntologyServerClient.worker")(function* (options?: {
     /** Worker transport startup deadline; does not limit ontology/backend initialization. */
     readonly connectionTimeoutMs?: number;
     readonly ontology?: string;
@@ -180,17 +173,18 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
                 })
             );
             const rpc = yield* makeOntologyRpcClient.pipe(Effect.provideContext(transport));
-            return {
-                ontology: Effect.fn("OntologyClient.select")(function* (
-                    selected?: string,
-                    clientOptions?: OntologyClientOptions
+            return withReferences(
+                Effect.fn("OntologyServerClient.select")(function* (
+                    name?: string,
+                    clientOptions?: OntologyEndpointOptions,
+                    path?: string
                 ) {
-                    const name = selected ?? options?.ontology;
-                    const client = name === undefined ? rpc : selectOntology(rpc, name);
+                    const client = selectOntology(rpc, name, path);
                     // A worker or message port is on the same device: no network to wait on.
                     return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] });
                 }),
-            };
+                options?.ontology
+            );
         }),
         connectionScope
     ).pipe(
@@ -200,7 +194,7 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
 
 export interface ServeOpenedOntologyWorkerOptions<R = never> extends Omit<
     OntologyRpcServerOptions<R>,
-    "source" | "replica" | "backend" | "traces" | "ready" | "deleteLocalData" | "releaseOwner" | "authorize"
+    "replica" | "backend" | "traces" | "ready" | "deleteLocalData" | "releaseOwner" | "authorize"
 > {
     readonly dangerouslyAllowInternalAccess: true;
     /** Resources acquired here belong to the worker's Scope. */
@@ -230,51 +224,17 @@ export const serveOpenedOntologyWorker = Effect.fn("OntologyServer.openWorker")(
             retryable: false,
             message: "A private replica worker requires explicit internal access for its app ports.",
         });
-    const ready = yield* Deferred.make<OntologySource, BackendError>();
+    const ready = yield* Deferred.make<void, BackendError>();
     const released = yield* Deferred.make<void>();
     let opened: Effect.Success<typeof options.open> | undefined;
-    let source: OntologySource | undefined;
-    let backend: OntologyBackendService | undefined;
+    let backend: OntologyRpcServerOptions["backend"];
     let view: Effect.Success<ReturnType<typeof projectOntologyBackend>> | undefined;
     const current = Deferred.await(ready);
     const startupScope = yield* Scope.fork(yield* Effect.scope);
-    const proxy: OntologySource = {
-        get sourceId() {
-            return source?.sourceId ?? "initializing";
-        },
-        get supportsIdempotency() {
-            return source?.supportsIdempotency ?? false;
-        },
-        openClient: (resume) => Effect.flatMap(current, (value) => value.openClient(resume)),
-        read: (session, view) => Effect.flatMap(current, (value) => value.read(session, view)),
-        submit: (request) => Effect.flatMap(current, (value) => value.submit(request)),
-        accept: (request) => Effect.flatMap(current, (value) => value.accept!(request)),
-        subscribe: (session, view, policy, resume) =>
-            Effect.flatMap(current, (value) => value.subscribe!(session, view, policy, resume)),
-        acknowledgeDelivery: (position) =>
-            Effect.flatMap(current, (value) => value.acknowledgeDelivery!(position)),
-        updateView: (session, view) =>
-            Effect.flatMap(current, (value) =>
-                value.updateView
-                    ? value.updateView(session, view)
-                    : Effect.fail(
-                          new BackendError({
-                              operation: "UpdateView",
-                              kind: "ViewReplaced",
-                              retryable: true,
-                              message: "This source replaces views by subscribing again.",
-                          })
-                      )
-            ),
-        acknowledge: (...args) => Effect.flatMap(current, (value) => value.acknowledge(...args)),
-        demand: (subset) => Stream.unwrap(Effect.map(current, (value) => value.demand(subset))),
-        subscribeChanges: Effect.flatMap(current, (value) => value.subscribeChanges),
-    };
     yield* Effect.forkScoped(
         Effect.gen(function* () {
             opened = yield* options.open;
-            source = replicaStateSource(opened.replica);
-            if (opened.backend) backend = replicaServerBackend(opened.replica, opened.backend);
+            backend = opened.backend && replicaBackend(opened.replica, opened.backend);
             if (opened.replica.ir.policy) {
                 if (!backend)
                     return yield* new BackendError({
@@ -291,9 +251,9 @@ export const serveOpenedOntologyWorker = Effect.fn("OntologyServer.openWorker")(
                     },
                     "upstream"
                 );
-                backend = view.backend;
+                backend = { ...view.backend, speculative: undefined };
             }
-            yield* Deferred.succeed(ready, source);
+            yield* Deferred.succeed(ready, undefined);
         }).pipe(
             Scope.provide(startupScope),
             Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(startupScope, exit) : Effect.void)),
@@ -316,10 +276,6 @@ export const serveOpenedOntologyWorker = Effect.fn("OntologyServer.openWorker")(
             Effect.flatMap(current, () =>
                 view ? withInternalCommands(view.authorize, true)(request, headers) : Effect.void
             ),
-        get source() {
-            // Private commands do not make raw replica state safe to project.
-            return view ? undefined : proxy;
-        },
         get replica() {
             return opened?.replica;
         },
@@ -335,7 +291,7 @@ export const serveOpenedOntologyWorker = Effect.fn("OntologyServer.openWorker")(
         get traces() {
             return opened?.traces;
         },
-        ready: Effect.asVoid(current),
+        ready: current,
         deleteLocalData: Effect.flatMap(
             current,
             () =>

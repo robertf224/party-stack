@@ -36,8 +36,10 @@ const operators = {
     gte: "≥",
     in: "in",
     contains: "contains",
+    elementAt: "at",
     like: "matches",
     ilike: "matches (ignore case)",
+    matches: "matches regex",
     add: "+",
     subtract: "−",
     multiply: "×",
@@ -119,6 +121,7 @@ export function QueryExpression({
             );
         return <OperandToken value={value} pattern={pattern} />;
     }
+    if (expression.kind === "user") return <span className="ps-query-field">user()</span>;
     if (expression.kind === "getAt") {
         const { root, path: fields } = fieldPath(expression);
         if (
@@ -271,6 +274,25 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "subscribe":
+            return (
+                <span className="ps-query-field">
+                    subscribe(
+                    <QueryExpression expression={expression.value.expression} />)
+                </span>
+            );
+        case "deriveEgress":
+            return (
+                <span className="ps-query-field">
+                    deriveEgress({JSON.stringify(expression.value.egress)})
+                </span>
+            );
+        case "createOntology":
+            return (
+                <span className="ps-query-field">
+                    createOntology({JSON.stringify(expression.value.ontology)})
+                </span>
+            );
         case "uuid":
         case "now":
             return <span className="ps-query-field">{expression.kind}()</span>;
@@ -294,10 +316,18 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "metadata":
+        case "cast":
         case "length":
             return (
                 <span>
-                    <span className="ps-query-keyword">length</span>({child(expression.value.expression)})
+                    <span className="ps-query-keyword">{expression.kind}</span>(
+                    {child(expression.value.expression)}
+                    {expression.kind === "cast" ? ", " + expression.value.target : null})
+                    {expression.kind === "metadata" &&
+                        (expression.value.field === "width" || expression.value.field === "height"
+                            ? ".dimensions."
+                            : ".") + expression.value.field}
                 </span>
             );
         case "exists":
@@ -582,13 +612,15 @@ export function QueryDocumentView({
     query,
     ir,
     showFields = true,
+    label = "Pinned query graph",
 }: {
     query: QueryDocument;
     ir: OntologyIR;
     showFields?: boolean;
+    label?: string;
 }) {
     return (
-        <div className="ps-query-document" aria-label="Pinned query graph">
+        <div className="ps-query-document" aria-label={label}>
             {query.inputs && query.inputs.length > 0 && (
                 <div className="ps-query-input-definitions">
                     <span className="ps-query-keyword">inputs</span>

@@ -1,7 +1,7 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
@@ -20,12 +20,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", logic: [], parameters: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 const execute = Effect.fnUntraced(function* (tx: OwnedTransaction) {
     const previous = yield* tx.get("Counter", "one");
@@ -65,7 +65,7 @@ test("the ordinary memory Replica connects directly to owned storage and preserv
                     expect((yield* child.confirmed.get("Counter", "one"))?.count).toBe(sequence);
                     expect((yield* child.actionStatus(id)).receipt?.outcome).toBe("committed");
                 }
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(10);
+                expect((yield* readObjects(owned, objectSubset("Counter"))).rows[0]?.value.count).toBe(10);
             })
         )
     );

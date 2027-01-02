@@ -35,6 +35,8 @@ export const makeProcessAlarm = Effect.fnUntraced(function* (
     wake: Effect.Effect<void, RuntimeError>,
     tables?: TablesService
 ) {
+    // Long-lived timers must not retain a request's credentials or scope.
+    const owner = yield* Effect.context<never>();
     const timer = yield* FiberHandle.make<void, never>();
     // A handler may replace the timer without interrupting itself.
     const wakes = yield* FiberSet.make<void, RuntimeError>();
@@ -85,7 +87,7 @@ export const makeProcessAlarm = Effect.fnUntraced(function* (
                         operation: "alarm.set",
                         cause: new Error("An alarm deadline must be a non-negative safe integer or null."),
                     });
-                const apply = install(at, ++issued);
+                const apply: Effect.Effect<void> = Effect.updateContext(install(at, ++issued), () => owner);
                 yield* tables ? afterCommit(tables, apply) : apply;
             }),
         get: Effect.sync(() => deadline),

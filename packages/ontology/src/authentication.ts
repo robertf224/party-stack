@@ -1,34 +1,25 @@
 import { makeAuthenticationClient } from "@party-stack/connect";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Fiber, Layer, Scope } from "effect";
-import { ontologyCollections } from "./tanstack/descriptors.js";
 import type { AccountRef } from "@party-stack/connect";
 import type { ConnectOntology } from "@party-stack/connect/spec";
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
-import type { RuntimesLayer } from "@party-stack/runtime";
+import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology-server/rpc";
+import type { PlatformLayer } from "@party-stack/runtime";
 
-/** Collection descriptors for live queries over Connect's saved accounts and
- * configuration. Resolve them through the authentication view's DbClient.
- * Importing descriptors does not open a client or grant access to secret fields.
- */
-export const { objects: authenticationObjects } = ontologyCollections<ConnectOntology>({
-    ServiceInstance: "id",
-    OAuthApplication: "id",
-    OAuthConnection: "id",
-    ApiKeyConnection: "id",
-    ExternalSessionConnection: "id",
-    OAuthAuthorizationAttempt: "id",
-});
+/** Typed queries for the connected account and configuration view.
+ * Access stays subject to Connect's usual authorization. */
+export const authenticationQuery = queryBuilder<ConnectOntology>();
 export type { AccountRef, AccountSummary } from "@party-stack/connect";
 
 export interface AuthenticationClientOptions {
     readonly client:
         | OntologyServerClient
-        | Effect.Effect<OntologyClient | OntologyServerClient, BackendError, Scope.Scope>;
+        | Effect.Effect<OntologyEndpoint | OntologyServerClient, BackendError, Scope.Scope>;
     readonly ontology?: string;
-    readonly runtime?: RuntimesLayer;
+    readonly platform?: PlatformLayer;
 }
 
 /** Promise browser commands over the selected Connect ontology. Inventory is read
@@ -41,9 +32,9 @@ export async function createAuthenticationClient(options: AuthenticationClientOp
         Scope.provide(
             Effect.gen(function* () {
                 const environment = yield* Layer.build(
-                    options.runtime ?? Runtimes.layer(MemoryRuntime.layer)
+                    options.platform ?? Platform.layer(MemoryRuntime.layer)
                 );
-                const browserAuthentication = (yield* Runtimes.pipe(Effect.provideContext(environment)))
+                const browserAuthentication = (yield* Platform.pipe(Effect.provideContext(environment)))
                     .browserAuthentication;
                 const remote = yield* Effect.isEffect(options.client)
                     ? options.client

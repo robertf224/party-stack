@@ -1,9 +1,16 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import {
-    context,
+    objectExecutor,
+    readObjects,
+    queryData,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
+import { liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { Type, Expression, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    user,
     contains,
     eq as expressionEq,
     field as expressionField,
@@ -15,6 +22,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { projectOntologyBackend } from "./authorization.js";
@@ -26,9 +34,7 @@ test("action checks look up typed project references without exposing administra
         types: [],
         linkTypes: [],
         functions: [],
-        context: {
-            type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
-        },
+        user: Type.string({}),
         objectTypes: [
             {
                 name: "Project",
@@ -36,11 +42,11 @@ test("action checks look up typed project references without exposing administra
                 pluralDisplayName: "Projects",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
                     {
                         name: "adminIds",
                         displayName: "Administrators",
-                        type: o.list({ elementType: o.string({}) }),
+                        type: Type.list({ elementType: Type.string({}) }),
                     },
                 ],
             },
@@ -53,10 +59,9 @@ test("action checks look up typed project references without exposing administra
                     {
                         name: "project",
                         displayName: "Project",
-                        type: o.objectReference({ objectType: "Project" }),
+                        type: Type.objectReference({ objectType: "Project" }),
                     },
                 ],
-                logic: [],
             },
         ],
         policy: {
@@ -72,8 +77,8 @@ test("action checks look up typed project references without exposing administra
                 {
                     actionType: "createForm",
                     check: contains(
-                        o.Expression.getAt({ source: lookup(input("project")), path: ["adminIds"] }),
-                        context("user")
+                        Expression.getAt({ source: lookup(input("project")), path: ["adminIds"] }),
+                        user()
                     ),
                 },
             ],
@@ -93,7 +98,7 @@ test("action checks look up typed project references without exposing administra
         supportsIdempotency: false,
         executeFunction: () => Effect.void,
         applyAction,
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -105,11 +110,12 @@ test("action checks look up typed project references without exposing administra
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
     });
     const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: { user: "alice" } }));
     expect(view.ir.objectTypes[0]?.properties.map((p) => p.name)).toEqual(["id"]);
-    expect((await Effect.runPromise(view.backend.loadSubset(objectSubset("Project")))).rows).toEqual([
+    expect((await Effect.runPromise(readObjects(view.backend, objectSubset("Project")))).rows).toEqual([
         { key: "allowed", value: { id: "allowed" } },
         { key: "other", value: { id: "other" } },
     ]);
@@ -142,14 +148,14 @@ const watchIR: OntologyIR = {
     linkTypes: [],
     actionTypes: [],
     functions: [],
-    context: { type: o.struct({ fields: [] }) },
+    context: { type: Type.struct({ fields: [] }) },
     objectTypes: [
         {
             name: "Item",
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
     policy: {
@@ -175,15 +181,15 @@ test("projection preserves unsupported subset watches and provider polling defau
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                watchSubset: () => undefined,
+                watch: () => undefined,
                 refresh: () => ({ pollIntervalMs: 60_000 }),
             }),
         })
     );
-    expect(backend.watchSubset!(objectSubset("Item"))).toBeUndefined();
+    expect(backend.watch!(objectDocument(objectSubset("Item")))).toBeUndefined();
     expect(backend.refresh!(objectSubset("Item"))).toEqual({ pollIntervalMs: 60_000 });
 });
 
@@ -210,13 +216,14 @@ test.each(["watchSubset", "changes"] as const)(
                         name: "test",
                         sourceId: "test",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
                         ...(origin === "watchSubset"
-                            ? { watchSubset: () => Effect.succeed(watched) }
+                            ? { watch: () => Effect.succeed(watched) }
                             : {
                                   changes: {
+                                      mode: "journal",
                                       watch: Effect.succeed(watched),
                                       pull: () => Effect.die("Unexpected raw journal"),
                                   },
@@ -228,10 +235,12 @@ test.each(["watchSubset", "changes"] as const)(
             const result = await Effect.runPromise(
                 Effect.scoped(
                     Effect.result(
-                        Stream.runForEach(Stream.unwrap(backend.watchSubset!(objectSubset("Item"))!), () =>
-                            Effect.sync(() => {
-                                hints++;
-                            })
+                        Stream.runForEach(
+                            Stream.unwrap(backend.watch!(objectDocument(objectSubset("Item")))!),
+                            () =>
+                                Effect.sync(() => {
+                                    hints++;
+                                })
                         )
                     )
                 )
@@ -252,7 +261,7 @@ test.each(["watchSubset", "changes"] as const)(
                     failure: { retryable: true, retryAfterMs: 4321, actionOutcome: "unknown" },
                 });
             expect(backend.changes).toBeUndefined();
-            expect(backend.subscribeSelection).toBeUndefined();
+            expect(backend.liveQuery).toBeUndefined();
         }
     }
 );
@@ -270,11 +279,15 @@ test("attachment reads re-find the handle in an authorized source row and declar
                 pluralDisplayName: "Items",
                 primaryKey: "id",
                 properties: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
-                    { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
-                    { name: "private", displayName: "Private", type: o.attachment({}) },
-                    { name: "title", displayName: "Title", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
+                    {
+                        name: "files",
+                        displayName: "Files",
+                        type: Type.list({ elementType: Type.attachment({}) }),
+                    },
+                    { name: "private", displayName: "Private", type: Type.attachment({}) },
+                    { name: "title", displayName: "Title", type: Type.string({}) },
                 ],
             },
         ],
@@ -298,7 +311,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
         attachments: { read, metadata, stage },
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -322,15 +335,16 @@ test("attachment reads re-find the handle in an authorized source row and declar
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
     });
-    ir.context = { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) };
+    ir.user = Type.string({});
     ir.policy = {
         objects: {
             select: [
                 sub("items", {
                     from: { source: { objectType: "Item" }, binding: "item" },
-                    where: expressionEq(expressionField("item", "owner"), context("user")),
+                    where: expressionEq(expressionField("item", "owner"), user()),
                     select: ["id", "owner", "files", "title"].map((name) =>
                         selectField(name, expressionField("item", name))
                     ),
@@ -406,10 +420,10 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
             {
                 name: "save",
                 displayName: "Save",
-                logic: [],
+
                 parameters: [
-                    { name: "id", displayName: "ID", type: o.string({}) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
+                    { name: "id", displayName: "ID", type: Type.string({}) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
                 ],
             },
         ],
@@ -422,7 +436,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                 properties: ["id", "owner", "private"].map((name) => ({
                     name,
                     displayName: name,
-                    type: o.string({}),
+                    type: Type.string({}),
                 })),
             },
         ],
@@ -433,7 +447,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     rows: evaluateQuery(
@@ -445,7 +459,8 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                     ),
                     complete: true,
                 })
-            ),
+            )
+        ),
         applyAction: (invocation) =>
             Effect.sync(() => {
                 applied = invocation;
@@ -457,13 +472,13 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
             }),
         executeFunction: () => Effect.succeed(undefined),
     });
-    ir.context = { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) };
+    ir.user = Type.string({});
     ir.policy = {
         objects: {
             select: [
                 sub("items", {
                     from: { source: { objectType: "Item" }, binding: "item" },
-                    where: expressionEq(expressionField("item", "owner"), context("user")),
+                    where: expressionEq(expressionField("item", "owner"), user()),
                     select: ["id", "owner"].map((name) => selectField(name, expressionField("item", name))),
                 }),
             ],
@@ -471,8 +486,8 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
         actions: [
             {
                 actionType: "save",
-                bind: [{ parameter: "owner", expression: context("user") }],
-                check: expressionEq(input("owner"), context("user")),
+                bind: [{ parameter: "owner", expression: user() }],
+                check: expressionEq(input("owner"), user()),
             },
         ],
     };
@@ -487,12 +502,13 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
     expect(view.ir.actionTypes[0]?.parameters.map((parameter) => parameter.name)).toEqual(["id"]);
     await Effect.runPromise(
         Effect.gen(function* () {
-            expect((yield* view.backend.loadSubset(objectSubset("Item", { limit: 1 }))).rows).toEqual([
+            expect((yield* readObjects(view.backend, objectSubset("Item", { limit: 1 }))).rows).toEqual([
                 { key: "visible", value: { id: "visible", owner: "alice" } },
             ]);
-            const hiddenProbe = yield* view.backend
-                .loadSubset(objectSubset("Item", { where: eq(field("private"), "secret") }))
-                .pipe(Effect.flip);
+            const hiddenProbe = yield* readObjects(
+                view.backend,
+                objectSubset("Item", { where: eq(field("private"), "secret") })
+            ).pipe(Effect.flip);
             expect(hiddenProbe.kind).toBe("NotFound");
             expect(hiddenProbe.issues).toBeUndefined();
             expect(hiddenProbe.cause).toBeUndefined();
@@ -521,7 +537,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
                 properties: ["id", "owner", "private"].map((name) => ({
                     name,
                     displayName: name,
-                    type: o.string({}),
+                    type: Type.string({}),
                 })),
             },
         ],
@@ -529,17 +545,17 @@ test("parameter resolution uses projected defaults and authorized row/property r
             {
                 name: "edit",
                 displayName: "Edit",
-                logic: [],
+
                 parameters: [
-                    { name: "item", displayName: "Item", type: o.objectReference({ objectType: "Item" }) },
-                    { name: "owner", displayName: "Owner", type: o.string({}) },
+                    { name: "item", displayName: "Item", type: Type.objectReference({ objectType: "Item" }) },
+                    { name: "owner", displayName: "Owner", type: Type.string({}) },
                     {
                         name: "title",
                         displayName: "Title",
-                        type: o.string({}),
-                        defaultValue: o.Expression.getAt({
-                            source: o.Expression.lookup({
-                                reference: o.Expression.inputReference({ name: "item" }),
+                        type: Type.string({}),
+                        defaultValue: Expression.getAt({
+                            source: Expression.lookup({
+                                reference: Expression.inputReference({ name: "item" }),
                             }),
                             path: ["owner"],
                         }),
@@ -547,10 +563,10 @@ test("parameter resolution uses projected defaults and authorized row/property r
                     {
                         name: "privateCopy",
                         displayName: "Private",
-                        type: o.optional({ type: o.string({}) }),
-                        defaultValue: o.Expression.getAt({
-                            source: o.Expression.lookup({
-                                reference: o.Expression.inputReference({ name: "item" }),
+                        type: Type.optional({ type: Type.string({}) }),
+                        defaultValue: Expression.getAt({
+                            source: Expression.lookup({
+                                reference: Expression.inputReference({ name: "item" }),
                             }),
                             path: ["private"],
                         }),
@@ -558,8 +574,8 @@ test("parameter resolution uses projected defaults and authorized row/property r
                     {
                         name: "ownerCopy",
                         displayName: "Owner copy",
-                        type: o.string({}),
-                        defaultValue: o.Expression.inputReference({ name: "owner" }),
+                        type: Type.string({}),
+                        defaultValue: Expression.inputReference({ name: "owner" }),
                     },
                 ],
             },
@@ -571,7 +587,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -589,7 +605,8 @@ test("parameter resolution uses projected defaults and authorized row/property r
                         subset.query ?? {}
                     ),
                 })
-            ),
+            )
+        ),
         applyAction: (invocation) =>
             Effect.sync(() => {
                 invoked = true;
@@ -642,23 +659,27 @@ test.each([
         types: [],
         linkTypes: [],
         functions: [],
-        context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+        user: Type.string({}),
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+                properties: ["id", "owner"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: Type.string({}),
+                })),
             },
         ],
-        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [], logic: [] }],
+        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [] }],
         policy: {
             objects: {
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "item" },
-                        where: expressionEq(expressionField("item", "owner"), context("user")),
+                        where: expressionEq(expressionField("item", "owner"), user()),
                         select: [selectField("id", expressionField("item", "id"))],
                     }),
                 ],
@@ -686,7 +707,7 @@ test.each([
                     cursor: "private-journal-position",
                 };
             }),
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 if (committed && failure === "error")
                     return yield* new BackendError({
@@ -706,7 +727,8 @@ test.each([
                         subset.query ?? {}
                     ),
                 };
-            }),
+            })
+        ),
     });
     const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: { user: "alice" } }));
     const receipt = await Effect.runPromise(
@@ -729,21 +751,21 @@ test.each([
     },
     {
         name: "the context-authorized primary key",
-        where: expressionEq(expressionField("item", "id"), context("user")),
+        where: expressionEq(expressionField("item", "id"), user()),
         keys: ["alice"],
         reads: 0,
         exposed: true,
     },
     {
         name: "an identity outside the context grant",
-        where: expressionEq(expressionField("item", "id"), context("user")),
+        where: expressionEq(expressionField("item", "id"), user()),
         keys: ["bob"],
         reads: 1,
         exposed: false,
     },
     {
         name: "a non-key property still needs a read",
-        where: expressionEq(expressionField("item", "owner"), context("user")),
+        where: expressionEq(expressionField("item", "owner"), user()),
         keys: ["alice"],
         reads: 1,
         exposed: true,
@@ -751,17 +773,19 @@ test.each([
 ])("receipt identity proof: $name", async ({ where, keys, reads, exposed }) => {
     const ir: OntologyIR = {
         ...watchIR,
-        context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
+        user: Type.string({}),
         objectTypes: [
             {
                 ...watchIR.objectTypes[0]!,
-                properties: ["id", "owner"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+                properties: ["id", "owner"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: Type.string({}),
+                })),
             },
         ],
-        actionTypes: [
-            { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: o.string({}) },
-        ],
-        functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: o.string({}) }],
+        actionTypes: [{ name: "touch", displayName: "Touch", parameters: [], returnType: Type.string({}) }],
+        functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: Type.string({}) }],
         policy: {
             objects: {
                 select: [
@@ -776,7 +800,7 @@ test.each([
             functions: [{ function: "summary", check: literal(true) }],
         },
     };
-    const loads = vi.fn((request: Parameters<OntologyBackendService["loadSubset"]>[0]) =>
+    const loads = vi.fn((request: import("@party-stack/ontology-spec/query/ir").ObjectSubset) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             return {
@@ -793,7 +817,7 @@ test.each([
         name: "receipt-proof",
         sourceId: "receipt-proof",
         supportsIdempotency: true,
-        loadSubset: loads,
+        execute: objectExecutor(loads),
         executeFunction: () => Effect.succeed("Public summary computed from private data"),
         applyAction: (request) =>
             Effect.succeed({
@@ -815,3 +839,122 @@ test.each([
         "Public summary computed from private data"
     );
 });
+
+test("a projected backend keeps the read limits of its source", async () => {
+    const ir: OntologyIR = {
+        types: [],
+        linkTypes: [],
+        functions: [],
+        actionTypes: [],
+        objectTypes: [
+            {
+                name: "Task",
+                displayName: "Task",
+                pluralDisplayName: "Tasks",
+                primaryKey: "id",
+                properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
+            },
+        ],
+        policy: {
+            objects: {
+                select: [
+                    sub("tasks", {
+                        from: { source: { objectType: "Task" }, binding: "t" },
+                        select: [selectField("id", expressionField("t", "id"))],
+                    }),
+                ],
+            },
+        },
+    };
+    for (const readLimits of [{ maxOverfetchFactor: 1.5, maxUnboundedRows: Infinity }, undefined]) {
+        const backend = makeOntologyBackend({
+            ir,
+            name: "bounded",
+            sourceId: "bounded",
+            supportsIdempotency: false,
+            ...(readLimits ? { readLimits } : {}),
+            execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
+            applyAction: () => Effect.die("unused"),
+            executeFunction: () => Effect.die("unused"),
+        });
+        const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: {} }));
+        expect(view.backend.readLimits).toEqual(readLimits);
+    }
+});
+
+test("private store projection and live hooks never supply a public result or authorized change feed", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const field = (name: string) => ({ name, displayName: name, type: Type.string({}) });
+                const ir: OntologyIR = {
+                    types: [],
+                    functions: [],
+                    actionTypes: [],
+                    linkTypes: [],
+                    user: Type.string({}),
+                    objectTypes: [
+                        {
+                            name: "Item",
+                            displayName: "Item",
+                            pluralDisplayName: "Items",
+                            primaryKey: "id",
+                            properties: [field("id"), field("owner"), field("private")],
+                        },
+                    ],
+                    policy: {
+                        objects: {
+                            select: [
+                                sub("items", {
+                                    from: { source: { objectType: "Item" }, binding: "i" },
+                                    where: expressionEq(expressionField("i", "owner"), user()),
+                                    select: [selectField("id", expressionField("i", "id"))],
+                                }),
+                            ],
+                        },
+                    },
+                };
+                const native = vi.fn(() => Effect.die("Private document authorized by mistake"));
+                const maintain = vi.fn(() => Stream.die("Private stream authorized by mistake"));
+                const backend = yield* ownedFixture({
+                    namespace: "private-store",
+                    ir,
+                    tables: yield* memoryTables(),
+                    store: { execute: native, liveQuery: maintain },
+                });
+                yield* backend.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.put("Item", { id: "a", owner: "alice", private: "undisclosed" });
+                        yield* tx.put("Item", { id: "b", owner: "bob", private: "private" });
+                    })
+                );
+                const view = yield* projectOntologyBackend(
+                    { backend, ir, context: { user: "alice" } },
+                    "owned"
+                );
+                const doc = objectDocument(objectSubset("Item"));
+                expect(yield* queryData(view.backend, doc)).toEqual({ rows: [{ value: { id: "a" } }] });
+                const first = yield* Stream.runHead(liveQuery(view.backend, view.ir, doc));
+                expect(first).toMatchObject({
+                    _tag: "Some",
+                    value: { reset: true, roots: { rows: expect.anything() } },
+                });
+                expect(JSON.stringify(first)).not.toMatch(/bob|private|undisclosed/);
+                const baseline = yield* view.backend.changes!.pull({});
+                expect(JSON.stringify(baseline)).not.toMatch(/bob|private|undisclosed/);
+                yield* backend.storage.transaction((tx) =>
+                    tx.patch("Item", "a", [{ path: ["owner"], value: "bob" }])
+                );
+                const revoked = yield* view.backend.changes!.pull({ cursor: baseline.cursor });
+                expect(revoked.commits.flatMap((c) => c.changes)).toMatchObject([
+                    { kind: "delete", objectType: "Item", key: "a" },
+                ]);
+                expect((yield* queryData(view.backend, doc)).rows).toEqual([]);
+                // A projected journal removes the object from the principal's
+                // entire visible ontology. The private object still exists.
+                expect((yield* backend.storage.read((tx) => tx.get("Item", "a")))?.owner).toBe("bob");
+                expect(native).not.toHaveBeenCalled();
+                expect(maintain).not.toHaveBeenCalled();
+            })
+        )
+    ));

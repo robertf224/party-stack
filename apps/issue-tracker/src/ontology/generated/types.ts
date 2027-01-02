@@ -1,6 +1,6 @@
 // Auto-generated file - do not edit manually
 
-import * as v from "@party-stack/ontology-spec/values";
+import * as v from "@party-stack/ontology/values";
 
 /** A tracked unit of work that can optionally belong to a project and progress through a simple status lifecycle. */
 export type Issue = {
@@ -52,7 +52,7 @@ export type User = {
 };
 
 export type IssueTrackerOntologyContext = {
-    userId: string;
+    user: string;
 } & Record<string, unknown>;
 export type CreateIssueParameters = {
     completedAt?: v.timestamp | null;
@@ -125,11 +125,20 @@ export type UpdateProjectParameters = {
 export type IssueTrackerOntology = {
     context: IssueTrackerOntologyContext;
     objectTypes: {
-        Issue: Issue;
-        Project: Project;
-        User: User;
+        Issue: {
+            primaryKey: "issueId";
+            properties: Issue;
+        };
+        Project: {
+            primaryKey: "projectId";
+            properties: Project;
+        };
+        User: {
+            primaryKey: "id";
+            properties: User;
+        };
     };
-    links: {
+    linkTypes: {
         Issue: {
             project: { objectType: "Project"; cardinality: "one" };
         };

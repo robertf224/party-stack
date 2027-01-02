@@ -1,7 +1,7 @@
 import type { PerformanceSpan } from "./traceWaterfall.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
-type Diagnostics = NonNullable<LiveOntology["diagnostics"]>;
+type Diagnostics = NonNullable<OntologyReplica["diagnostics"]>;
 export type ReplicationStatus = NonNullable<ReturnType<Diagnostics["replica"]["getSnapshot"]>["status"]>;
 export type ReplicationLoad = ReplicationStatus["loads"][number];
 export type ReplicationDemand = ReplicationStatus["demands"][number];

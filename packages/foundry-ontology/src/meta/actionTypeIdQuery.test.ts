@@ -1,10 +1,12 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field, inArray, or } from "@party-stack/ontology-storage";
-import { eq as dbEq, queryOnce } from "@tanstack/db";
+import { eq as dbEq } from "@party-stack/ontology/query";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
+import type { ActionTypeLevelValidation } from "@osdk/client.unstable";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 const mocks = vi.hoisted(() => ({
@@ -66,15 +68,18 @@ describe("Foundry ActionType metadata ID queries", () => {
             ],
             nextPageToken: undefined,
         });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({ client }),
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({ ActionType: meta.objects.ActionType })
-                    .where(({ ActionType }) => dbEq(ActionType.id, "ri.actions.main.action-type.create-task"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ActionType: "ActionType" })
+                    .where(({ ActionType }) =>
+                        dbEq(ActionType.id, "ri.actions.main.action-type.create-task")
+                    ),
+                { readFrom: "replica" }
             );
 
             expect(mocks.searchActionTypes).not.toHaveBeenCalled();
@@ -100,7 +105,7 @@ describe("Foundry ActionType metadata ID queries", () => {
         const ids = Array.from({ length: 101 }, (_, index) => "action-" + index);
         mocks.getByRidBatch.mockResolvedValue({ data: [] });
         const request = objectSubset("ActionType", { where: inArray(field("id"), [...ids, ids[0]!]) });
-        const result = await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        const result = await Effect.runPromise(readObjects(makeFoundryMetadataBackend({ client }), request));
         expect(result).toMatchObject({ complete: true, fulfilledSubset: request, rows: [] });
         expect(mocks.getByRidBatch.mock.calls.map(([, , body]) => body.requests)).toEqual(
             [ids.slice(0, 100), ids.slice(100)].map((batch) =>
@@ -118,7 +123,7 @@ describe("Foundry ActionType metadata ID queries", () => {
             mocks.getByRidBatch.mockRejectedValue({ statusCode });
             mocks.searchActionTypes.mockResolvedValue({ data: [] });
             const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
-            await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+            await Effect.runPromise(readObjects(makeFoundryMetadataBackend({ client }), request));
             expect(mocks.getByRidBatch).toHaveBeenCalledOnce();
             expect(mocks.searchActionTypes).toHaveBeenCalledExactlyOnceWith(
                 expect.anything(),
@@ -138,26 +143,88 @@ describe("Foundry ActionType metadata ID queries", () => {
             mocks.getByRidBatch.mockRejectedValue({ statusCode });
             const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
             const result = await Effect.runPromise(
-                Effect.result(makeFoundryMetadataBackend({ client }).loadSubset(request))
+                Effect.result(readObjects(makeFoundryMetadataBackend({ client }), request))
             );
             expect(result).toMatchObject({ _tag: "Failure", failure: { kind } });
             expect(mocks.searchActionTypes).not.toHaveBeenCalled();
         }
     );
 
-    it("keeps paged, ordered and mixed predicates on action search", async () => {
+    it("uses the RID batch when a page covers every named action", async () => {
+        mocks.getByRidBatch.mockResolvedValue({ data: [] });
+        const backend = makeFoundryMetadataBackend({ client });
+        const where = inArray(field("id"), ["edit", "add", "edit"]);
+        await Effect.runPromise(readObjects(backend, objectSubset("ActionType", { where, limit: 2 })));
+        expect(mocks.getByRidBatch).toHaveBeenCalledTimes(1);
+        expect(mocks.searchActionTypes).not.toHaveBeenCalled();
+    });
+
+    it("keeps partial pages, ordered and mixed predicates on action search", async () => {
         mocks.searchActionTypes.mockResolvedValue({ data: [] });
         const where = eq(field("id"), "edit-task-rid");
         const backend = makeFoundryMetadataBackend({ client });
         for (const query of [
-            { where, limit: 1 },
+            { where: inArray(field("id"), ["edit", "add"]), limit: 1 },
             { where, orderBy: [{ field: field("displayName") }] },
             { where: or(where, eq(field("name"), "otherAction")) },
         ]) {
-            await Effect.runPromise(backend.loadSubset(objectSubset("ActionType", query)));
+            await Effect.runPromise(readObjects(backend, objectSubset("ActionType", query)));
         }
         expect(mocks.getByRidBatch).not.toHaveBeenCalled();
         expect(mocks.searchActionTypes).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps private submission criteria out of pulled metadata even for input-only rules", async () => {
+        const actionType = {
+            apiName: "submit-task",
+            rid: "submit-task-rid",
+            operations: [],
+            parameters: {
+                category: {
+                    dataType: { type: "string" },
+                    required: true,
+                    typeClasses: [],
+                    validation: {
+                        defaultValidation: { allowedValues: { type: "text", regex: "^[a-z]+$" } },
+                    },
+                },
+            },
+        };
+        mocks.getByRidBatch.mockResolvedValue({ data: [actionType] });
+        const request = objectSubset("ActionType", { where: eq(field("id"), actionType.rid) });
+        const read = () => Effect.runPromise(readObjects(makeFoundryMetadataBackend({ client }), request));
+        const ordinary = await read();
+        expect(ordinary.rows[0]?.value).toMatchObject({
+            parameters: [
+                { name: "category", type: { kind: "string", value: { checks: [expect.anything()] } } },
+            ],
+        });
+        const actionTypeLevelValidation: ActionTypeLevelValidation = {
+            readAuthorization: { type: "markingIds", markingIds: ["reviewers"] },
+            ordering: ["restricted"],
+            rules: {
+                restricted: {
+                    condition: {
+                        type: "comparison",
+                        comparison: {
+                            left: { type: "parameterId", parameterId: "category" },
+                            operator: "EQUALS",
+                            right: { type: "staticValue", staticValue: { type: "string", string: "draft" } },
+                        },
+                    },
+                    displayMetadata: { failureMessage: "Private review criterion.", typeClasses: [] },
+                },
+            },
+        };
+        const validation = { parameterValidations: {}, actionTypeLevelValidation };
+        const metadata = { rid: actionType.rid, apiName: actionType.apiName, parameters: {} };
+        mocks.bulkLoadOntologyEntities.mockResolvedValue({
+            actionTypes: [{ actionType: { metadata, actionTypeLogic: { validation } } }],
+        });
+        const privileged = await read();
+        expect(mocks.bulkLoadOntologyEntities).toHaveBeenCalledTimes(2);
+        expect(privileged.rows.map((row) => row.value)).toStrictEqual(ordinary.rows.map((row) => row.value));
+        expect(privileged.rows[0]?.value).not.toHaveProperty("checks");
     });
 
     it("requests defaults for returned RIDs while full metadata is still pending", async () => {
@@ -181,7 +248,7 @@ describe("Foundry ActionType metadata ID queries", () => {
         const request = objectSubset("ActionType", {
             where: inArray(field("id"), ["missing", actionType.rid]),
         });
-        const result = Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        const result = Effect.runPromise(readObjects(makeFoundryMetadataBackend({ client }), request));
         try {
             await vi.waitFor(() => {
                 expect(mocks.getFullMetadataBatch).toHaveBeenCalledExactlyOnceWith(
@@ -231,18 +298,14 @@ describe("Foundry ActionType metadata ID queries", () => {
                 },
             ],
         });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({
                 client,
             }),
         });
 
         try {
-            await queryOnce((q) =>
-                q.from({
-                    ActionType: meta.objects.ActionType,
-                })
-            );
+            await meta.query(metaQuery.from({ ActionType: "ActionType" }), { readFrom: "replica" });
 
             expect(mocks.getFullMetadataBatch).toHaveBeenCalledWith(
                 expect.anything(),

@@ -24,6 +24,37 @@ async function opfsName(name: string): Promise<string> {
     return `#${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+// Some filesystems do work proportional to the file so far at each
+// write. Keep the write size independent of the network frame size.
+// Only the first allocation uses the source's size hint. A wrong hint
+// cannot truncate a stream or force tiny writes for the rest of it.
+const blockSize = 2 * 1024 * 1024;
+function writeBlocks(size?: number) {
+    let block: Uint8Array | undefined;
+    let used = 0;
+    let capacity = size && Number.isSafeInteger(size) && size > 0 ? Math.min(size, blockSize) : blockSize;
+    return new TransformStream<Uint8Array, Uint8Array>({
+        transform(bytes, controller) {
+            for (let offset = 0; offset < bytes.length;) {
+                block ??= new Uint8Array(capacity);
+                const count = Math.min(bytes.length - offset, capacity - used);
+                block.set(bytes.subarray(offset, offset + count), used);
+                used += count;
+                offset += count;
+                if (used === capacity) {
+                    controller.enqueue(block);
+                    block = undefined;
+                    used = 0;
+                    capacity = blockSize;
+                }
+            }
+        },
+        flush(controller) {
+            if (block && used) controller.enqueue(block.subarray(0, used));
+        },
+    });
+}
+
 export class OPFSBlobBytesStore implements BlobBytesService {
     #directoryName: string;
 
@@ -45,7 +76,10 @@ export class OPFSBlobBytesStore implements BlobBytesService {
             create: true,
         });
         const writable = await fileHandle.createWritable();
-        await Stream.toReadableStream(byteSource(input).stream).pipeTo(writable, { signal });
+        const source = byteSource(input);
+        await Stream.toReadableStream(source.stream)
+            .pipeThrough(writeBlocks(source.size))
+            .pipeTo(writable, { signal });
     }
 
     async #read(id: string): Promise<Blob | undefined> {

@@ -3,9 +3,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
 import { INTERNET, makeNetworkConnectivity, singleNetworkLink } from "./NetworkConnectivity.js";
+import { Platform } from "./Platform.js";
 import { Runtime, RuntimeError } from "./Runtime.js";
 import { RuntimePartition } from "./RuntimePartition.js";
-import { Runtimes } from "./Runtimes.js";
 import type { RuntimeOptions, RuntimeService, NetworkConnectivity, NetworkLinks } from "./index.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { EncryptionError, EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
@@ -166,13 +166,13 @@ export const closeRuntimeFixture = (value: object) => {
     return (state.closing = Effect.runPromise(Scope.close(state.scope, Exit.void)));
 };
 /** Test Layers supply the same service contract as native platform Layers. */
-export const asRuntimeLayer = (
+export const asPlatformLayer = (
     provider: (
         owner: string,
         namespace: string
     ) => RuntimeFixtureOptions & { cleanup?: () => void | Promise<void> }
 ) =>
-    Runtimes.layer(
+    Platform.layer(
         Layer.effect(
             Runtime,
             Effect.gen(function* () {

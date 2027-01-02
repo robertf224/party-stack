@@ -47,17 +47,33 @@ function implies(request: Filter | undefined, fulfilled: Filter | undefined): bo
     return false;
 }
 
+// A storage round-trip may omit optional properties that the request
+// included as undefined. Compare the actual sort, without normalizing
+// meaningful undefined operands in predicates or cursor values.
+function sameOrder(left: Query, right: Query) {
+    const a = left.orderBy ?? [],
+        b = right.orderBy ?? [];
+    return (
+        a.length === b.length &&
+        a.every((order, i) => {
+            const other = b[i]!;
+            return (
+                (order.direction ?? "asc") === (other.direction ?? "asc") &&
+                order.nulls === other.nulls &&
+                order.field.path.length === other.field.path.length &&
+                order.field.path.every((part, j) => part === other.field.path[j])
+            );
+        })
+    );
+}
+
 /** A windowed source can supply a wider prefix of the same ordered/filtered result. */
 export function coversSubset(request: CompiledSubset, fulfilled: CompiledSubset): boolean {
     if (request.objectType !== fulfilled.objectType) return false;
     const wanted = request.query ?? {},
         actual = fulfilled.query ?? {};
     if (!windowed(actual)) return implies(wanted.where, actual.where);
-    if (
-        !same(wanted.where, actual.where) ||
-        !same(wanted.orderBy ?? [], actual.orderBy ?? []) ||
-        !same(wanted.after, actual.after)
-    )
+    if (!same(wanted.where, actual.where) || !sameOrder(wanted, actual) || !same(wanted.after, actual.after))
         return false;
     const delta = (wanted.offset ?? 0) - (actual.offset ?? 0);
     if (delta < 0) return false;

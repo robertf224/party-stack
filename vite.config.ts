@@ -11,7 +11,10 @@ export default defineConfig({
         },
         tasks: {
             // Each package test runner also spawns workers; avoid oversubscribing shared CI runners.
-            test: { command: process.env.CI ? "vp run --concurrency-limit 2 -r test" : "vp run -r test" },
+            test: {
+                command: process.env.CI ? "vp run --concurrency-limit 2 -r test" : "vp run -r test",
+                ...(process.env.PARTY_STACK_TEST_POSTGRES_URL && { cache: false }),
+            },
             "check-versions": {
                 command: "syncpack lint",
                 // Only manifests and Syncpack configuration affect version consistency.

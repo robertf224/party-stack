@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { generateFiles } from "./generate.js";
 const execute = promisify(execFile);
 const directories: string[] = [];
 afterEach(async () => {
@@ -124,13 +125,16 @@ describe("standalone spec codegen", () => {
             [cli, "generate", "--ontology", "ontology.ts", "--outDir", "generated", "--namespace", "Example"],
             { cwd }
         );
-        const descriptors = await readFile(join(cwd, "generated/collections.ts"), "utf8");
-        expect(descriptors).toContain('import type { ExampleOntology } from "./types.js"');
-        expect(descriptors).toContain(
-            "export const { objects, cachedObjects } = ontologyCollections<ExampleOntology, typeof linkDefinitions>("
-        );
-        expect(descriptors).not.toContain('from "../ontology');
-        expect(descriptors).toContain('User: "id"');
+        expect(await readdir(join(cwd, "generated"))).not.toContain("collections.ts");
+        for (const name of ["../outside.ts", "live.ts", "types.ts"]) {
+            await expect(
+                generateFiles({
+                    ontology: join(cwd, "ontology.ts"),
+                    outDir: join(cwd, "generated"),
+                    liveFiles: () => ({ [name]: "bad" }),
+                })
+            ).rejects.toThrow("Invalid or reserved generated file name");
+        }
         const builder = await readFile(join(cwd, "generated/query.ts"), "utf8");
         expect(builder).toContain('import { queryBuilder } from "@party-stack/ontology/query"');
         expect(builder).toContain("export const query = queryBuilder<ExampleOntology>();");

@@ -1,11 +1,11 @@
-import { IR } from "@tanstack/db";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";
 import { diagnosticTargets } from "./diagnostics.js";
 import { QueryLoadStats } from "./Queries.js";
 import { QueryPills, nullOrderLabel, predicateText } from "./QueryPills.js";
-import { QueryPushdown, RequestedQuery } from "./QueryPushdown.js";
+import { QueryPushdown } from "./QueryPushdown.js";
+import { QueryDocumentView } from "./QueryView.js";
 import { demandId, diagnosticSpans, queryLoads } from "./replicationActivity.js";
 import { schemaLinkLabel, schemaRelationship } from "./schemaLayout.js";
 import { operationRows, spanSubtree, traceStatus } from "./traceTimeline.js";
@@ -60,35 +60,37 @@ const span = (id: string, startedAt: number, durationMs: number, parentId?: stri
     attributes: {},
 });
 
-test("pushdown inspection keeps unsupported intent and local work inside a labeled disclosure", () => {
+test("pushdown inspection distinguishes the requested query from its broader replica scan", () => {
     const demand = { objectType: "Note", query: {}, references: 1, watchers: 0, revision: 1, installed: 1 };
-    const request = {
-        objectType: "Note",
-        query: {},
-        exact: false,
-        requested: {
-            where: new IR.Func("eq", [
-                new IR.Func("lower", [new IR.PropRef(["title"])]),
-                new IR.Value("urgent"),
-            ]),
-            limit: 5,
+    const ir: OntologyIR = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
+    const native = createElement(QueryDocumentView, {
+        ir,
+        label: "Requested query",
+        query: {
+            select: [
+                {
+                    kind: "sub",
+                    value: {
+                        name: "notes",
+                        cardinality: "many",
+                        query: {
+                            from: { binding: "row", source: { objectType: "Note" } },
+                            where: compare("ilike", "title", "urgent%"),
+                            page: { limit: 5 },
+                            select: [{ kind: "field", value: { name: "id", expression: rowField("id") } }],
+                        },
+                    },
+                },
+            ],
         },
-    };
-    const markup = renderToStaticMarkup(
-        createElement(
-            "div",
-            null,
-            createElement(RequestedQuery, { request, demand }),
-            createElement(QueryPushdown, { demand, requests: [request] })
-        )
-    );
+    });
+    const markup = renderToStaticMarkup(createElement(QueryPushdown, { demand, native }));
     expect(markup).toContain('aria-label="Requested query"');
-    expect(markup).toContain("lower(");
+    expect(markup.replace(/<[^>]*>/g, "")).toContain("urgent%");
     expect(markup).toContain('class="ps-query-pushdown"');
     expect(markup).toContain(">Query path</span></summary>");
     expect(markup).toContain("Tab replica</h4>");
-    expect(markup).toContain("This tab filters the replica’s response");
-    expect(markup).toContain("This tab applies the query limit");
+    expect(markup).toContain("The replica maintains this scan");
     expect(markup).toContain("No recorded source load.");
 });
 
@@ -107,7 +109,6 @@ test("provider-independent plans annotate portable predicates and display native
                 revision: 1,
                 installed: 1,
             },
-            requests: [{ objectType: "Note", exact: false, filterExact: true, orderExact: false }],
             parentReplica: "Shared worker",
             load: {
                 id: 1,
@@ -139,7 +140,6 @@ test("provider-independent plans annotate portable predicates and display native
     expect(markup).not.toContain("ps-query-path");
     expect(markup.match(/<strong>Filter:<\/strong>/g)).toHaveLength(3);
     expect(markup).toContain("Live demand forwarded to the Shared worker replica.");
-    expect(markup).toContain("This tab sorts the replica’s response.");
     expect(markup).toContain("Example SQL provider");
     expect(markup).toContain('data-execution="candidate"');
     expect(markup).toContain('data-execution="source"');
@@ -154,7 +154,7 @@ test("provider-independent plans annotate portable predicates and display native
     expect(markup).not.toContain("Foundry");
 });
 
-test("exact source filtering does not imply source pagination or an incomplete tab filter was pushed down", () => {
+test("exact source filtering does not imply source pagination", () => {
     const query = {
         where: compare("eq", "id", "one"),
         limit: 2,
@@ -176,15 +176,14 @@ test("exact source filtering does not imply source pagination or an incomplete t
             rechecksFilter: true,
         },
     };
-    const render = (exact: boolean, pagination: "adapter" | "none" = "none") =>
+    const render = (pagination: "adapter" | "none" = "none") =>
         renderToStaticMarkup(
             createElement(QueryPushdown, {
                 demand,
-                requests: [{ objectType: "Note", exact, query }],
                 load: { ...load, pushdown: { ...load.pushdown, pagination } },
             })
         );
-    const normal = render(true);
+    const normal = render();
     expect(normal).toContain("Fully pushed down to Example provider.");
     expect(normal.match(/class="ps-query-step"/g)).toHaveLength(2);
     expect(normal).toMatch(/1<\/span>Tab replica<\/h4>[^]*?2<\/span>Example provider/);
@@ -192,12 +191,11 @@ test("exact source filtering does not imply source pagination or an incomplete t
     expect(normal).toContain("Pushed down</span>");
     expect(normal).not.toContain("adapter also checks");
     expect(normal).not.toContain("adapter filters");
-    expect(render(true, "adapter")).toContain("adapter applies the query limit or pagination");
-    expect(render(false)).toContain("this tab still evaluates the remaining conditions.");
+    expect(render("adapter")).toContain("adapter applies the query limit or pagination");
     const unsupported = renderToStaticMarkup(
         createElement(QueryPushdown, {
             demand,
-            requests: [],
+
             load: {
                 ...load,
                 pushdown: { ...load.pushdown, predicates: [{ path: [], execution: "adapter" }] },
@@ -223,7 +221,7 @@ test("coverage reuse is reported only with an engine-provided proof, not inferre
         renderToStaticMarkup(
             createElement(QueryPushdown, {
                 demand,
-                requests: [],
+
                 parentReplica: "Shared worker",
                 coveredBy,
             })
@@ -242,7 +240,7 @@ test("coverage reuse is reported only with an engine-provided proof, not inferre
     expect(reused).not.toContain("Coverage could not be determined");
     expect(reused).not.toContain("fully pushed down");
     const local = renderToStaticMarkup(
-        createElement(QueryPushdown, { demand, requests: [], coveredBy: { objectType: "Issue" } })
+        createElement(QueryPushdown, { demand, coveredBy: { objectType: "Issue" } })
     );
     expect(local.match(/class="ps-query-step"/g)).toHaveLength(2);
     expect(local).toContain("Satisfied by local coverage; no upstream request needed.");
@@ -264,7 +262,7 @@ test("coverage explanations distinguish exact queries, collections, and primary-
         renderToStaticMarkup(
             createElement(QueryPushdown, {
                 demand,
-                requests: [],
+
                 parentReplica: "Shared worker",
                 coveredBy: reason === "query" ? demand : { objectType: "User" },
                 coverageProof: {
@@ -330,7 +328,7 @@ test("refreshes retain the previous source plan and row counts in the fixed sour
     const markup = renderToStaticMarkup(
         createElement(QueryPushdown, {
             demand,
-            requests: [],
+
             parentReplica: "Shared worker",
             checking: true,
             previousLoad,

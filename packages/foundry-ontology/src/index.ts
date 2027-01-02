@@ -4,6 +4,12 @@ export type { FoundryOAuthConnectionOptions } from "./connectionOptions.js";
 export * from "./stagedWrites.js";
 
 export { makeFoundryServiceConnector } from "./serviceConnector.js";
-export { makeFoundryBackend, makeFoundryMetadataBackend, makeFoundryConnectionClient } from "./backend.js";
+export {
+    makeFoundryAdapter,
+    type FoundryAdapterOptions,
+    makeFoundryBackend,
+    makeFoundryMetadataBackend,
+    makeFoundryConnectionClient,
+} from "./backend.js";
 export { foundryPlatformOntology, makeFoundryPlatformBackend } from "./platform.js";
 export type { FoundryPlatformOntology } from "./platform.js";

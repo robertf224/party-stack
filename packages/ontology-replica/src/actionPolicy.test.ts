@@ -1,13 +1,18 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica as makePublicReplica } from "./service.js";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 
 const ir: OntologyIR = {
@@ -19,8 +24,8 @@ const ir: OntologyIR = {
         {
             name: "write",
             displayName: "Write",
-            logic: [],
-            parameters: [{ name: "value", displayName: "Value", type: o.string({}) }],
+
+            parameters: [{ name: "value", displayName: "Value", type: Type.string({}) }],
         },
     ],
 };
@@ -42,7 +47,7 @@ const backend = (
         sourceId: "test",
         supportsIdempotency: idempotent,
         applyAction,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         executeFunction: () => Effect.void,
     });
 
@@ -530,7 +535,7 @@ test.each(["snapshot", "delivery"] as const)(
                     yield* Effect.result(parent.syncOnce);
                     if (mode === "snapshot") yield* child.refreshParent(source);
                     else {
-                        const opened = yield* child.openParentDelivery(source);
+                        const opened = yield* child.openParentDelivery(testSessions(source));
                         yield* opened.subscription.frames.pipe(
                             Stream.takeUntil((frame) => frame.end),
                             Stream.runForEach((frame) => child.receiveDelivery(frame, opened.generation))
@@ -743,5 +748,78 @@ it.effect(
                 }
                 expect(yield* replica.outbox.entries).toEqual([]);
             }
+        })
+);
+
+it.effect(
+    "pending waits ignore unrelated commits and see a receipt committed between the status read and the wait",
+    () =>
+        Effect.gen(function* () {
+            const database = yield* Memory.make();
+            const loaded = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const resumed = yield* Deferred.make<void>();
+            let reads = 0;
+            let pause = false;
+            const replica = yield* makeReplica({
+                namespace: "point-wait",
+                ir,
+                startSync: false,
+                execute: () => Effect.void,
+                backend: backend(({ id }) =>
+                    Effect.succeed({ operationId: id, outcome: "committed" as const, affected: [] })
+                ),
+                tables: {
+                    ...database,
+                    read: (body) =>
+                        Effect.suspend(() => {
+                            let checked = false;
+                            return database
+                                .read((tx) =>
+                                    body({
+                                        ...tx,
+                                        get: (table, key) => {
+                                            if (
+                                                key === "one" &&
+                                                table.name ===
+                                                    JSON.stringify(["replica", "point-wait", "outbox"])
+                                            )
+                                                checked = true;
+                                            return tx.get(table, key);
+                                        },
+                                    })
+                                )
+                                .pipe(
+                                    Effect.tap(() => {
+                                        if (!checked) return Effect.void;
+                                        reads++;
+                                        if (!pause) return Deferred.succeed(loaded, undefined);
+                                        pause = false;
+                                        return Deferred.succeed(resumed, undefined).pipe(
+                                            Effect.andThen(Deferred.await(release))
+                                        );
+                                    })
+                                );
+                        }),
+                },
+            });
+            yield* replica.enqueue(invocation("one"));
+            const first = yield* Effect.forkScoped(replica.awaitAction("one"));
+            yield* Deferred.await(loaded);
+            const baseline = reads;
+            for (let i = 0; i < 8; i++) {
+                yield* replica.enqueue(invocation("other-" + i));
+                yield* TestClock.adjust(0);
+            }
+            expect(reads).toBe(baseline);
+            // Another subscriber to the same key has read the queued version,
+            // but has not yet begun waiting when the receipt commits.
+            pause = true;
+            const second = yield* Effect.forkScoped(replica.awaitAction("one"));
+            yield* Deferred.await(resumed);
+            yield* replica.syncOnce;
+            expect((yield* Fiber.join(first))?.operationId).toBe("one");
+            yield* Deferred.succeed(release, undefined);
+            expect((yield* Fiber.join(second))?.operationId).toBe("one");
         })
 );

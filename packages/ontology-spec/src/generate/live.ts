@@ -17,13 +17,15 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
     sourceFile.addImportDeclaration({
         moduleSpecifier: opts.ontologyRuntimeImportPath,
         namedImports: [
-            { name: "createLiveOntology" },
+            { name: "createOntologyReplica" },
+            { name: "makeOntologyReplica" },
+            { name: "ScopedOntologyReplicaOptions", isTypeOnly: true },
             {
-                name: "LiveOntologyFactoryOptions",
+                name: "OntologyReplicaFactoryOptions",
                 isTypeOnly: true,
             },
             {
-                name: "LiveOntology",
+                name: "OntologyReplica",
                 isTypeOnly: true,
             },
         ],
@@ -44,15 +46,24 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
         parameters: [
             {
                 name: "opts",
-                type: `LiveOntologyFactoryOptions<${opts.ontologyTypeName}Context>`,
+                type: `OntologyReplicaFactoryOptions<${opts.ontologyTypeName}Context>`,
             },
         ],
-        returnType: `Promise<LiveOntology<${opts.ontologyTypeName}>>`,
-        statements: `return createLiveOntology<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>({
+        returnType: `Promise<OntologyReplica<${opts.ontologyTypeName}>>`,
+        statements: `return createOntologyReplica<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>({
             ...opts,
             ir: ${ontologyImportName},
         });`,
     });
 
+    const factory = "make" + opts.outputFactoryName.replace(/^create/, "");
+    const scoped = `makeOntologyReplica<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>`;
+    sourceFile.addFunction({
+        name: factory,
+        isExported: true,
+        parameters: [{ name: "opts", type: `ScopedOntologyReplicaOptions<${opts.ontologyTypeName}Context>` }],
+        returnType: `ReturnType<typeof ${scoped}>`,
+        statements: `return ${scoped}({ ...opts, ir: ${ontologyImportName} });`,
+    });
     return sourceFile.getFullText().trim();
 }

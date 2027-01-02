@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type as IRType } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
@@ -8,9 +8,9 @@ import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi, afterEach } from "vite-plus/test";
 import { makeConnectServer } from "../server/index.js";
 import { connectOntology } from "../spec/index.js";
+import { makeConnectBackend } from "./backend.js";
 import { connectError } from "./errors.js";
 import { makeOAuthAuthority, type ConnectOAuthService } from "./oauthAuthority.js";
-import { makeConnectStore } from "./store.js";
 
 const run = Effect.runPromise;
 const scopes: Scope.Closeable[] = [];
@@ -32,10 +32,10 @@ async function fixture(extended = false) {
     if (extended) {
         ir.objectTypes
             .find((object) => object.name === "OAuthConnection")!
-            .properties.push({ name: "project", displayName: "Project", type: o.string({}) } as never);
+            .properties.push({ name: "project", displayName: "Project", type: IRType.string({}) } as never);
         ir.objectTypes
             .find((object) => object.name === "OAuthAuthorizationAttempt")!
-            .properties.push({ name: "project", displayName: "Project", type: o.string({}) } as never);
+            .properties.push({ name: "project", displayName: "Project", type: IRType.string({}) } as never);
     }
     const scope = Effect.runSync(Scope.make());
     scopes.push(scope);
@@ -46,24 +46,6 @@ async function fixture(extended = false) {
         )
     );
     const tables = runtime.tables;
-    const store = await run(Scope.provide(makeConnectStore({ runtime, namespace: "connect", ir }), scope));
-    await run(
-        store.put("ServiceInstance", {
-            id: "serviceInstance",
-            title: "Example",
-            service: "example",
-            instanceUrl: "https://example.com",
-        })
-    );
-    await run(
-        store.put("OAuthApplication", {
-            id: "application",
-            title: "Example",
-            serviceInstance: "serviceInstance",
-            clientId: "app",
-            flow: "authorization-code",
-        })
-    );
     const exchange = vi.fn(() =>
         Effect.succeed({
             accessToken: "access",
@@ -89,15 +71,37 @@ async function fixture(extended = false) {
         refresh,
         clientCredentials: Effect.succeed({ accessToken: "service-access", userId: "service" }),
     };
-    const connect = await run(
-        makeOAuthAuthority({
-            store,
-            values,
-            oauth: () => Effect.succeed(oauth),
-            connectionProperties: extended
-                ? (attempt) =>
-                      Effect.succeed({ project: (attempt as unknown as { project: string }).project })
-                : undefined,
+    const { store, connect } = await run(
+        Scope.provide(
+            makeConnectBackend({
+                runtime,
+                namespace: "connect",
+                ir,
+                values,
+                oauth: () => Effect.succeed(oauth),
+                connectionProperties: extended
+                    ? (attempt) =>
+                          Effect.succeed({ project: (attempt as unknown as { project: string }).project })
+                    : undefined,
+            }),
+            scope
+        )
+    );
+    await run(
+        store.put("ServiceInstance", {
+            id: "serviceInstance",
+            title: "Example",
+            service: "example",
+            instanceUrl: "https://example.com",
+        })
+    );
+    await run(
+        store.put("OAuthApplication", {
+            id: "application",
+            title: "Example",
+            serviceInstance: "serviceInstance",
+            clientId: "app",
+            flow: "authorization-code",
         })
     );
     const begin = (connectionId?: string) =>

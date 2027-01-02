@@ -52,7 +52,13 @@ try {
                     }
         }).observe(document.querySelector(".notes-app"), { subtree: true, childList: true });
     });
-    for (const title of ["Project notes", "Things worth making", "Project notes", "Things worth making"]) {
+    await page.getByRole("link", { name: "Personal", exact: true }).click();
+    for (const title of [
+        "A slower weekend",
+        "A little room for everything",
+        "A slower weekend",
+        "A little room for everything",
+    ]) {
         await page
             .getByRole("option", { name: new RegExp(`^${title} `) })
             .first()
@@ -70,7 +76,7 @@ try {
             title
         );
         console.log(`${title}: ${duration}ms from click to editor`);
-        if (title === "Project notes" && !(await page.evaluate(() => window.notesNavigation.firstRead))) {
+        if (title === "A slower weekend" && !(await page.evaluate(() => window.notesNavigation.firstRead))) {
             // Record warm navigation separately. A new route-owned fragment can
             // initialize asynchronously even when its source row is cached.
             await page.evaluate(() => {
@@ -80,7 +86,7 @@ try {
             });
         }
     }
-    for (const name of ["Work", "Personal", "Notes", "Work", "Notes"])
+    for (const name of ["Work", "Personal", "Notes", "Work"])
         await page.getByRole("link", { name, exact: true }).click();
     await page
         .getByRole("option", { name: /^Project notes / })

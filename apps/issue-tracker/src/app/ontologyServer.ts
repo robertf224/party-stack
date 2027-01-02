@@ -1,18 +1,17 @@
 import { makeBetterAuthServiceConnector } from "@party-stack/better-auth";
 import { makeConnectManager, connectDeviceRoute, toWebEgress } from "@party-stack/connect";
 import { makeFoundryServiceConnector } from "@party-stack/foundry-ontology";
-import { makeFoundryBackend } from "@party-stack/foundry-ontology";
-import { createFoundryUsersIntegration } from "@party-stack/foundry-ontology/users";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpBackend } from "@party-stack/ontology-server/rpc/http";
-import { Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
+import { Runtime, RuntimePartition, Platform } from "@party-stack/runtime";
 import { make as makeWebRuntime } from "@party-stack/web-runtime";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import ontology from "../ontology/ontology";
-import { foundryUserToUser } from "../ontology/user";
 import { authClient } from "./auth";
+import { openFoundryTracker } from "./foundry";
 import { migrateTrackerConnections } from "./migrateConnect";
 import {
     FOUNDRY_URL,
@@ -53,8 +52,8 @@ const unknown = () =>
 
 /** One worker serves Connect and both issue backends. Credentials stay beside the adapters. */
 export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* () {
-    const runtimes = yield* Runtimes;
-    const runtime = yield* runtimes.acquire({ owner: "installation", namespace: "issue-tracker-services" });
+    const platform = yield* Platform;
+    const runtime = yield* platform.acquire({ owner: "installation", namespace: "issue-tracker-services" });
     const authority = yield* makeConnectManager({
         namespace: "issue-tracker-connect",
         services: [
@@ -92,63 +91,62 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* migrateTrackerConnections({
-        runtimes,
+        platform,
         store: authority.store,
         values: authority.values,
         tables: runtime.tables,
     }).pipe(Effect.scoped);
     yield* runtime.scheduler.start;
     const connections = authority.connections;
-    const users = createFoundryUsersIntegration({ objectType: "User", lens: foundryUserToUser });
+    const localReplicas = yield* makeReplicaHost({
+        resolve: {
+            "issues/:connectionType/:connectionId": Effect.fnUntraced(function* (
+                params: Readonly<Record<string, string>>
+            ) {
+                const selection = yield* Schema.decodeUnknownEffect(Selection)({
+                    objectType: params.connectionType,
+                    id: params.connectionId,
+                }).pipe(Effect.mapError(unknown));
+                const access = yield* connections.acquire(selection);
+                const userId = access.userId;
+                const context = { user: userId };
+                const foundry = access.serviceInstance.service === "foundry";
+                const web = yield* toWebEgress(access.egress);
+                const backend = foundry
+                    ? yield* openFoundryTracker({
+                          baseUrl: access.serviceInstance.instanceUrl,
+                          ontologyId: FOUNDRY_ONTOLOGY_RID,
+                          egress: access.egress,
+                          context,
+                      }).pipe(Effect.provideService(Platform, platform))
+                    : yield* makeOntologyHttpBackend({
+                          url: new URL("/api/remote-ontology/rpc", access.serviceInstance.instanceUrl).href,
+                      }).pipe(
+                          Effect.provide(FetchHttpClient.layer),
+                          Effect.provideService(FetchHttpClient.Fetch, web.fetch)
+                      );
+                return {
+                    definition: { kind: "static" as const, ir: ontology },
+                    context,
+                    backend,
+                    // Preserve the existing persistent cache addresses during this API migration.
+                    namespace: foundry
+                        ? `${encodeURIComponent(FOUNDRY_INSTALLATION_ID)}:${encodeURIComponent(FOUNDRY_ONTOLOGY_RID)}`
+                        : "issue-tracker-sqlite:issue-tracker",
+                    authentication: access.authentication,
+                    outbox: trackerWrites.outbox,
+                    demand: { idleRetentionMs: 5_000 },
+                };
+            }),
+        },
+    });
     return yield* makeOntologyServer({
         enableRealtime: true,
         routes: {
             connect: {
                 ...connectDeviceRoute(authority),
             },
-            "issues/:connectionType/:connectionId": {
-                dangerouslyAllowInternalAccess: true,
-                open: Effect.fnUntraced(function* (params: Readonly<Record<string, string>>) {
-                    const selection = yield* Schema.decodeUnknownEffect(Selection)({
-                        objectType: params.connectionType,
-                        id: params.connectionId,
-                    }).pipe(Effect.mapError(unknown));
-                    const access = yield* connections.acquire(selection);
-                    const userId = access.userId;
-                    const context = { userId };
-                    const foundry = access.serviceInstance.service === "foundry";
-                    const web = yield* toWebEgress(access.egress);
-                    const backend = foundry
-                        ? yield* makeFoundryBackend({
-                              baseUrl: access.serviceInstance.instanceUrl,
-                              ontologyId: FOUNDRY_ONTOLOGY_RID,
-                              egress: access.egress,
-                              ir: ontology,
-                              context,
-                              users,
-                          })
-                        : yield* makeOntologyHttpBackend({
-                              url: new URL("/api/remote-ontology/rpc", access.serviceInstance.instanceUrl)
-                                  .href,
-                          }).pipe(
-                              Effect.provide(FetchHttpClient.layer),
-                              Effect.provideService(FetchHttpClient.Fetch, web.fetch)
-                          );
-                    return {
-                        kind: "replica" as const,
-                        definition: { kind: "static" as const, ir: ontology },
-                        context,
-                        backend,
-                        // Preserve the existing persistent cache addresses during this API migration.
-                        namespace: foundry
-                            ? `${encodeURIComponent(FOUNDRY_INSTALLATION_ID)}:${encodeURIComponent(FOUNDRY_ONTOLOGY_RID)}`
-                            : "issue-tracker-sqlite:issue-tracker",
-                        authentication: access.authentication,
-                        outbox: trackerWrites.outbox,
-                        demand: { idleRetentionMs: 5_000 },
-                    };
-                }),
-            },
         },
+        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
     });
 });

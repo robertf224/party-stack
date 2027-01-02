@@ -8,6 +8,11 @@ export default defineLibraryConfig(
         run: {
             tasks: {
                 test: { command: "vp test --project unit" },
+                "bench:profile": {
+                    command: "node benchmarks/layout.mjs",
+                    dependsOn: ["build"],
+                    cache: false,
+                },
                 "bench:browser": { command: "vp test bench --project browser", dependsOn: ["build"] },
                 "test:browser": { command: "vp test --project browser", dependsOn: ["build"] },
             },

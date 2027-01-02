@@ -1,5 +1,5 @@
 /** Shared backend conformance program; also usable by additional driver implementations. */
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Result } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { overlay, loadVisible, getVisible, putVisible, deleteVisible } from "../overlay/index.js";
 import { applyQuery } from "../query/evaluate.js";
@@ -16,8 +16,83 @@ interface Task {
     rank: number;
     email: string;
 }
+const runChangeTokenContract = Effect.fnUntraced(function* (tables: TablesService) {
+    if (!tables.changeToken) return;
+    const rows = Table.make<number>({ name: "change-token" });
+    const alias = Table.make<number>({ name: rows.name });
+    yield* tables.put(rows, "a", 1);
+    const start = yield* tables.transaction((tx) => tx.changeToken!(rows));
+    if (start === undefined) return;
+    const check = tables.changeToken(alias);
+    assert((yield* check) === start, "A read changed the token.");
+    yield* tables.put(Table.make({ name: "unrelated" }), "a", 2);
+    assert((yield* check) === start, "A different table changed the token.");
+    const failed = yield* Effect.result(
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* tx.put(alias, "a", 2);
+                assert(
+                    (yield* tx.changeToken!(rows)) !== start,
+                    "A writable transaction missed its own update."
+                );
+                return yield* Effect.fail("abort");
+            })
+        )
+    );
+    assert(
+        Result.isFailure(failed) &&
+            failed.failure === "abort" &&
+            (yield* check) === start &&
+            (yield* tables.get(rows, "a")) === 1,
+        "Rollback must restore rows and token together."
+    );
+    let previous = start;
+    for (const change of [
+        tables.put(alias, "a", 2),
+        tables.insert(alias, "b", 3).pipe(Effect.asVoid),
+        tables.delete(alias, "a"),
+        tables.putMany(alias, [
+            { key: "c", value: 4 },
+            { key: "d", value: 5 },
+        ]),
+        tables.transaction((tx) =>
+            tx.deleteMany ? tx.deleteMany(alias, ["b", "c"]) : tx.delete(alias, "b")
+        ),
+        tables.clear(alias),
+    ]) {
+        yield* change;
+        const current = yield* check;
+        if (current === undefined || current === previous)
+            throw new Error("A write did not invalidate its table token.");
+        previous = current;
+    }
+    assert(
+        (yield* tables.read((tx) => tx.indexes(rows))).length === 0,
+        "The token leaked into user indexes."
+    );
+});
+
 export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
+    const tailRows = Table.make<{ id: string; note: string }>({ name: "tail-keys", keyField: "id" });
+    const tail: Query = { orderBy: [{ field: field("id"), direction: "desc" }], limit: 1 };
+    assert(!(yield* tables.query(tailRows, tail)).length, "An empty table has no tail.");
+    const tailKeys = ["💛", "z", "\0", "é", ""];
+    yield* tables.putMany(
+        tailRows,
+        tailKeys.map((id) => ({ key: id, value: { id, note: "test" } }))
+    );
+    assert((yield* tables.query(tailRows, tail))[0]?.key === "💛", "The tail uses portable key ordering.");
+    assert(
+        (yield* tables.query(tailRows, { ...tail, offset: 1 }))[0]?.key === "é",
+        "An offset must skip the tail."
+    );
+    yield* tables.delete(tailRows, "💛");
+    assert(
+        (yield* tables.query(tailRows, tail))[0]?.key === "é",
+        "Deleting the tail invalidates the maximum."
+    );
     const keyRows = Table.make<number>({ name: "primary-key-pages" });
+    assert((yield* tables.lastKey(keyRows)) === undefined, "A new table has no key boundary.");
     const unorderedKeys = [
         3,
         -2,
@@ -34,6 +109,10 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
         unorderedKeys.map((key, value) => ({ key, value }))
     );
     const orderedKeys = applyQuery(unorderedKeys.map((key) => ({ key, value: 0 }))).map((row) => row.key);
+    assert(
+        (yield* tables.lastKey(keyRows)) === orderedKeys.at(-1),
+        "The key boundary must agree with portable order."
+    );
     const pagedKeys: typeof orderedKeys = [];
     yield* tables.read((tx) =>
         Effect.gen(function* () {
@@ -78,6 +157,10 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
     assert(
         Exit.isFailure(yield* Effect.exit(tables.keys(wrongKeyVersion, { limit: 1 }))),
         "Key enumeration validates the table version"
+    );
+    assert(
+        Exit.isFailure(yield* Effect.exit(tables.lastKey(wrongKeyVersion))),
+        "Reading the last key validates the table version."
     );
     const escapedKeyTransaction = yield* tables.read((tx) => Effect.succeed(tx));
     assert(
@@ -725,8 +808,11 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
         })
     );
     yield* runIndexRemovalContract(tables);
+    yield* runChangeTokenContract(tables);
 });
 
 export { runIndexRemovalContract } from "./indexes.js";
 export { runOntologyContract } from "./ontology.js";
 export { runBlobContract } from "./blobs.js";
+export { runRenameContract } from "./rename.js";
+export * as notesUpgradeFixture from "./notes.js";

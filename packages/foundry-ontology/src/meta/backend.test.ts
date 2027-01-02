@@ -1,6 +1,7 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { pull } from "@party-stack/ontology-backend/meta";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { eq, field, inArray } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
@@ -25,7 +26,7 @@ beforeEach(() => {
     mocks.values.mockResolvedValue([]);
 });
 
-test("pull declares the known Foundry current-user context without an app transform", async () => {
+test("pull declares the known Foundry current user without an app transform", async () => {
     const result = await Effect.runPromise(
         pull(backend(), {
             objectTypeNames: [],
@@ -33,10 +34,8 @@ test("pull declares the known Foundry current-user context without an app transf
             functionNames: [],
         })
     );
-    expect(result.context).toEqual({
-        type: o.struct({ fields: [{ name: "userId", displayName: "User ID", type: o.string({}) }] }),
-        partition: [["userId"]],
-    });
+    expect(result.user).toEqual(Type.string({}));
+    expect(result.context).toBeUndefined();
 });
 
 test.each([
@@ -72,17 +71,15 @@ test("malformed metadata identities are nonretryable response failures", async (
 });
 
 function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
-    return backend()
-        .loadSubset(subset)
-        .pipe(
-            Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
-            Effect.map((result) => result.snapshot)
-        );
+    return readObjects(backend(), subset).pipe(
+        Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
+        Effect.map((result) => result.snapshot)
+    );
 }
 
 test("an empty name selection does not certify an empty complete metadata collection", async () => {
     const requested = objectSubset("ObjectType", { where: inArray(field("name"), []) });
-    const snapshot = await Effect.runPromise(backend().loadSubset(requested));
+    const snapshot = await Effect.runPromise(readObjects(backend(), requested));
     expect(snapshot.fulfilledSubset).toEqual(requested);
     expect(snapshot.rows).toEqual([]);
     expect(mocks.load).not.toHaveBeenCalled();

@@ -1,5 +1,7 @@
-import { applyLensToObject, o } from "@party-stack/ontology";
+import { compileLens, projectFields } from "@party-stack/ontology";
 import {
+    readObjects,
+    objectExecutor,
     makeOntologyBackend,
     BackendError,
     type OntologyBackendService,
@@ -15,12 +17,7 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
     const project = Object.fromEntries(
         ir.objectTypes.map((object) => [
             object.name,
-            (row: Record<string, unknown>) =>
-                applyLensToObject(row, {
-                    operations: [
-                        o.LensOp.select({ properties: object.properties.map((property) => property.name) }),
-                    ],
-                }),
+            compileLens(projectFields(...object.properties.map((p) => p.name))).read,
         ])
     );
     const rejected = () =>
@@ -37,10 +34,10 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request).pipe(Effect.mapError(rejected));
-                const snapshot = yield* backend.loadSubset(request);
+                const snapshot = yield* readObjects(backend, request);
                 return {
                     ...snapshot,
                     rows: snapshot.rows.map((row) => ({
@@ -48,7 +45,8 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
                         value: project[subset.objectType]!(row.value),
                     })),
                 };
-            }),
+            })
+        ),
         applyAction: (invocation) =>
             call(
                 ir.actionTypes.some((action) => action.name === invocation.name),
@@ -60,6 +58,10 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
                 backend.executeFunction(name, parameters)
             ),
         changes: backend.changes && {
+            // Project each commit in place. Keep the upstream replay guarantee and never
+            // advertise a private type or turn a scoped feed into full coverage.
+            mode: backend.changes.mode,
+            objectTypes: backend.changes.objectTypes?.filter((type) => Object.hasOwn(project, type)),
             pull: (request) =>
                 Effect.map(backend.changes!.pull(request), (page) => ({
                     ...page,

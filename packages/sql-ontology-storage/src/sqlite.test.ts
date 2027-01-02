@@ -3,10 +3,11 @@ import { layer as sqliteLayer } from "@effect/sql-sqlite-node/SqliteClient";
 import { byteChunks } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Context, Effect, Exit, Stream } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, test } from "vitest";
 import { makeBytes } from "./sqlite-bytes.js";
-import { layer, makeStorage, type SQLiteDatabase } from "./sqlite.js";
+import { layer, makeClient, makeStorage, type SQLiteDatabase } from "./sqlite.js";
 import { make } from "./tables.js";
 
 test("storage composes with an Effect-owned SQLite client and carries its namespace", async () => {
@@ -164,6 +165,51 @@ test("SQLite byte IO streams large objects through bounded BLOB rows", async () 
                     (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM party_blob_chunks`)[0]?.count
                 ).toBe(0);
             }).pipe(Effect.provide(layer(database)))
+        );
+    } finally {
+        db.close();
+    }
+});
+
+test("statement reuse is bounded per connection and respects unprepared execution", async () => {
+    const db = new DatabaseSync(":memory:");
+    let prepared = 0;
+    const adapter: SQLiteDatabase = {
+        exec: (q) => db.exec(q),
+        prepare: (q) => {
+            prepared++;
+            return db.prepare(q) as unknown as ReturnType<SQLiteDatabase["prepare"]>;
+        },
+    };
+    try {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const sql = yield* makeClient(adapter, { statementCacheSize: 2 });
+                    const query = "SELECT ? AS item";
+                    const item = (n: number) => sql.unsafe<{ item: number }>(query, [n]);
+                    expect((yield* item(1))[0]?.item).toBe(1);
+                    expect(yield* item(2).values).toEqual([[2]]);
+                    expect((yield* item(3))[0]?.item).toBe(3);
+                    expect(prepared).toBe(1);
+                    expect(yield* item(4).valuesUnprepared).toEqual([[4]]);
+                    expect((yield* item(5).unprepared)[0]?.item).toBe(5);
+                    expect(prepared).toBe(3);
+                    yield* sql.unsafe("SELECT 1");
+                    yield* item(6);
+                    yield* sql.unsafe("SELECT 2");
+                    yield* item(7);
+                    expect(prepared).toBe(5);
+                    yield* sql.unsafe("SELECT 1");
+                    expect(prepared).toBe(6);
+                    const other = yield* makeClient(adapter, { statementCacheSize: 2 });
+                    yield* other.unsafe(query, [1]);
+                    expect(prepared).toBe(7);
+                    expect(yield* Effect.isFailure(makeClient(adapter, { statementCacheSize: -1 }))).toBe(
+                        true
+                    );
+                })
+            ).pipe(Effect.provide(Reactivity.layer))
         );
     } finally {
         db.close();

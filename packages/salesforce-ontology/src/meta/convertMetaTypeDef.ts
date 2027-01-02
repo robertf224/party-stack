@@ -1,4 +1,5 @@
-import type { StringConstraint, TypeDef } from "@party-stack/ontology-spec";
+import { stringChoices } from "@party-stack/ontology-spec";
+import type { StringTypeDef, TypeDef } from "@party-stack/ontology-spec";
 import type {
     SalesforceFieldDescribe,
     SalesforcePicklistValue,
@@ -20,19 +21,14 @@ function asPicklistValues(
 
 function picklistConstraint(
     values: SalesforceFieldDescribe["picklistValues"] | null | undefined
-): StringConstraint | undefined {
+): StringTypeDef | undefined {
     const options = asPicklistValues(values)
         .filter((value) => value.active)
         .map((value) => ({
             value: value.value,
             label: value.label ?? undefined,
         }));
-    return options.length > 0
-        ? {
-              kind: "enum",
-              value: { options },
-          }
-        : undefined;
+    return options.length > 0 ? stringChoices(options) : undefined;
 }
 
 /**
@@ -68,14 +64,14 @@ function convertSalesforceSoapType(field: SalesforceFieldDescribe): TypeDef {
                     value: {
                         elementType: {
                             kind: "string",
-                            value: { constraint },
+                            value: constraint ?? {},
                         },
                     },
                 };
             }
             return {
                 kind: "string",
-                value: { constraint },
+                value: constraint ?? {},
             };
         }
         case "boolean":
@@ -168,7 +164,7 @@ export function convertSalesforceInvocableParameterType(
                 baseType = {
                     kind: "string",
                     value: {
-                        constraint: picklistConstraint(parameter.picklistValues),
+                        ...picklistConstraint(parameter.picklistValues),
                     },
                 };
                 break;

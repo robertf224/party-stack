@@ -1,7 +1,8 @@
-import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
+import { booleanValue, equalValues, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
 import {
     getAtPath,
-    setAtPath,
+    moduleInput,
+    patchAtPath,
     resolveType,
     getActionTargetType,
     unwrapType,
@@ -12,21 +13,27 @@ import {
     resolveLookupReference,
     certain,
 } from "@party-stack/ontology-spec/utils";
-import { eq, field } from "@party-stack/ontology-storage";
+import { eq, field, withObjectSources } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { BackendError } from "./errors.js";
+import { BackendError, schemaValidationIssues } from "./errors.js";
+import { CurrentInvocation } from "./invocation.js";
 import { executeQuery } from "./query.js";
+import { actionGrants, actionReferenceIssues } from "./references.js";
 import type { ActionRequest } from "./index.js";
 import type { OwnedReadTransaction, OwnedTransaction } from "./owned.js";
 import type {
+    ActionTypeDef,
     Expression,
     OntologyIR,
+    OntologyReference,
     ObjectTypeDef,
+    ObjectEdit,
     TypeDef,
     QueryDocument,
 } from "@party-stack/ontology-spec";
+import type { CompiledEffectSchemas } from "@party-stack/ontology-spec/effect";
 import type { LookupScope, Uncertain } from "@party-stack/ontology-spec/utils";
 import type { Key } from "@party-stack/ontology-storage";
 
@@ -49,6 +56,8 @@ export interface ActionExecutionOptions {
     readonly context?: Record<string, unknown>;
     readonly mutators?: ActionMutatorRegistry;
     readonly resolveOnly?: boolean;
+    /** Speculative allocations are stable for replay, but cannot name a committed instance. */
+    readonly prediction?: boolean;
 }
 const failure = (message: string, kind: BackendError["kind"] = "InvalidRequest", cause?: unknown) =>
     new BackendError({ operation: "action.execute", kind, retryable: false, message, cause });
@@ -79,6 +88,28 @@ class Loaded {
         readonly value: Record<string, unknown>
     ) {}
 }
+// A map introduces a lexical binding and an allocation coordinate. Use the
+// item index, not the value, since identical items still get separate instances.
+interface Local {
+    readonly parent?: Local;
+    readonly lookup: LookupScope;
+    readonly binding: string;
+    readonly source: Expression;
+    readonly item: unknown;
+    readonly index: number;
+}
+interface Allocation {
+    readonly id: string;
+    readonly inputs: Record<string, unknown>;
+    readonly provider: unknown;
+    readonly items: readonly unknown[];
+    readonly exports: Map<string, OntologyReference>;
+}
+interface InstanceSite {
+    readonly signature: unknown;
+    readonly allocations: Map<string, Allocation>;
+}
+const invalidInstance = () => failure("Inconsistent module instance inputs.", "InvalidConfiguration");
 /** Internal partial-default evaluation; never part of the backend error contract. */
 class UnresolvedInput extends Schema.TaggedError<UnresolvedInput>()("UnresolvedActionInput", {
     parameter: Schema.String,
@@ -99,17 +130,20 @@ const keyOf = (value: unknown) =>
 /** Portable action expressions read only the supplied transaction. No collection, remote demand or runtime lifecycle. */
 export const actionExpressions = (options: {
     readonly ir: OntologyIR;
-    readonly tx: OwnedReadTransaction;
+    readonly tx: OwnedReadTransaction & Pick<OwnedTransaction, "subscribe" | "captureOntologyInputs">;
     readonly request: ActionRequest;
     readonly context?: Record<string, unknown>;
+    readonly prediction?: boolean;
     readonly resolveParameter?: (name: string) => Effect.Effect<unknown, BackendError>;
 }) => {
     const { ir, tx, request } = options;
     const action = ir.actionTypes.find((a) => a.name === request.name);
     const parameters: Record<string, unknown> = { ...request.parameters };
     const resolving = new Set<string>();
-    // Lookup types of MAP bindings, kept beside the value scope each MAP body creates.
-    const lookupScopes = new WeakMap<ReadonlyMap<string, unknown>, LookupScope>();
+    const grants = actionGrants(ir);
+    // Action-local only. Neither a replay seed nor another invocation can
+    // reopen a committed allocation by reusing the program's ordinal.
+    const instances = new Map<number, InstanceSite>();
     const object = (name: string) => {
         const type = ir.objectTypes.find((t) => t.name === name);
         return type
@@ -125,7 +159,7 @@ export const actionExpressions = (options: {
         if (resolving.has(name))
             return yield* failure(`Circular action parameter default for "${name}".`, "InvalidConfiguration");
         resolving.add(name);
-        return yield* raw(parameter.defaultValue, ["parameter", name], new Map()).pipe(
+        return yield* raw(parameter.defaultValue, ["parameter", name]).pipe(
             Effect.map(unwrapped),
             Effect.tap((value) =>
                 Effect.sync(() => {
@@ -135,10 +169,80 @@ export const actionExpressions = (options: {
             Effect.ensuring(Effect.sync(() => resolving.delete(name)))
         );
     });
+    const issue = Effect.fnUntraced(function* (ontology: string, id: string, inputs: unknown) {
+        const ref = { ontology, id };
+        if (!options.prediction) {
+            if (tx.captureOntologyInputs) yield* tx.captureOntologyInputs(ref, inputs);
+            else if (inputs !== undefined)
+                return yield* failure("Instance inputs require a hosted action.", "NotImplemented");
+        }
+        return grants?.create(ref) ?? ref;
+    });
+    const instantiate = Effect.fnUntraced(function* (
+        instance: number,
+        ontology: string,
+        inputs: Expression | undefined,
+        locals?: Local
+    ): Effect.fn.Return<OntologyReference, BackendError | UnresolvedInput> {
+        if (!Number.isSafeInteger(instance) || instance < 0 || inputs?.kind !== "struct")
+            return yield* invalidInstance();
+        const pin = moduleInput(ontology);
+        const { fields } = inputs.value;
+        const names = new Set(fields.map((f) => f.name));
+        if (names.size !== fields.length || !names.has(pin)) return yield* invalidInstance();
+
+        // Projections can be in different assignments or different maps.
+        // Only the pin's field name may vary. In particular, never substitute
+        // a different provider or implicitly zip two unrelated lists.
+        const maps = [];
+        const position = [];
+        const items = [];
+        for (let frame = locals; frame; frame = frame.parent) {
+            maps.push([frame.binding, frame.source]);
+            position.push(frame.index);
+            items.push(frame.item);
+        }
+        const signature = {
+            maps,
+            fields: fields.map((f) => (f.name === pin ? { name: null, value: f.value } : f)),
+        };
+        let site = instances.get(instance);
+        if (!site) {
+            site = { signature, allocations: new Map() };
+            instances.set(instance, site);
+        } else if (!equalValues(site.signature, signature)) return yield* invalidInstance();
+        const key = JSON.stringify(position);
+        let allocation = site.allocations.get(key);
+        if (!allocation) {
+            const path = ["instance", instance, ...position];
+            const result = unwrapped(yield* raw(inputs, path, locals)) as Record<string, unknown>;
+            const { [pin]: provider, ...values } = result;
+            if (provider == null) return yield* invalidInstance();
+            allocation = {
+                id: options.prediction
+                    ? "optimistic:" + JSON.stringify([request.id, path])
+                    : crypto.randomUUID(),
+                inputs: values,
+                provider,
+                items,
+                exports: new Map(),
+            };
+            site.allocations.set(key, allocation);
+        } else if (!equalValues(allocation.items, items)) return yield* invalidInstance();
+
+        const prior = allocation.exports.get(ontology);
+        if (prior) return prior;
+        const ref = yield* issue(ontology, allocation.id, {
+            ...allocation.inputs,
+            [pin]: allocation.provider,
+        });
+        allocation.exports.set(ontology, ref);
+        return ref;
+    });
     const raw = Effect.fnUntraced(function* (
         e: Expression,
         location: readonly (string | number)[],
-        locals: ReadonlyMap<string, unknown>
+        locals?: Local
     ): Effect.fn.Return<unknown, BackendError | UnresolvedInput> {
         const child = (node: Expression, segment: string) => raw(node, [...location, segment], locals);
         switch (e.kind) {
@@ -157,12 +261,14 @@ export const actionExpressions = (options: {
                     ? new Reference(type.value.objectType, value, isOptional)
                     : value;
             }
+            case "user":
+                return options.context?.user;
             case "contextReference":
                 return options.context?.[e.value.name];
             case "localReference":
-                if (!locals.has(e.value.name))
-                    return yield* failure(`Unknown expression binding "${e.value.name}".`);
-                return locals.get(e.value.name);
+                for (let frame = locals; frame; frame = frame.parent)
+                    if (frame.binding === e.value.name) return frame.item;
+                return yield* failure(`Unknown expression binding "${e.value.name}".`);
             case "getAt": {
                 const source = yield* child(e.value.source, "source");
                 if (source instanceof Reference)
@@ -176,7 +282,7 @@ export const actionExpressions = (options: {
                     ir,
                     e.value.reference,
                     action?.parameters,
-                    lookupScopes.get(locals)
+                    locals?.lookup
                 );
                 if (!reference)
                     return yield* failure(
@@ -188,7 +294,16 @@ export const actionExpressions = (options: {
                 const value = yield* tx.get(reference.objectType, key);
                 if (!value && !reference.optional)
                     return yield* failure(`Missing loaded "${reference.objectType}" object.`, "NotFound");
-                return value ? new Loaded(reference.objectType, value) : undefined;
+                if (!value) return undefined;
+                if (!grants) return new Loaded(reference.objectType, value);
+                const type = yield* object(reference.objectType);
+                grants.read(type.properties, value);
+                return new Loaded(
+                    reference.objectType,
+                    tx.captureOntologyInputs
+                        ? withObjectSources({ ir, objectType: type, object: value, key })
+                        : value
+                );
             }
             case "related": {
                 const source = yield* child(e.value.source, "source");
@@ -220,7 +335,15 @@ export const actionExpressions = (options: {
                         "To-one relationship returned multiple objects.",
                         "InvalidResponse"
                     );
-                return rows[0] ? new Loaded(target.name, rows[0].value) : undefined;
+                const row = rows[0];
+                if (!row) return undefined;
+                grants?.read(target.properties, row.value);
+                return new Loaded(
+                    target.name,
+                    grants && tx.captureOntologyInputs
+                        ? withObjectSources({ ir, objectType: target, object: row.value, key: row.key })
+                        : row.value
+                );
             }
             case "struct": {
                 const entries = [];
@@ -232,17 +355,52 @@ export const actionExpressions = (options: {
                 const source = yield* child(e.value.source, "source");
                 if (source === undefined) return undefined;
                 if (!Array.isArray(source)) return yield* failure("Map source must resolve to a list.");
-                const lookupScope = bindLookupScope(
-                    ir,
-                    e.value,
-                    action?.parameters,
-                    lookupScopes.get(locals)
+                const lookupScope = bindLookupScope(ir, e.value, action?.parameters, locals?.lookup);
+                return yield* Effect.forEach(source, (item, index) =>
+                    raw(e.value.body, [...location, "item", index], {
+                        parent: locals,
+                        lookup: lookupScope,
+                        binding: e.value.binding,
+                        source: e.value.source,
+                        item,
+                        index,
+                    })
                 );
-                return yield* Effect.forEach(source, (item, index) => {
-                    const scope = new Map([...locals, [e.value.binding, item]]);
-                    lookupScopes.set(scope, lookupScope);
-                    return raw(e.value.body, [...location, "item", index], scope);
-                });
+            }
+            case "subscribe": {
+                const definition = unwrapped(yield* child(e.value.expression, "definition"));
+                if (options.prediction)
+                    return { subscriptionId: "optimistic:" + JSON.stringify([request.id, location]) };
+                if (!tx.subscribe)
+                    return yield* failure("Subscriptions are unavailable in this action.", "NotImplemented");
+                return yield* tx.subscribe(definition);
+            }
+            case "deriveEgress": {
+                const slot = e.value.egress;
+                const invocation = yield* CurrentInvocation;
+                const issuers = invocation?.egressIssuers;
+                if (
+                    options.prediction ||
+                    !grants ||
+                    !issuers ||
+                    !Object.hasOwn(issuers, slot) ||
+                    !issuers[slot] ||
+                    (invocation?.egress && Object.hasOwn(invocation.egress, slot))
+                )
+                    return yield* failure("Egress approval is unavailable.", "Forbidden");
+                return grants.deriveEgress(slot, issuers[slot]);
+            }
+            case "createOntology": {
+                const { ontology, inputs, instance } = e.value;
+                if (instance !== undefined) return yield* instantiate(instance, ontology, inputs, locals);
+                const id = options.prediction
+                    ? "optimistic:" + JSON.stringify([request.id, location])
+                    : crypto.randomUUID();
+                return yield* issue(
+                    ontology,
+                    id,
+                    inputs ? unwrapped(yield* child(inputs, "inputs")) : undefined
+                );
             }
             case "uuid": {
                 if (!request.replay) return crypto.randomUUID();
@@ -278,6 +436,11 @@ export const actionExpressions = (options: {
             }
             case "exists":
                 return yield* failure("EXISTS is not supported in action expressions yet.", "NotImplemented");
+            case "metadata":
+                return yield* failure(
+                    "Attachment metadata requires a query or an attachment check.",
+                    "NotImplemented"
+                );
             case "count":
             case "sum":
             case "avg":
@@ -291,7 +454,7 @@ export const actionExpressions = (options: {
                 );
             default: {
                 const nodes =
-                    e.kind === "not" || e.kind === "length"
+                    "expression" in e.value
                         ? [e.value.expression]
                         : "expressions" in e.value
                           ? e.value.expressions
@@ -309,15 +472,15 @@ export const actionExpressions = (options: {
                     )
                         break;
                 }
-                const result = yield* scalar(() => evaluateOperator(e.kind, values));
+                const result = yield* scalar(() => evaluateOperator(e, values));
                 // All action inputs are concrete; uncertainty belongs to draft/query evaluation.
                 if (!result.certain) return yield* failure("Action expression depends on unavailable data.");
                 return result.value;
             }
         }
     });
-    const evaluate = (expression: Expression, location: readonly (string | number)[] = []) =>
-        raw(expression, location, new Map()).pipe(
+    const evaluate = (expression: Expression, location: readonly (string | number)[] = [], locals?: Local) =>
+        raw(expression, location, locals).pipe(
             Effect.map(unwrapped),
             Effect.catchTag("UnresolvedActionInput", (error) =>
                 Effect.fail(failure(`Missing action parameter "${error.parameter}".`))
@@ -326,6 +489,7 @@ export const actionExpressions = (options: {
         );
     return {
         evaluate,
+        grants,
         resolve: Effect.gen(function* () {
             if (!action) return yield* failure("Action is unavailable.", "NotFound");
             for (const parameter of action.parameters)
@@ -362,58 +526,134 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     const expressions = actionExpressions(options);
     const parameters = yield* expressions.resolve;
     if (options.resolveOnly) return { parameters, result: undefined };
-    for (const [index, step] of action.logic.entries()) {
-        let type: ObjectTypeDef | undefined;
-        let keys: Key[] = [];
-        if (step.kind === "createObject") type = ir.objectTypes.find((t) => t.name === step.value.objectType);
-        else {
-            const parameter = action.parameters.find((p) => p.name === step.value.object.name);
-            const target = parameter && getActionTargetType(ir, unwrapType(parameter.type).type);
-            type = target && ir.objectTypes.find((t) => t.name === target.objectType);
-            const value = parameters[step.value.object.name];
-            // A list target applies the step to each referenced object; an absent list changes nothing.
-            keys = target?.many
-                ? yield* Effect.forEach(Array.isArray(value) ? value : [], keyOf)
-                : [yield* keyOf(value)];
-        }
-        if (!type)
-            return yield* failure("Action logic references an unknown object type.", "InvalidConfiguration");
-        if (step.kind === "deleteObject") {
-            for (const key of keys) yield* tx.delete(type.name, key);
-            continue;
-        }
-        const changes = [];
-        for (const assignment of step.value.values) {
-            const value = yield* expressions.evaluate(assignment.value, [
-                "logic",
-                index,
-                ...assignment.property,
-            ]);
-            if (value === undefined) continue;
-            const target = targetType(ir, type, assignment.property);
-            changes.push({
-                path: assignment.property,
-                value:
-                    value === null && target && resolveType(ir, target).kind === "optional"
-                        ? undefined
-                        : value,
-            });
-        }
-        if (step.kind === "updateObject") for (const key of keys) yield* tx.patch(type.name, key, changes);
-        else {
-            let value: Record<string, unknown> = {};
-            for (const change of changes) value = setAtPath(value, change.path, change.value);
-            if (value[type.primaryKey] === undefined) {
-                const pk = type.properties.find((p) => p.name === type!.primaryKey);
-                if (!pk || unwrapValueType(ir, pk.type).kind !== "string") continue;
-                value[type.primaryKey] = `optimistic:${request.id}:${type.name}:${index}`;
+    expressions.grants?.read(action.parameters, parameters);
+    // A prediction can describe a remote or opaque action. Never use one
+    // to modify the authority, including during an atomic continuation.
+    // An explicitly supplied portable prediction (including an empty
+    // opt-out) replaces the local handler. A registered local predictor
+    // takes precedence over guessing from the authoritative edits.
+    const mutator = options.prediction && action.prediction ? undefined : options.mutators?.[request.name];
+    const program = options.prediction
+        ? (action.prediction ?? (mutator ? undefined : action.program))
+        : action.program;
+    let remaining = 100_000;
+    const executeEdits = Effect.fnUntraced(function* (
+        edits: readonly ObjectEdit[],
+        path: readonly (number | string)[],
+        locals?: Local
+    ): Effect.fn.Return<void, BackendError> {
+        for (const [index, step] of edits.entries()) {
+            if (--remaining < 0) return yield* failure("Atomic edit budget exceeded.");
+            if (step.kind === "forEach") {
+                const { source, binding, edits: body } = step.value;
+                const list = yield* expressions.evaluate(
+                    source,
+                    ["program", "edits", ...path, index, "source"],
+                    locals
+                );
+                if (list === undefined) continue;
+                if (!Array.isArray(list) || !body.length)
+                    return yield* failure("Expected a list and edits in forEach.");
+                const lookup = bindLookupScope(ir, step.value, action.parameters, locals?.lookup);
+                for (const [i, item] of list.entries()) {
+                    yield* executeEdits(body, [...path, index, "item", i], {
+                        binding,
+                        item,
+                        index: i,
+                        source,
+                        parent: locals,
+                        lookup,
+                    });
+                }
+                continue;
             }
-            const key = yield* keyOf(value[type.primaryKey]);
-            if (yield* tx.get(type.name, key)) return yield* failure("Object already exists.", "Conflict");
-            yield* tx.put(type.name, value);
+            if (step.kind === "if") {
+                // Use CASE's predicate semantics and evaluate it only once,
+                // even when an edit changes the object it reads.
+                const condition = yield* expressions.evaluate(
+                    step.value.condition,
+                    ["program", "edits", ...path, index, "condition"],
+                    locals
+                );
+                const branch = (yield* scalar(() => booleanValue(condition))) ? "then" : "else";
+                yield* executeEdits(step.value[branch], [...path, index, branch], locals);
+                continue;
+            }
+            let type: ObjectTypeDef | undefined;
+            let keys: Key[] = [];
+            if (step.kind === "createObject")
+                type = ir.objectTypes.find((t) => t.name === step.value.objectType);
+            else {
+                const parameter = action.parameters.find((p) => p.name === step.value.object.name);
+                const target = parameter && getActionTargetType(ir, unwrapType(parameter.type).type);
+                type = target && ir.objectTypes.find((t) => t.name === target.objectType);
+                const value = parameters[step.value.object.name];
+                // A list target applies the step to each referenced object; an absent list changes nothing.
+                keys = target?.many
+                    ? yield* Effect.forEach(Array.isArray(value) ? value : [], keyOf)
+                    : [yield* keyOf(value)];
+            }
+            if (!type)
+                return yield* failure(
+                    "Action program references an unknown object type.",
+                    "InvalidConfiguration"
+                );
+            if (step.kind === "deleteObject") {
+                for (const key of keys) yield* tx.delete(type.name, key);
+                continue;
+            }
+            const changes = [];
+            for (const assignment of step.value.values) {
+                const value = yield* expressions.evaluate(
+                    assignment.value,
+                    ["program", "edits", ...path, index, ...assignment.property],
+                    locals
+                );
+                if (value === undefined) continue;
+                const target = targetType(ir, type, assignment.property);
+                if (expressions.grants) {
+                    if (!target)
+                        return yield* failure("Invalid reference assignment path.", "InvalidConfiguration");
+                    for (const key of step.kind === "updateObject" ? keys : [undefined]) {
+                        // Read only when an assignment tries to retain an existing
+                        // grant. A multi-object edit cannot spend one approval twice.
+                        const previous =
+                            key === undefined
+                                ? undefined
+                                : Effect.map(tx.get(type.name, key), (row) =>
+                                      getAtPath(row, assignment.property)
+                                  );
+                        if (!(yield* expressions.grants.canWrite(target, value, previous)))
+                            return yield* failure("The action cannot assign this reference.", "Forbidden");
+                    }
+                }
+                changes.push({
+                    path: assignment.property,
+                    value:
+                        value === null && target && resolveType(ir, target).kind === "optional"
+                            ? undefined
+                            : value,
+                });
+            }
+            if (step.kind === "updateObject")
+                for (const key of keys) yield* tx.patch(type.name, key, changes);
+            else {
+                let value: Record<string, unknown> = {};
+                for (const change of changes) value = patchAtPath(value, change.path, change.value);
+                if (value[type.primaryKey] === undefined) {
+                    const pk = type.properties.find((p) => p.name === type!.primaryKey);
+                    if (!pk || unwrapValueType(ir, pk.type).kind !== "string") continue;
+                    const position = [...path, index].join(".");
+                    value[type.primaryKey] = `optimistic:${request.id}:${type.name}:${position}`;
+                }
+                const key = yield* keyOf(value[type.primaryKey]);
+                if (yield* tx.get(type.name, key))
+                    return yield* failure("Object already exists.", "Conflict");
+                yield* tx.put(type.name, value);
+            }
         }
-    }
-    const mutator = options.mutators?.[request.name];
+    });
+    if (program) yield* executeEdits(program.edits, []);
     const result = mutator
         ? yield* mutator(
               {
@@ -475,4 +715,69 @@ export const resolveReadActionParameters = Effect.fn("Action.resolveParameters")
         request: { id: "resolve", name: options.name, parameters: options.parameters },
         context: options.context,
     }).resolve;
+});
+
+/** Preflight cannot predict a default that reads the transaction or generates
+ * a fresh value. Supplied values still participate in every applicable check. */
+export function preflightInputs(fields: ActionTypeDef["parameters"], values: Record<string, unknown>) {
+    return fields
+        .filter((field) => !field.defaultValue || values[field.name] !== undefined)
+        .map((field) => field.name);
+}
+
+/** Check supplied values before using them in a lookup. Resolve defaults in
+ * the authorized snapshot and forward those same values to the handler. */
+export const validateActionSubmission = Effect.fnUntraced(function* (options: {
+    readonly ir: OntologyIR;
+    readonly action: ActionTypeDef;
+    readonly schemas: CompiledEffectSchemas;
+    readonly read: OwnedReadTransaction;
+    readonly context?: Record<string, unknown>;
+    readonly request: ActionRequest;
+}) {
+    const { ir, action, schemas, read, context, request } = options;
+    const decode = Schema.decodeUnknownEffect(
+        Schema.toEncoded(schemas.actionParameterSchemas[action.name]!),
+        {
+            onExcessProperty: "error",
+        }
+    );
+    const parse = (values: Record<string, unknown>) =>
+        decode(values).pipe(
+            Effect.mapError(
+                (error) =>
+                    new BackendError({
+                        operation: "applyAction",
+                        kind: "ValidationFailed",
+                        message: "Action parameters do not match their definition.",
+                        retryable: false,
+                        actionOutcome: "not-committed",
+                        issues: schemaValidationIssues(error),
+                    })
+            )
+        );
+    let parameters = yield* parse(request.parameters);
+    if (action.parameters.some((field) => field.defaultValue && parameters[field.name] === undefined)) {
+        const resolved = yield* actionExpressions({
+            ir,
+            tx: sharedReads(read),
+            request: { ...request, parameters },
+            context,
+        }).resolve;
+        parameters = yield* parse(resolved);
+    }
+    const issues = [
+        ...schemas.submissionIssues(action.name, parameters),
+        ...(yield* actionReferenceIssues(ir, action.parameters, parameters, read)),
+    ];
+    if (issues.length)
+        return yield* new BackendError({
+            operation: "applyAction",
+            kind: "ValidationFailed",
+            message: "Submission failed validation.",
+            retryable: false,
+            actionOutcome: "not-committed",
+            issues,
+        });
+    return parameters;
 });

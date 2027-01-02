@@ -1,7 +1,11 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { ActionReceiptSchema, BackendError } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    ActionReceiptSchema,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { evaluateQuery, field, inArray } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
@@ -22,12 +26,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 
 test("partial synthetic receipt identities survive restart and do not hide automation effects from readers", async () => {
@@ -58,7 +62,7 @@ test("partial synthetic receipt identities survive restart and do not hide autom
                             invocations++;
                             return receipt;
                         }),
-                    loadSubset: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.flatMap(compileObjectSubset(definition, request), (subset) =>
                             Effect.suspend(() => {
                                 requests.push(subset);
@@ -82,7 +86,8 @@ test("partial synthetic receipt identities survive restart and do not hide autom
                                             : [{ key: "mirror", value: { id: "mirror", count: 99 } }],
                                 });
                             })
-                        ),
+                        )
+                    ),
                     executeFunction: () => Effect.void,
                 });
                 const options = {
@@ -135,13 +140,14 @@ test("receipt targets read only changed identities and publish read-back with ov
                     name: "test",
                     sourceId: "test",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.sync(() => {
                                 requests.push(subset);
                                 return { rows: evaluateQuery(rows, subset.query), complete: true };
                             })
-                        ),
+                        )
+                    ),
                     applyAction: (invocation) =>
                         Effect.sync(() => {
                             rows = [{ key: "one", value: { id: "one", count: 2 } }, rows[1]!];
@@ -213,7 +219,7 @@ test("read-back failure retains the receipt across restart and never redispatche
                                 affected: [{ objectType: "Counter", keys: ["one"] }],
                             };
                         }),
-                    loadSubset: () =>
+                    execute: objectExecutor(() =>
                         phase === "offline"
                             ? Effect.fail(
                                   new BackendError({
@@ -226,7 +232,8 @@ test("read-back failure retains the receipt across restart and never redispatche
                             : Effect.succeed({
                                   complete: phase === "ready",
                                   rows: [{ key: "one", value: { id: "one", count: 2 } }],
-                              }),
+                              })
+                    ),
                     executeFunction: () => Effect.succeed(undefined),
                 });
                 const settings = {
@@ -277,13 +284,14 @@ test("a complete identity read-back can remove a deleted object without evicting
                     name: "test",
                     sourceId: "test",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.succeed({
                                 rows: evaluateQuery(deleted ? [rows[1]!] : rows, subset.query),
                                 complete: true,
                             })
-                        ),
+                        )
+                    ),
                     applyAction: (invocation) =>
                         Effect.sync(() => {
                             deleted = true;
@@ -331,7 +339,7 @@ test("restart confirms a saved receipt before active demand can publish the remo
                     name: "test",
                     sourceId: "restart-demand",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.suspend(() => {
                                 reads.push(subset);
@@ -349,7 +357,8 @@ test("restart confirms a saved receipt before active demand can publish the remo
                                           rows: [{ key: "one", value: { id: "one", count: remoteCount } }],
                                       });
                             })
-                        ),
+                        )
+                    ),
                     applyAction: (invocation) =>
                         Effect.sync(() => {
                             invocations++;
@@ -423,7 +432,7 @@ test.each([false, true])(
                         sourceId: "interrupted",
                         supportsIdempotency,
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                        execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                         applyAction: (invocation) =>
                             Effect.gen(function* () {
                                 calls++;
@@ -493,7 +502,7 @@ test("retry attempts advance once per submission, and acceptance never resets or
                         sourceId: "retry",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                        execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
                         applyAction: (invocation) =>
                             Effect.suspend(() => {
                                 calls++;
@@ -559,7 +568,7 @@ test("an unkeyed receipt reads back only what the replica holds, never whole unr
                                 affected: definition.objectTypes.map(({ name }) => ({ objectType: name })),
                             } satisfies ActionReceipt;
                         }),
-                    loadSubset: (request) =>
+                    execute: objectExecutor((request) =>
                         Effect.flatMap(compileObjectSubset(definition, request), (subset) =>
                             Effect.sync(() => {
                                 requests.push(subset);
@@ -569,7 +578,8 @@ test("an unkeyed receipt reads back only what the replica holds, never whole unr
                                         : [{ key: "big", value: { id: "big", count: 0 } }];
                                 return { rows: evaluateQuery(rows, subset.query), complete: true };
                             })
-                        ),
+                        )
+                    ),
                     executeFunction: () => Effect.void,
                 });
                 const replica = yield* makeReplica({

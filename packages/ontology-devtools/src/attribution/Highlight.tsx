@@ -15,7 +15,8 @@ export function ownerElements(owners: readonly DemandOwner[], root: ParentNode =
     const selected = new Set(candidates);
     return candidates.filter((element) => {
         for (let parent = element.parentElement; parent; parent = parent.parentElement)
-            if (selected.has(parent)) return false;
+            if (selected.has(parent) && parent.dataset.psDemandOwner === element.dataset.psDemandOwner)
+                return false;
         return true;
     });
 }

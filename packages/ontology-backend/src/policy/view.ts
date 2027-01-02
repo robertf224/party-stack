@@ -1,17 +1,19 @@
 import {
     resolveQuerySources,
     validatePolicy,
-    selectedProperty,
+    policyProperties,
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
-import { field as ref, eq, evaluateQuery, filterField } from "@party-stack/ontology-storage";
+import { field as ref, eq, evaluateQuery, fieldValues } from "@party-stack/ontology-storage";
+import { conjuncts } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "../index.js";
 import { queryExecutor } from "../query.js";
-import { authorizationPlans } from "./planner.js";
+import { requiredFields } from "../readFields.js";
+import { authorizationPlans, inheritedGrants } from "./planner.js";
 import type { OwnedReadTransaction } from "../owned.js";
 import type { QueryEntity, QueryReader } from "../query.js";
-import type { OntologyIR, Query, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Query as Scan, Key, Row } from "@party-stack/ontology-storage";
 
 export const denied = (operation: string) =>
@@ -24,68 +26,9 @@ export const denied = (operation: string) =>
     });
 const keyOf = (type: string, key: Key) => JSON.stringify([type, key]);
 
-export function policyProperties(ir: OntologyIR) {
-    const allowed = new Map<string, Set<string>>();
-    const guaranteed = new Map<string, Set<string>>();
-    type Scope = ReadonlyMap<string, Set<string>>;
-    function query(q: Query, parent: Scope) {
-        if (q.from.source.ontology) return;
-        const object = ir.objectTypes.find((t) => t.name === q.from.source.objectType);
-        if (!object) return;
-        const upper = allowed.get(object.name) ?? new Set<string>();
-        // Publish before descending: another binding of this type must extend
-        // the same set, rather than have its grants overwritten on return.
-        allowed.set(object.name, upper);
-        const scope = new Map([...parent, [q.from.binding, upper]]);
-        const always = new Set([object.primaryKey]);
-        upper.add(object.primaryKey);
-        function selections(items: readonly QuerySelection[], conditional: boolean) {
-            for (const item of items) {
-                if (item.kind === "sub") query(item.value.query, scope);
-                else if (item.kind === "selectCase") {
-                    for (const branch of item.value.branches) selections(branch.select, true);
-                    selections(item.value.else ?? [], true);
-                } else {
-                    const p = selectedProperty(item.value.expression);
-                    if (p) {
-                        scope.get(p.binding)?.add(p.property);
-                        // An ancestor field selected inside a child query is
-                        // conditional on that child having a matching row.
-                        if (!conditional && p.binding === q.from.binding) always.add(p.property);
-                    }
-                }
-            }
-        }
-        selections(q.select, false);
-        const existing = guaranteed.get(object.name);
-        guaranteed.set(object.name, existing ? new Set([...existing].filter((p) => always.has(p))) : always);
-    }
-    function roots(items: readonly QuerySelection[]) {
-        for (const item of items) {
-            if (item.kind === "sub") query(item.value.query, new Map());
-            else if (item.kind === "selectCase") {
-                item.value.branches.forEach((b) => roots(b.select));
-                roots(item.value.else ?? []);
-            }
-        }
-    }
-    if (ir.policy) roots(resolveQuerySources(ir, ir.policy.objects).select);
-    return { allowed, guaranteed };
-}
+export { policyProperties };
 function filterFields(query: Scan): Set<string> {
-    const result = new Set<string>();
-    // Every row field a filter reads, including inside `length`; literals read none.
-    const visit = (value: unknown): void => {
-        if (!value || typeof value !== "object") return;
-        const read = filterField(value);
-        if (read) {
-            result.add(read.path[0]!);
-            return;
-        }
-        if ("kind" in value && value.kind === "literal") return;
-        Object.values(value).forEach((v) => (Array.isArray(v) ? v.forEach(visit) : visit(v)));
-    };
-    visit(query.where);
+    const result = requiredFields(query.where);
     query.orderBy?.forEach((o) => result.add(o.field.path[0]!));
     return result;
 }
@@ -134,17 +77,36 @@ export function evaluatePolicyView(
               }
             : ir
     );
+    const keys = new Map(ir.objectTypes.map((type) => [type.name, type.primaryKey]));
     const readable = new WeakMap<object, Set<string>>();
     const loadSubset = Effect.fn("Policy.loadSubset")(function* (objectType: string, query: Scan = {}) {
         const guaranteed = properties.guaranteed.get(objectType);
         if (!guaranteed || [...filterFields(query)].some((f) => !guaranteed.has(f)))
             return yield* denied("loadSubset");
+        // Every field the union could grant is already available on
+        // every row. Forward this scan once, preserving the caller's window.
+        // Partial grants still need the general row-by-row union below.
+        const all = properties.unrestricted(objectType);
+        if (strategy === "rewrite" && all) {
+            const rows = yield* reader.loadSubset(objectType, query);
+            return rows.map(({ key, value }) => {
+                const visible = Object.fromEntries(Object.entries(value).filter(([p]) => all.has(p)));
+                readable.set(visible, all);
+                return { key, value: visible };
+            });
+        }
         const grants = new Map<string, { value: Record<string, unknown>; fields: Set<string>; key: Key }>();
         for (const document of documents) {
             const proposed =
                 strategy === "eager"
                     ? [document]
-                    : authorizationPlans(document, objectType, query, documents.length === 1);
+                    : authorizationPlans(
+                          document,
+                          objectType,
+                          query,
+                          documents.length === 1,
+                          keys.get(objectType)
+                      );
             // A physical caller predicate may use semantics the logical IR cannot
             // express yet. Keep the original plan rather than changing behavior.
             const plans = proposed.some(
@@ -194,6 +156,68 @@ export function evaluatePolicyView(
                 }),
         });
     });
+    // A key proves membership only in the snapshot that returned it. Never
+    // reuse this reader for a second query, a mutable action or remote reads.
+    const forSnapshotQuery = (visible: OntologyIR): QueryReader | undefined => {
+        if (strategy === "eager" || documents.length !== 1) return;
+        // Dynamic masks require value-by-value checks, even on a query that
+        // appears to select only static fields (lookups may visit other types).
+        for (const type of visible.objectTypes) {
+            const fields = properties.guaranteed.get(type.name);
+            if (!fields || type.properties.some((p) => !fields.has(p.name))) return;
+        }
+        const edges = inheritedGrants(documents[0]!, keys);
+        if (!edges.size) return;
+        const seen = new Map<string, Set<unknown>>();
+        for (const { parent } of edges.values()) seen.set(parent, new Set());
+        const prove = (type: string, query: Scan) => {
+            const edge = edges.get(type);
+            const fields = properties.guaranteed.get(type);
+            if (!edge || !query.where || !fields || [...filterFields(query)].some((f) => !fields.has(f)))
+                return;
+            const parents = seen.get(edge.parent)!;
+            if (!parents.size) return;
+            // Every possible key must be authorized. An OR, negation or
+            // an IN with a null cannot establish a restriction on this scan.
+            const covered = conjuncts(query.where).some((term) => {
+                const values = fieldValues(term, [edge.field]);
+                return values?.length && values.every((key) => parents.has(key));
+            });
+            if (!covered) return;
+            return {
+                field: edge.field,
+                mask: (rows: readonly Row<Record<string, unknown>>[]) =>
+                    rows
+                        .filter((row) => parents.has(row.value[edge.field]))
+                        .map((row) => ({
+                            key: row.key,
+                            value: Object.fromEntries(
+                                Object.entries(row.value).filter(([p]) => fields.has(p))
+                            ),
+                        })),
+            };
+        };
+        return {
+            ir: visible,
+            metadata: reader.metadata,
+            loadSubset: Effect.fnUntraced(function* (type, query = {}) {
+                const grant = prove(type, query);
+                if (grant) return grant.mask(yield* reader.loadSubset(type, query));
+                const rows = yield* loadSubset(type, query);
+                const parents = seen.get(type);
+                if (parents) for (const row of rows) parents.add(row.key);
+                return rows;
+            }),
+            loadGroupedSubset:
+                reader.loadGroupedSubset &&
+                Effect.fnUntraced(function* (type, partition, query) {
+                    const grant = prove(type, query);
+                    if (!grant || partition.path.length !== 1 || partition.path[0] !== grant.field) return;
+                    const rows = yield* reader.loadGroupedSubset!(type, partition, query);
+                    return rows && grant.mask(rows);
+                }),
+        };
+    };
     const tx: OwnedReadTransaction = {
         loadSubset,
         get: Effect.fnUntraced(function* (objectType, key) {
@@ -205,7 +229,8 @@ export function evaluatePolicyView(
     };
     return {
         ...properties,
-        reader: { ir, loadSubset } satisfies QueryReader,
+        forSnapshotQuery,
+        reader: { ir, loadSubset, metadata: reader.metadata } satisfies QueryReader,
         tx,
         canReadProperty: (entity: QueryEntity, property: string) =>
             readable.get(entity.value)?.has(property) ?? false,

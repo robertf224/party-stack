@@ -17,7 +17,7 @@ import type {
 
 /**
  * Convert an autolaunched Flow describe into a Party Stack action type.
- * Local `logic` stays empty because execution remains native to Salesforce.
+ * Opaque Salesforce actions have no local program or prediction.
  */
 function convertSalesforceInvocableMetaActionType(
     describe: SalesforceInvocableActionDescribe,
@@ -36,6 +36,7 @@ function convertSalesforceInvocableMetaActionType(
         description: describe.description ?? undefined,
         icon: fromSalesforceLightningIconName(getSalesforceActionIconName(describe.name)),
         parameters: (describe.inputs ?? []).map((parameter) => ({
+            id: parameter.name,
             name: parameter.name,
             displayName: parameter.label ?? parameter.name,
             description: parameter.description ?? undefined,
@@ -46,7 +47,6 @@ function convertSalesforceInvocableMetaActionType(
                     : undefined
             ),
         })),
-        logic: [],
     };
 }
 

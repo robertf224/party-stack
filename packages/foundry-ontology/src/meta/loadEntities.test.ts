@@ -1,5 +1,5 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
-import { eq, queryOnce } from "@tanstack/db";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
+import { eq } from "@party-stack/ontology/query";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
 import type { ObjectTypeV2 } from "@osdk/foundry.ontologies";
@@ -66,15 +66,16 @@ beforeEach(() => {
 describe("Foundry ObjectType metadata queries", () => {
     it("pushes a live ObjectType RID query into the bounded provider lookup", async () => {
         mocks.getByRidBatch.mockResolvedValue({ data: [objectType()] });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({ client }),
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({ ObjectType: meta.objects.ObjectType })
-                    .where(({ ObjectType }) => eq(ObjectType.id, "ri.ontology.main.object-type.employee"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ObjectType: "ObjectType" })
+                    .where(({ ObjectType }) => eq(ObjectType.id, "ri.ontology.main.object-type.employee")),
+                { readFrom: "replica" }
             );
 
             expect(mocks.getByRidBatch).toHaveBeenCalledExactlyOnceWith(

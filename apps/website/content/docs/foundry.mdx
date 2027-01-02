@@ -6,11 +6,8 @@ description: Sign in and share a persistent Foundry replica across tabs.
 ## Install
 
 ```sh
-pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4 effect
+pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-host @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime effect
 ```
-
-For the optional fixes to this pinned TanStack release, follow
-[installation instructions](/docs/installation#tanstack-db-fixes) in the application's package root.
 
 ## Configure OAuth
 
@@ -40,18 +37,23 @@ Grant those scopes when registering the application.
 ## Pull the definition
 
 ```ts title="src/ontology/config.ts"
-import { makeFoundryPullBackend, type FoundryOntologyPullConfig } from "@party-stack/foundry-ontology/config";
+import { foundryTarget } from "@party-stack/foundry-ontology/config";
+import type { OntologyConfig } from "@party-stack/ontology";
 import { foundry } from "../app/foundry-config";
 
 export default {
-    backend: makeFoundryPullBackend({
-        baseUrl: foundry.baseUrl,
-        ontologyRid: foundry.ontologyId,
-        connection: { oauth: foundry.oauth },
-    }),
-    objectTypeNames: ["Issue", "Project"],
-    actionTypeNames: ["createIssue", "updateIssue"],
-} satisfies FoundryOntologyPullConfig;
+    targets: {
+        default: foundryTarget({
+            baseUrl: foundry.baseUrl,
+            ontologyRid: foundry.ontologyId,
+            connection: { oauth: foundry.oauth },
+            pull: {
+                objectTypeNames: ["Issue", "Project"],
+                actionTypeNames: ["createIssue", "updateIssue"],
+            },
+        }),
+    },
+} satisfies OntologyConfig;
 ```
 
 ```sh
@@ -60,12 +62,174 @@ pnpm exec ontology generate --namespace App
 ```
 
 Pull opens the CLI's browser authentication flow when needed. It writes
-`src/ontology/ontology.ts`, including `context.userId` and the explicit
-`context.partition: [["userId"]]` declaration. Generation
-writes typed helpers and collection descriptors to `src/ontology/generated`.
+`src/ontology/ontology.ts` and `src/ontology/generated/types.ts`. The signed-in
+Foundry subject is available as `context.user`. Generation writes the remaining
+typed helpers to `src/ontology/generated`.
 A basic pull needs no transform. Use a transform for application-specific schema
 changes, such as adding a User type or restricting attachment formats.
 For scripts, `connection: { token: process.env.FOUNDRY_TOKEN }` also works.
+
+## Deploy functions
+
+A named target can pull and deploy using the same connection. For direct
+publication, use a dedicated repository with a stock TypeScript v2 Functions
+build. Pin a function and version from that build for its runtime and dependency
+layers. Give the target a credential with permission to publish to that repository.
+Keep the token in the CLI environment.
+
+```ts title="src/ontology/config.ts"
+import { foundryTarget } from "@party-stack/foundry-ontology/config";
+
+export default {
+    targets: {
+        development: foundryTarget({
+            baseUrl: process.env.FOUNDRY_URL!,
+            ontologyRid: process.env.FOUNDRY_ONTOLOGY_RID!,
+            connection: { token: process.env.FOUNDRY_TOKEN! },
+            pull: { objectTypeNames: [], actionTypeNames: [], functionNames: ["greet"] },
+            deploy: {
+                repositoryRid: process.env.FOUNDRY_REPOSITORY_RID!,
+                runtime: { functionRid: process.env.FOUNDRY_RUNTIME_FUNCTION_RID!, version: "1.0.0" },
+            },
+        }),
+    },
+};
+```
+
+```ts title="src/ontology/module.ts"
+import { implementOntology } from "@party-stack/ontology/module";
+import * as s from "@party-stack/ontology/schema";
+
+const ontology = s.ontology({
+    id: "Greetings",
+    objectTypes: {},
+    functions: {
+        greet: s.functionSignature({ parameters: { name: s.string() }, returnType: s.stream(s.string()) }),
+    },
+});
+
+export default implementOntology(ontology, {
+    functions: {
+        greet: async function* ({ name }) {
+            yield "Hello, ";
+            yield name;
+        },
+    },
+});
+```
+
+```sh
+pnpm exec ontology build --out greetings.json
+pnpm exec ontology deploy --target development --release greetings.json
+pnpm exec ontology pull --target development
+```
+
+Foundry exposes both streams and lists as arrays in query metadata. The target
+records a terminal `@partyStack stream` declaration in the published function
+documentation. Pull recognizes and removes that line. To read an existing
+untagged stream, include its API name in both `pull.functionNames` and the
+target's `streamingFunctions`. Use an async iterator or an Effect Stream to
+consume the result. Network packets can carry multiple values.
+
+The target publishes **trusted, stateless JavaScript functions** with required
+string, boolean, integer, double and list values. An Effect or Stream handler
+is bundled as JavaScript. The module must be self-contained. Deployment rejects
+objects, actions, policies, context, ontology imports and dynamic egress references.
+Each function has its own image and version. A rerun skips matching versions and
+resumes a partially published release. Specify a stable `major.minor.patch` module
+version to pin the publication, or let the target increment the patch number when
+the implementation changes. To adopt a matching existing function, explicitly
+set its function ID to its Foundry RID.
+
+For a fixed HTTPS destination, the function declares an egress input.
+The installation selects a specific Data Connection by RID. Only the functions
+that use this input receive the native source import.
+
+```ts
+import { foundrySources } from "@party-stack/foundry-ontology/connectivity";
+import { egressAuthority, getObject, implementOntology, provide } from "@party-stack/ontology/module";
+import * as s from "@party-stack/ontology/schema";
+
+const directory = s.ontology({
+    id: "Directory",
+    functions: {
+        people: s.functionSignature({ parameters: {}, returnType: s.string() }),
+    },
+});
+const reader = implementOntology(directory, {
+    functions: {
+        people: {
+            imports: { api: s.egressReference() },
+            run: async (_, ctx) => {
+                const api = await ctx.egress.open(ctx.env.api);
+                return (await api.fetch("/people")).text();
+            },
+        },
+    },
+});
+
+const sources = provide(foundrySources, {
+    https: egressAuthority("https://directory.example/people"),
+});
+export default provide(reader, {
+    api: getObject(sources, "Source", directorySourceRid).access,
+});
+```
+
+Set `directorySourceRid` to the RID of an existing REST source with exactly
+one HTTPS domain. The client permits GET under `/people` at the specified
+origin. Deployment checks the source's [repository imports, exports and
+network policy attachments](https://www.palantir.com/docs/foundry/functions/api-calls)
+without changing them. Only deploy code you trust with the full permissions
+of its assigned sources.
+
+Direct publication is experimental. It uses internal registry and image APIs
+that can change independently of the public query API. The generated source
+locator identifies the bundled implementation by content. Publishing leaves
+the repository's Git history unchanged.
+
+### Review and change source settings
+
+Open the same `Source` contract as an administrator through the authenticated
+Foundry connection. Supply the source RIDs and HTTPS origins you intend to
+manage. Query `policyRids`, `exportsEnabled` and `repositoryImportsEnabled`
+through the ordinary ontology client. An administrator inspecting a source
+never receives its credentials or its `access` grant.
+
+```ts
+import { makeFoundryConnectivityBackend } from "@party-stack/foundry-ontology/connectivity";
+import { Effect } from "effect";
+
+const changeAttachments = Effect.scoped(
+    Effect.gen(function* () {
+        const backend = yield* makeFoundryConnectivityBackend({
+            baseUrl,
+            egress: connection.egress,
+            sources: [{ rid: directorySourceRid, origin: "https://directory.example" }],
+        });
+        return yield* backend.applyAction({
+            id: operationId,
+            name: "setSourceEgressPolicies",
+            parameters: {
+                source: directorySourceRid,
+                expected: reviewedPolicyRids,
+                policies: desiredPolicyRids,
+            },
+        });
+    })
+);
+```
+
+This replaces the whole set. A stale review returns `Conflict` before
+writing. Foundry offers no atomic compare-and-swap here, so other writers
+can still race the change. Inspect the source before retrying an uncertain
+update. Use `setSourceRepositoryImports` and `setSourceExports` separately
+when you intend to change either permission.
+
+Manage the policies themselves in
+[Control Panel](https://www.palantir.com/docs/foundry/administration/configure-egress).
+An attached policy can be pending, paused or revoked. Foundry enforces its
+current status when the workload runs.
 
 ## Start the SharedWorker
 
@@ -76,18 +240,19 @@ tabs open memory views over one shared transport.
 ```ts title="src/app/ontology.worker.ts"
 import { makeConnectManager, connectDeviceRoute } from "@party-stack/connect";
 import { makeFoundryServiceConnector, makeFoundryBackend } from "@party-stack/foundry-ontology";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { runMain } from "@effect/platform-browser/BrowserRuntime";
 import { layer as workerRunner } from "@effect/platform-browser/BrowserWorkerRunner";
-import { Runtime, Runtimes } from "@party-stack/runtime";
-import { webRuntime } from "@party-stack/web-runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 import { Effect, Fiber } from "effect";
 import ontology from "../ontology/ontology";
 import { foundry } from "./foundry-config";
 
 const server = Effect.gen(function* () {
-    const runtime = yield* (yield* Runtimes).acquire({ owner: "device", namespace: "my-app:connect" });
+    const runtime = yield* (yield* Platform).acquire({ owner: "device", namespace: "my-app:connect" });
     const connect = yield* makeConnectManager({
         services: [
             {
@@ -111,43 +276,42 @@ const server = Effect.gen(function* () {
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* runtime.scheduler.start;
 
+    const replicas = yield* makeReplicaHost({
+        resolve: {
+            "foundry/:connectionId": ({ connectionId }) =>
+                Effect.gen(function* () {
+                    const access = yield* connect.connections.acquire({
+                        objectType: "OAuthConnection",
+                        id: connectionId,
+                    });
+                    const context = { user: access.userId };
+                    return {
+                        namespace: foundry.ontologyId,
+                        definition: { kind: "static" as const, ir: ontology },
+                        context,
+                        authentication: access.authentication,
+                        backend: yield* makeFoundryBackend({
+                            baseUrl: access.serviceInstance.instanceUrl,
+                            ontologyId: foundry.ontologyId,
+                            ir: ontology,
+                            context,
+                            egress: access.egress,
+                        }),
+                    };
+                }),
+        },
+    });
     return yield* makeOntologyServer({
         enableRealtime: true,
-        routes: {
-            connect: connectDeviceRoute(connect),
-            "foundry/:connectionId": {
-                dangerouslyAllowInternalAccess: true,
-                open: ({ connectionId }) =>
-                    Effect.gen(function* () {
-                        const access = yield* connect.connections.acquire({
-                            objectType: "OAuthConnection",
-                            id: connectionId,
-                        });
-                        const context = { userId: access.userId };
-                        return {
-                            kind: "replica" as const,
-                            namespace: foundry.ontologyId,
-                            definition: { kind: "static" as const, ir: ontology },
-                            context,
-                            authentication: access.authentication,
-                            backend: yield* makeFoundryBackend({
-                                baseUrl: access.serviceInstance.instanceUrl,
-                                ontologyId: foundry.ontologyId,
-                                ir: ontology,
-                                context,
-                                egress: access.egress,
-                            }),
-                        };
-                    }),
-            },
-        },
+        routes: { connect: connectDeviceRoute(connect) },
+        resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
     });
 });
 
 serveOntologyWorker(server).pipe(
     Effect.flatMap(Fiber.join),
     Effect.scoped,
-    Effect.provide(webRuntime({ persistEncryptionKeys: true })),
+    Effect.provide(webPlatform({ persistEncryptionKeys: true })),
     Effect.provide(workerRunner),
     runMain
 );
@@ -158,11 +322,11 @@ shared by its accounts. Data partitions use the ontology's declared context
 partition and the route's namespace.
 
 `connect.connections.acquire({ objectType, id })` acquires authenticated access
-to a saved connection for the route's Effect Scope. `objectType` selects the
+to a saved connection for the replica owner's Effect scope. `objectType` selects the
 OAuth, API-key or external-session connection table. The returned `access`
 contains `userId`, `serviceInstance`, authenticated Effect-returning `egress.fetch` /
 `egress.createWebSocket`, and an `authentication` status stream. Connect rereads
-credentials and coordinates OAuth refresh; closing the route releases its requests
+credentials and coordinates OAuth refresh; closing the owner releases its requests
 and sockets. This acquisition does not sign the user in or create a replication session.
 
 `makeConnectManager` expands the service tree into configuration records. Signing
@@ -185,17 +349,15 @@ It lets private local tabs read account metadata and run authentication actions
 without reading tokens or PKCE attempts. A network-hosted Connect service needs
 its own policy that scopes records and actions to the authenticated caller.
 
-The server shares each resolved backend while it is in use and retains idle routes
-for 60 seconds by default (`idleRetentionMs`). Routes returning `kind: "replica"`
-with a replica configuration automatically acquire persistent replicas and record
-their definitions and storage addresses for reopening. An optional `replicas: { scope }` isolates both the
-inventory and data namespaces when several servers share that runtime platform.
-Native `server.forget(name)` explicitly deletes a stored data partition; closing
-a connection alone does not delete it. Tabs never open those persistent tables.
+The replica host shares an open owner and keeps it warm for 60 seconds by
+default. Set `idleRetentionMs` on the host to change that window. The host's
+`scope` separates its inventory and storage namespaces from other hosts.
+`replicas.forget(name)` deletes stored data even after the account credentials
+expire. Closing a connection alone leaves the data on the device.
 
-The route definition is transport-neutral: an HTTP binding can serve the same
-`makeOntologyServer` result. Routes can also return an owned backend, direct proxy
-or cached proxy; they do not all need replicas.
+`replicaResolver` is for private app ports. Keep its administrative commands
+off public endpoints. The [server guide](/docs/server) explains how to publish
+an authenticated binding over HTTP.
 
 ## Configure the tab
 
@@ -204,7 +366,7 @@ storage; the React environment below owns those resources.
 
 ```ts title="src/app/ontology-client.ts"
 import { workerClient } from "@party-stack/ontology/worker";
-import { webRuntime } from "@party-stack/web-runtime";
+import { webPlatform } from "@party-stack/web-runtime";
 
 export const client = workerClient(
     () =>
@@ -213,7 +375,7 @@ export const client = workerClient(
             name: "my-app",
         })
 );
-export const tabOptions = { runtime: webRuntime({ storage: "memory" }) };
+export const tabOptions = { platform: webPlatform({ storage: "memory" }) };
 ```
 
 Add the popup callback route:
@@ -242,9 +404,9 @@ separate view selected by the saved connection ID:
 
 ```tsx title="src/app/App.tsx"
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
-import { authenticationObjects } from "@party-stack/ontology/authentication";
+import { authenticationQuery } from "@party-stack/ontology/authentication";
 import { AuthenticationProvider, useAuthentication } from "@party-stack/ontology-react/authentication";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Suspense, useState } from "react";
 import { client, tabOptions } from "./ontology-client";
 import { foundry } from "./foundry-config";
@@ -280,9 +442,7 @@ function AccountSwitcher({
 }) {
     const authentication = useAuthentication();
     const oauth = authentication.oauth({ applicationId: "app", redirectUrl: foundry.oauth.redirectUrl });
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ connection: authenticationObjects.OAuthConnection }),
-    });
+    const { data } = useLiveSuspenseQuery(authenticationQuery.from({ connection: "OAuthConnection" }));
     const [error, setError] = useState<string>();
     async function signIn(connectionId?: string) {
         setError(undefined);
@@ -331,17 +491,16 @@ same query updates the reconnect button. A late rejection of an older credential
 does not overwrite a newer sign-in. Network connectivity is separate from this
 saved authentication state.
 
-Each `OntologyProvider` supplies its own `LiveOntology` and TanStack `DbProvider`.
-The picker queries Connect's collections; `Issues` uses the generated data
-collections from the [TanStack Start guide](/docs/tanstack-start). No query needs a
-client argument. Switching accounts closes the old tab view; the worker owns its
+Each `OntologyProvider` supplies a view. The picker runs queries on Connect.
+`Issues` uses the generated builder from the [TanStack Start guide](/docs/tanstack-start).
+Switching accounts closes the old tab view; the worker owns its
 persistent data independently. Pins target the worker's selected persistent replica.
 
 Sign-in starts only when a button calls `oauth.signIn`. The command facade calls
 Connect's ordinary `beginAuthorization` and `completeAuthorization` actions,
 presents the browser popup, and returns the saved connection ID. The worker
 exchanges the code and encrypts the credentials. These commands bypass the replica
-outbox; the account inventory uses normal replicated collections.
+outbox. A live query keeps the account inventory current.
 
 `createAuthenticationClient` from `@party-stack/ontology/authentication` is the same Promise
 command facade for non-React code. It selects the Connect target on a supplied

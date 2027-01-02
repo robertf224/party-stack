@@ -17,14 +17,15 @@ export default defineLibraryConfig(
 
         test: {
             include: ["test/**/*.test.ts"],
-            // workerd also reports ctx.abort to its runner. Only the two intentional
+            // workerd also reports ctx.abort to its runner. Only the intentional
             // crash-test resets are expected; RPC rejection and durable recovery are asserted.
             onUnhandledError: (error) => {
                 if (
                     "durableObjectReset" in error &&
                     error.durableObjectReset === true &&
                     (error.message === "Intentional crash after R2 write" ||
-                        error.message === "Intentional crash during scoped read")
+                        error.message === "Intentional crash during scoped read" ||
+                        error.message === "Intentional crash during a connection watch")
                 )
                     return false;
             },
@@ -36,6 +37,13 @@ export default defineLibraryConfig(
         // comparing both recursive config types can exceed TypeScript's depth limit.
         plugins: [
             cloudflareTest({
+                miniflare: {
+                    textBlobBindings: {
+                        CONNECTION_GRAPH: "./temp/upstream.graph",
+                        SALESFORCE_GRAPH: "./temp/salesforce.graph",
+                        SALESFORCE_ADAPTER: "./temp/salesforce-adapter.graph",
+                    },
+                },
                 wrangler: {
                     configPath: "./wrangler.jsonc",
                 },

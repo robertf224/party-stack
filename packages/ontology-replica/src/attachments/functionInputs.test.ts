@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -9,10 +11,15 @@ import { makeReplica } from "../service.js";
 import { resolveActionUploads, resolveFunctionUploads } from "./index.js";
 import type { AttachmentUpload } from "@party-stack/ontology-backend";
 
-const image = o.attachment({
-    constraint: { size: { min: 3 }, content: { kind: "image", value: { mediaTypes: ["image/jpeg"] } } },
+const image = Type.attachment({
+    checks: [
+        { test: q.gte(q.metadata(q.input("value"), "size"), q.literal(3)) },
+        mediaTypeCheck(["image/jpeg"]),
+    ],
 });
-const document = o.attachment({ constraint: { size: { max: 4 } } });
+const document = Type.attachment({
+    checks: [{ test: q.lte(q.metadata(q.input("value"), "size"), q.literal(4)) }],
+});
 const ir: OntologyIR = {
     types: [],
     objectTypes: [],
@@ -21,7 +28,6 @@ const ir: OntologyIR = {
             name: "save",
             displayName: "Save",
             parameters: [{ name: "page", displayName: "Page", type: image }],
-            logic: [],
         },
     ],
     linkTypes: [],
@@ -33,13 +39,13 @@ const ir: OntologyIR = {
                 {
                     name: "bundle",
                     displayName: "Bundle",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
-                            { name: "pages", displayName: "Pages", type: o.list({ elementType: image }) },
+                            { name: "pages", displayName: "Pages", type: Type.list({ elementType: image }) },
                             {
                                 name: "extra",
                                 displayName: "Extra",
-                                type: o.union({
+                                type: Type.union({
                                     variants: [
                                         { name: "photo", type: image },
                                         { name: "document", type: document },
@@ -50,7 +56,7 @@ const ir: OntologyIR = {
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -85,7 +91,7 @@ const fixture = Effect.fnUntraced(function* (storage: boolean) {
                         remoteId: "provider-page",
                     })),
                 }),
-            loadSubset: () => Effect.die("Unexpected load"),
+            execute: objectExecutor(() => Effect.die("Unexpected load")),
             executeFunction: (_, parameters, uploads = []) =>
                 Effect.gen(function* () {
                     calls.push({ parameters, uploads });
@@ -220,7 +226,7 @@ it.effect("proxies reject duplicate, unreferenced and incorrectly typed function
 
 it.effect("actions reject invalid upload references before dispatch", () =>
     Effect.gen(function* () {
-        const actionIR = { ...ir, actionTypes: [{ ...ir.functions[0]!, logic: [] }] };
+        const actionIR = { ...ir, actionTypes: [{ ...ir.functions[0]! }] };
         const attachment = { id: "file" };
         const upload = { attachment, blob: photo };
         const parameters = { bundle: { pages: [attachment] } };

@@ -22,7 +22,6 @@
         }
     },
     "dependencies": {
-        "@party-stack/db-fragments": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "effect": "^4.1.7"
@@ -31,8 +30,6 @@
         "@babel/core": "^7.29.7",
         "@party-stack/build-config": "workspace:*",
         "@rolldown/plugin-babel": "^0.2.4",
-        "@tanstack/db": "1.0.0-rc.1.8",
-        "@tanstack/react-db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
@@ -46,8 +43,6 @@
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
-        "@tanstack/db": "1.0.0-rc.1.8",
-        "@tanstack/react-db": "1.0.0-rc.1.8",
         "react": "^19.2.0"
     }
 }

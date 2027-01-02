@@ -1,7 +1,12 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
@@ -9,8 +14,7 @@ import { Deferred, Effect, Exit, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { ConnectionState } from "@party-stack/connect";
-import type { OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
+import type { ConnectionState, OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {
@@ -24,12 +28,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
-    actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+    actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
 };
 const connectivity = { online: Effect.succeed(true), changes: Stream.never };
 const quiet: OntologyBackendService = makeOntologyBackend({
@@ -39,7 +43,7 @@ const quiet: OntologyBackendService = makeOntologyBackend({
     supportsIdempotency: false,
     executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
-    loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+    execute: objectExecutor(() => Effect.succeed({ complete: true, rows: [] })),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
 });
 
@@ -64,7 +68,8 @@ test("parent acceptance forwards consecutive offline edits without waiting for r
                     ...original,
                     // Hold all row/action-state delivery back. Acceptance must still let
                     // the ephemeral child hand its entire action tail to the owner.
-                    subscribe: () => Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
+                    openDelivery: () =>
+                        Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
                 };
                 const child = yield* makeReplica({
                     namespace: "offline-tab",
@@ -118,24 +123,32 @@ test.each([100, 600_000])(
                                         affected: [{ objectType: "Item", keys: ["one"] }],
                                     };
                                 }),
-                            loadSubset: () =>
-                                Effect.gen(function* () {
-                                    reads++;
-                                    if (reads === 1) {
-                                        yield* Deferred.succeed(failedRead, undefined);
-                                        return yield* new BackendError({
-                                            operation: "read",
-                                            kind: "Unavailable",
-                                            retryable: true,
-                                            message: "Read-back temporarily unavailable.",
-                                        });
-                                    }
-                                    yield* Deferred.succeed(recoveredRead, undefined);
-                                    return {
-                                        complete: true,
-                                        rows: [{ key: "one", value: { id: "one", count: 1 } }],
-                                    };
-                                }),
+                            execute: (requestDocument, requestSettings) => {
+                                if (requestSettings?.coverage)
+                                    return coverageSelection(requestDocument, requestSettings).pipe(
+                                        Effect.flatMap(() => {
+                                            return Effect.gen(function* () {
+                                                reads++;
+                                                if (reads === 1) {
+                                                    yield* Deferred.succeed(failedRead, undefined);
+                                                    return yield* new BackendError({
+                                                        operation: "read",
+                                                        kind: "Unavailable",
+                                                        retryable: true,
+                                                        message: "Read-back temporarily unavailable.",
+                                                    });
+                                                }
+                                                yield* Deferred.succeed(recoveredRead, undefined);
+                                                return {
+                                                    complete: true,
+                                                    rows: [{ key: "one", value: { id: "one", count: 1 } }],
+                                                };
+                                            });
+                                        }),
+                                        Effect.map((snapshot) => objectResult(snapshot))
+                                    );
+                                return quiet.execute(requestDocument, requestSettings);
+                            },
                         },
                     });
                     yield* replica.enqueue({ id: "one", name: "write", parameters: {} });
@@ -204,6 +217,7 @@ test("journal failure retries on its recovery deadline rather than the data poll
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -259,11 +273,19 @@ test.each(["accepted", "mismatched identity"] as const)(
                         backend: {
                             ...quiet,
                             refresh: () => ({ pollIntervalMs: 100 }),
-                            loadSubset: () =>
-                                Effect.sync(() => {
-                                    reads++;
-                                    return { rows: [], complete: true };
-                                }),
+                            execute: (requestDocument, requestSettings) => {
+                                if (requestSettings?.coverage)
+                                    return coverageSelection(requestDocument, requestSettings).pipe(
+                                        Effect.flatMap(() => {
+                                            return Effect.sync(() => {
+                                                reads++;
+                                                return { rows: [], complete: true };
+                                            });
+                                        }),
+                                        Effect.map((snapshot) => objectResult(snapshot))
+                                    );
+                                return quiet.execute(requestDocument, requestSettings);
+                            },
                             applyAction: (request) =>
                                 Effect.sync(() => {
                                     writes++;
@@ -369,19 +391,27 @@ test("row GC progresses during submission and retains that action's dependencies
                         }),
                     backend: {
                         ...quiet,
-                        loadSubset: (request) =>
-                            Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
-                                Effect.succeed({
-                                    complete: true,
-                                    rows: evaluateQuery(
-                                        [
-                                            { key: "one", value: { id: "one", count } },
-                                            { key: "unused", value: { id: "unused", count: 0 } },
-                                        ],
-                                        subset.query
-                                    ),
-                                })
-                            ),
+                        execute: (requestDocument, requestSettings) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((request) => {
+                                        return Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
+                                            Effect.succeed({
+                                                complete: true,
+                                                rows: evaluateQuery(
+                                                    [
+                                                        { key: "one", value: { id: "one", count } },
+                                                        { key: "unused", value: { id: "unused", count: 0 } },
+                                                    ],
+                                                    subset.query
+                                                ),
+                                            })
+                                        );
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return quiet.execute(requestDocument, requestSettings);
+                        },
                         applyAction: (request) =>
                             Effect.gen(function* () {
                                 yield* Deferred.succeed(entered, undefined);
@@ -503,17 +533,21 @@ test.each([false, true])(
                     const accepted = yield* Deferred.make<void>();
                     const source = {
                         ...original,
-                        subscribe: incremental ? original.subscribe : undefined,
+                        openDelivery: (
+                            ...[session, view, policy, resume]: Parameters<
+                                NonNullable<typeof original.openDelivery>
+                            >
+                        ) =>
+                            original.openDelivery!(
+                                session,
+                                view,
+                                { ...policy, snapshotOnly: !incremental },
+                                resume
+                            ),
                         submit: (request: Parameters<typeof original.submit>[0]) =>
                             original
                                 .submit(request)
                                 .pipe(Effect.tap(() => Deferred.succeed(accepted, undefined))),
-                        accept:
-                            original.accept &&
-                            ((request: Parameters<NonNullable<typeof original.accept>>[0]) =>
-                                original.accept!(request).pipe(
-                                    Effect.tap(() => Deferred.succeed(accepted, undefined))
-                                )),
                     };
                     const child = yield* makeReplica({
                         namespace: "child-action-wake",
@@ -620,6 +654,7 @@ test("receipt catch-up and state refresh share a journal Retry-After deadline wi
                                 };
                             }),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -687,6 +722,7 @@ test("journal watch recovery catches up missed commits without a polling heartbe
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: (request) =>
                                 Effect.gen(function* () {
                                     pulls++;

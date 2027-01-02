@@ -30,12 +30,10 @@
         }
     },
     "dependencies": {
-        "@party-stack/connect": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
-        "image-dimensions": "^2.5.1",
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {

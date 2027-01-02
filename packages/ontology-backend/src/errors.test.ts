@@ -1,3 +1,5 @@
+import { valueCheck } from "@party-stack/ontology-spec/effect";
+import { literal } from "@party-stack/ontology-spec/query/ir";
 import { OntologyStorageError } from "@party-stack/ontology-storage";
 import { BlobStorageError } from "@party-stack/ontology-storage/blobs";
 import { Schema } from "effect";
@@ -7,6 +9,7 @@ import {
     classifyBackendFailure,
     isUnknownActionOutcome,
     projectBackendError,
+    schemaValidationIssues,
 } from "./errors.js";
 
 describe("normalized failures", () => {
@@ -250,4 +253,72 @@ it("forwarding preserves the original typed error and its cause", () => {
         retryable: true,
     });
     expect(projectBackendError(error, "forward")).toBe(error);
+});
+
+it("preserves declared codes and nested paths and redacts unchecked schema diagnostics", () => {
+    const schema = Schema.Struct({
+        rows: Schema.Array(
+            Schema.String.check(
+                valueCheck({
+                    test: literal(false),
+                    code: "invalidLabel",
+                    message: "Choose a shorter label.",
+                })
+            )
+        ),
+        version: Schema.Number.check(valueCheck({ test: literal(false), code: "invalidVersion" })),
+        anonymous: Schema.String.check(valueCheck({ test: literal(false) })),
+        private: Schema.String.check(Schema.makeFilter((input: string) => "private value " + input)),
+        required: Schema.String,
+    });
+    const result = Schema.decodeUnknownResult(schema, { errors: "all", reportInput: true })({
+        rows: ["hidden"],
+        version: 0,
+        anonymous: "example",
+        private: "sensitive",
+    });
+    if (result._tag !== "Failure") throw new Error("Invalid input accepted.");
+    const issues = schemaValidationIssues(result.failure);
+    expect(issues).toEqual([
+        {
+            path: ["rows", 0],
+            code: "invalidLabel",
+            message: "Choose a shorter label.",
+            messageSource: "configured",
+            category: "custom",
+            source: "parameter",
+        },
+        {
+            path: ["version"],
+            code: "invalidVersion",
+            message: "Enter a valid value.",
+            messageSource: "standard",
+            category: "custom",
+            source: "parameter",
+        },
+        {
+            path: ["anonymous"],
+            code: "type",
+            message: "Enter a valid value.",
+            messageSource: "standard",
+            category: "input",
+            source: "parameter",
+        },
+        {
+            path: ["private"],
+            code: "type",
+            message: "Enter a valid value.",
+            messageSource: "standard",
+            category: "input",
+            source: "parameter",
+        },
+        {
+            path: ["required"],
+            code: "required",
+            message: "A value is required.",
+            messageSource: "standard",
+            category: "input",
+            source: "parameter",
+        },
+    ]);
 });

@@ -1,13 +1,14 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
 import { Runtime } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Effect } from "effect";
 import { claimDurableObjectOntology } from "../src/identity.js";
 import { makeDurableObjectRuntime } from "../src/index.js";
+import type { OntologyDefinition } from "@party-stack/ontology";
 
 interface FixtureEnvironment {
     BLOBS: R2Bucket;
@@ -42,7 +43,7 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                             ownerLiveness: exclusiveOwnerLiveness(this.ctx.storage),
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.promise(() =>
-                            createLiveOntology({
+                            createOntologyReplica({
                                 ir: sqliteOntologyConformanceIR,
                                 backend: Effect.succeed(backend),
                             })
@@ -71,16 +72,13 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                                     segments[0] === "notes" &&
                                     (request.method === "GET" || request.method === "POST")
                                 ) {
-                                    await queryOnce((query) =>
-                                        query
-                                            .from({
-                                                note: ontology.objects.Note!,
-                                            })
-                                            .select(({ note }) => note)
+                                    const notes = await ontology.query(
+                                        queryBuilder<OntologyDefinition>().from({ note: "Note" }),
+                                        { readFrom: "replica" }
                                     );
                                     return json({
                                         ontologyId,
-                                        notes: [...ontology.objects.Note!.values()].map((note) => ({
+                                        notes: notes.map((note) => ({
                                             id: note.id,
                                             title: note.title,
                                             owner: note.owner,

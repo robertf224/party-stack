@@ -1,3 +1,4 @@
+import { stringChoices } from "@party-stack/ontology-spec";
 import { describe, expect, it } from "vite-plus/test";
 import { convertSalesforceMetaLinkTypes } from "./convertMetaLinkType.js";
 import { convertSalesforceMetaObjectType } from "./convertMetaObjectType.js";
@@ -150,12 +151,7 @@ describe("convertSalesforceMetaObjectType", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "enum",
-                            value: {
-                                options: [{ value: "Agriculture", label: "Agriculture" }],
-                            },
-                        },
+                        ...stringChoices([{ value: "Agriculture", label: "Agriculture" }]),
                     },
                 },
             },

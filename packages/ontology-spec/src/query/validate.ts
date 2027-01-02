@@ -1,6 +1,11 @@
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
+import { castTargets } from "../ir/query-schema.js";
+import { validByteRange, type ByteRange } from "../slice.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
 import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
+import { supportsCast } from "./conversions.js";
+import { regex } from "./regex.js";
 import { resolveQuerySource } from "./sources.js";
 import type {
     Expression,
@@ -19,9 +24,11 @@ import type { ObjectQuerySource } from "./ir.js";
 type Path = (string | number)[];
 type Scope = Map<string, TypeDef>;
 export interface QueryValidationOptions {
-    mode?: "projection" | "entity";
+    mode?: "projection" | "entity" | "pin";
     sources?: Readonly<Record<string, OntologyIR>>;
     inputs?: readonly FieldDef[];
+    /** Collect lexical dependencies without sending unrelated values to an external reader. */
+    onInput?: (name: string) => void;
     /** Schema-free table sources still validate names, lexical scope and query structure. */
     untypedSources?: ReadonlySet<string>;
     untypedContext?: boolean;
@@ -42,6 +49,7 @@ export function selectedProperty(expression: Expression): { binding: string; pro
 
 /** Declarations shared only by expressions belonging to a single action. */
 export interface ActionInputs {
+    readonly locals?: LookupScope;
     readonly fields: readonly FieldDef[];
     readonly inputTypes: ReadonlyMap<string, TypeDef>;
     readonly valueTypes: ReadonlyMap<string, TypeDef>;
@@ -53,7 +61,7 @@ export interface ActionInputs {
 export function analyzeQueryDocument(
     ir: OntologyIR,
     document: QueryDocument,
-    options: QueryValidationOptions & { execution?: "action" } = {},
+    options: QueryValidationOptions & { execution?: "action"; assignment?: boolean } = {},
     actionInputs?: ActionInputs
 ) {
     const issues: ValidationIssue[] = [];
@@ -72,11 +80,11 @@ export function analyzeQueryDocument(
         return true;
     };
     const types = actionInputs?.valueTypes ?? new Map(ir.types.map((t) => [t.name, t.type]));
-    const unknown = o.unknown({});
-    const boolean = o.boolean({});
+    const unknown = Type.unknown({});
+    const boolean = Type.boolean({});
     const resolve = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         if (type.kind === "optional") return resolve(type.value.type, seen);
-        if (type.kind !== "ref") return type;
+        if (type.kind !== "reference") return type;
         if (seen.has(type.value.name)) return unknown;
         const found = types.get(type.value.name);
         return found ? resolve(found, new Set([...seen, type.value.name])) : unknown;
@@ -88,15 +96,15 @@ export function analyzeQueryDocument(
     const entities = new WeakMap<object, { object: ObjectTypeDef; ir: OntologyIR }>();
     const objectValue = (object: ObjectTypeDef, source = ir): TypeDef => {
         const expand = (t: TypeDef, seen = new Set<string>()): TypeDef => {
-            if (t.kind === "ref") {
+            if (t.kind === "reference") {
                 if (seen.has(t.value.name)) return unknown;
                 const found = source.types.find((d) => d.name === t.value.name);
                 return found ? expand(found.type, new Set([...seen, t.value.name])) : unknown;
             }
-            if (t.kind === "optional") return o.optional({ type: expand(t.value.type, seen) });
-            if (t.kind === "list") return o.list({ elementType: expand(t.value.elementType, seen) });
+            if (t.kind === "optional") return Type.optional({ type: expand(t.value.type, seen) });
+            if (t.kind === "list") return Type.list({ elementType: expand(t.value.elementType, seen) });
             if (t.kind === "struct")
-                return o.struct({
+                return Type.struct({
                     fields: t.value.fields.map((f) => ({ ...f, type: expand(f.type, seen) })),
                 });
             return t;
@@ -104,13 +112,14 @@ export function analyzeQueryDocument(
         const expanded = source === ir ? actionInputs?.expanded : undefined;
         const value =
             expanded?.get(object) ??
-            o.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
+            Type.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
         expanded?.set(object, value);
         entities.set(value, { object, ir: source });
         return value;
     };
     const fields = actionInputs?.fields ?? options.inputs ?? document.inputs ?? [];
     const inputs = actionInputs?.inputTypes ?? new Map(fields.map((f) => [f.name, f.type]));
+    const actionAssignment = actionInputs && options.execution === "action" && options.assignment;
     // MAP bindings over input/context reference lists, as runtime LOOKUP resolves them.
     const lookupScopes = new WeakMap<Scope, LookupScope>();
     const at = (type: TypeDef, path: readonly string[]): TypeDef | undefined => {
@@ -125,8 +134,8 @@ export function analyzeQueryDocument(
         }
         return value;
     };
-    const isNumeric = (type: TypeDef) =>
-        ["integer", "float", "double", "unknown"].includes(resolve(type).kind);
+    // Scalar operators see a reference's encoded primary key. Keep the
+    // target itself for lookup, edits and comparisons between references.
     const identity = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         const resolved = resolve(type);
         if (resolved.kind !== "objectReference") return resolved;
@@ -135,6 +144,15 @@ export function analyzeQueryDocument(
         const key = object?.properties.find((p) => p.name === object.primaryKey)?.type;
         return key ? identity(key, new Set([...seen, resolved.value.objectType])) : unknown;
     };
+    // Numeric literals and arithmetic have type double. Remember expressions
+    // known to be integral so that a list index can use e.g. offset + 1.
+    const integral = new WeakSet<Expression>();
+    const isIndex = (e: Expression, type: TypeDef) =>
+        e.kind === "literal"
+            ? Number.isSafeInteger(e.value.value)
+            : integral.has(e) || ["integer", "unknown"].includes(identity(type).kind);
+    const isNumeric = (type: TypeDef) =>
+        ["integer", "float", "double", "unknown"].includes(identity(type).kind);
     const same = (a: TypeDef, b: TypeDef): boolean => {
         const left = resolve(a),
             right = resolve(b);
@@ -144,15 +162,30 @@ export function analyzeQueryDocument(
             return same(left.value.elementType, right.value.elementType);
         const x = identity(a).kind,
             y = identity(b).kind;
-        return (
-            x === "unknown" ||
-            y === "unknown" ||
-            x === y ||
-            (isNumeric(identity(a)) && isNumeric(identity(b)))
-        );
+        return x === "unknown" || y === "unknown" || x === y || (isNumeric(a) && isNumeric(b));
+    };
+    // Keep a reference's target only when every possible handle names it.
+    const resultType = (values: TypeDef[], path: Path): TypeDef => {
+        const first = values.find((t) => resolve(t).kind !== "unknown") ?? unknown;
+        const type = resolve(first);
+        if (type.kind === "egressReference")
+            for (const value of values) {
+                const other = resolve(value);
+                if (other.kind === "egressReference" && other.value.egress !== type.value.egress) {
+                    issue("Egress references must name the same binding.", path);
+                    return unknown;
+                }
+            }
+        if (type.kind === "ontologyReference")
+            for (const value of values) {
+                const other = resolve(value);
+                if (other.kind === "ontologyReference" && other.value.ontology !== type.value.ontology)
+                    return Type.ontologyReference();
+            }
+        return first;
     };
     const expect = (type: TypeDef, kind: string, path: Path) => {
-        if (![kind, "unknown"].includes(resolve(type).kind)) issue(`Expected a ${kind} expression.`, path);
+        if (![kind, "unknown"].includes(identity(type).kind)) issue(`Expected a ${kind} expression.`, path);
     };
     const orderedKinds = ["string", "boolean", "integer", "float", "double", "date", "timestamp", "unknown"];
     /** While validating a grouped query's select and orderBy: the scope its aggregates read rows in. */
@@ -177,23 +210,31 @@ export function analyzeQueryDocument(
                 return typeof value === "boolean"
                     ? boolean
                     : typeof value === "number"
-                      ? o.double({})
+                      ? Type.double({})
                       : typeof value === "string"
-                        ? o.string({})
+                        ? Type.string({})
                         : temporal === "Temporal.Instant"
-                          ? o.timestamp({})
+                          ? Type.timestamp({})
                           : temporal === "Temporal.PlainDate"
-                            ? o.date({})
+                            ? Type.date({})
                             : Array.isArray(value)
-                              ? o.list({ elementType: unknown })
+                              ? Type.list({ elementType: unknown })
                               : unknown;
             }
             case "inputReference": {
+                options.onInput?.(e.value.name);
                 const type = inputs.get(e.value.name);
                 if (!type) issue(`Unknown query input ${JSON.stringify(e.value.name)}.`, path);
                 return type ?? unknown;
             }
+            case "user":
+                if (!ir.user) issue("Declare user on the ontology before using user().", path);
+                return ir.user ?? unknown;
             case "contextReference": {
+                if (e.value.name === "user") {
+                    issue("Read the authenticated caller with user().", path);
+                    return unknown;
+                }
                 if (options.untypedContext) return unknown;
                 const type = ir.context?.type && at(ir.context.type, [e.value.name]);
                 if (!type) issue(`Unknown context field ${JSON.stringify(e.value.name)}.`, path);
@@ -241,12 +282,12 @@ export function analyzeQueryDocument(
                 );
                 return target
                     ? !onSource && link.cardinality === "many"
-                        ? o.list({ elementType: objectValue(target, entity!.ir) })
-                        : o.optional({ type: objectValue(target, entity!.ir) })
+                        ? Type.list({ elementType: objectValue(target, entity!.ir) })
+                        : Type.optional({ type: objectValue(target, entity!.ir) })
                     : unknown;
             }
             case "struct":
-                return o.struct({
+                return Type.struct({
                     fields: e.value.fields.map((f, i) => ({
                         name: f.name,
                         displayName: f.name,
@@ -265,11 +306,41 @@ export function analyzeQueryDocument(
                     [e.value.binding, source.kind === "list" ? source.value.elementType : unknown],
                 ]);
                 lookupScopes.set(body, bindLookupScope(ir, e.value, fields, lookupScopes.get(scope)));
-                return o.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
+                return Type.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
+            case "subscribe":
+                if (!actionAssignment) issue("Only action assignments can create subscriptions.", path);
+                expression(e.value.expression, scope, [...path, "value", "expression"]);
+                return Type.subscription();
+            case "deriveEgress":
+                if (!actionAssignment) issue("Only action assignments can derive egress references.", path);
+                if (
+                    !validEgressSlot(e.value.egress) ||
+                    Object.keys(e.value).some((key) => key !== "egress")
+                ) {
+                    issue("Expected only an egress binding name.", path);
+                    return unknown;
+                }
+                return Type.egressReference(e.value.egress);
+            case "createOntology":
+                if (!actionAssignment)
+                    issue("Only action assignments can allocate ontology references.", path);
+                if (!e.value.ontology || e.value.ontology.trim() !== e.value.ontology)
+                    issue("Expected a stable target ontology ID.", path);
+                if (
+                    e.value.instance !== undefined &&
+                    (!Number.isSafeInteger(e.value.instance) || e.value.instance < 0 || !e.value.inputs)
+                )
+                    issue("Expected a module instance number and its inputs.", path);
+                if (e.value.inputs) {
+                    if (e.value.inputs.kind !== "struct") issue("Expected named instance inputs.", path);
+                    child(e.value.inputs, "inputs");
+                }
+                return Type.ontologyReference({ ontology: e.value.ontology });
             case "uuid":
             case "now":
-                if (options.execution === "action") return e.kind === "uuid" ? o.string({}) : o.timestamp({});
+                if (options.execution === "action")
+                    return e.kind === "uuid" ? Type.string({}) : Type.timestamp({});
                 issue("Clock and random expressions are not permitted in query plans.", path);
                 return unknown;
             case "exists":
@@ -284,11 +355,40 @@ export function analyzeQueryDocument(
             case "not":
                 expect(child(e.value.expression, "expression"), "boolean", path);
                 return boolean;
+            case "cast": {
+                const source = child(e.value.expression, "expression");
+                const target = e.value.target;
+                if (!castTargets.includes(target)) {
+                    issue("Unknown cast target.", path);
+                    return unknown;
+                }
+                const kind = identity(source).kind;
+                if (!supportsCast(kind, target)) issue("Cannot cast " + kind + " to " + target + ".", path);
+                const type = Type[target]();
+                return source.kind === "optional" ? Type.optional(type) : type;
+            }
+            case "metadata": {
+                if (options.execution === "action")
+                    issue(
+                        "Read attachment metadata in a query or an attachment check before the atomic edit.",
+                        path
+                    );
+                const file = identity(child(e.value.expression, "expression"));
+                if (file.kind !== "attachment") issue("metadata requires an attachment.", path);
+                const { field } = e.value;
+                return Type.optional(
+                    field === "name" || field === "type"
+                        ? Type.string({})
+                        : field === "size"
+                          ? Type.double({})
+                          : Type.integer({})
+                );
+            }
             case "length": {
-                const value = resolve(child(e.value.expression, "expression"));
+                const value = identity(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))
                     issue("LENGTH requires a list or string operand.", path);
-                return o.integer({});
+                return Type.integer({});
             }
             case "and":
             case "or":
@@ -308,7 +408,7 @@ export function analyzeQueryDocument(
                 });
                 if (results.some((t) => !same(results[0]!, t)))
                     issue("CASE results have incompatible types.", path);
-                return results.find((t) => resolve(t).kind !== "unknown") ?? unknown;
+                return resultType(results, path);
             }
             case "concat":
             case "coalesce": {
@@ -319,9 +419,7 @@ export function analyzeQueryDocument(
                 if (e.kind === "concat") values.forEach((v) => expect(v, "string", path));
                 else if (values.some((v) => !same(values[0]!, v)))
                     issue("COALESCE operands have incompatible types.", path);
-                return e.kind === "concat"
-                    ? o.string({})
-                    : (values.find((t) => resolve(t).kind !== "unknown") ?? unknown);
+                return e.kind === "concat" ? Type.string({}) : resultType(values, path);
             }
             case "count":
             case "sum":
@@ -332,7 +430,7 @@ export function analyzeQueryDocument(
                 const rows = aggregation;
                 if (!rows) {
                     issue("Aggregates are allowed only in a grouped query's select and orderBy.", path);
-                    return e.kind === "count" ? o.integer({}) : unknown;
+                    return e.kind === "count" ? Type.integer({}) : unknown;
                 }
                 // Aggregate arguments read the group's input rows, and cannot nest aggregates.
                 aggregation = undefined;
@@ -346,7 +444,7 @@ export function analyzeQueryDocument(
                             if (!orderedKinds.includes(value.kind))
                                 issue("COUNT of an expression requires scalar values.", path);
                         } else if (e.value.distinct) issue("A distinct count requires an expression.", path);
-                        return o.integer({});
+                        return Type.integer({});
                     }
                     const value = resolve(argument(e.value.expression, "expression"));
                     if (e.kind === "min" || e.kind === "max") {
@@ -357,7 +455,7 @@ export function analyzeQueryDocument(
                     if (!isNumeric(value)) issue("SUM, AVG and PERCENTILE require numeric values.", path);
                     if (e.kind === "percentile" && !(e.value.fraction >= 0 && e.value.fraction <= 1))
                         issue("A percentile fraction must be between 0 and 1.", path);
-                    return o.double({});
+                    return Type.double({});
                 } finally {
                     aggregation = rows;
                 }
@@ -380,11 +478,20 @@ export function analyzeQueryDocument(
                         issue("A bucket origin must be a timestamp.", path);
                     if (calendar) issue("An origin applies only to units of an hour or shorter.", path);
                 }
-                return value.kind === "date" ? o.date({}) : o.timestamp({});
+                return value.kind === "date" ? Type.date({}) : Type.timestamp({});
             }
             default: {
                 const left = resolve(child(e.value.left, "left"));
                 const right = resolve(child(e.value.right, "right"));
+                if (e.kind === "elementAt") {
+                    if (!isIndex(e.value.right, right)) issue("elementAt requires an integer index.", path);
+                    if (left.kind !== "list") {
+                        if (left.kind !== "unknown") issue("elementAt requires a list.", path);
+                        return unknown;
+                    }
+                    const item = left.value.elementType;
+                    return item.kind === "optional" ? item : Type.optional(item);
+                }
                 if (e.kind === "in" || e.kind === "contains") {
                     const list = e.kind === "in" ? right : left;
                     const item = e.kind === "in" ? left : right;
@@ -392,13 +499,27 @@ export function analyzeQueryDocument(
                         issue("Membership requires a list operand.", path);
                     else if (list.kind === "list" && !same(list.value.elementType, item))
                         issue("Membership element types do not match.", path);
+                } else if (e.kind === "matches") {
+                    expect(left, "string", path);
+                    const pattern = e.value.right;
+                    try {
+                        regex(pattern.kind === "literal" ? pattern.value.value : undefined);
+                    } catch {
+                        issue("matches requires a valid literal RE2 pattern up to 4096 characters.", path);
+                    }
                 } else if (e.kind === "like" || e.kind === "ilike") {
                     expect(left, "string", path);
                     expect(right, "string", path);
                 } else if (["add", "subtract", "multiply", "divide"].includes(e.kind)) {
                     if (!isNumeric(left) || !isNumeric(right))
                         issue("Arithmetic requires numeric operands.", path);
-                    return o.double({});
+                    else if (
+                        e.kind !== "divide" &&
+                        isIndex(e.value.left, left) &&
+                        isIndex(e.value.right, right)
+                    )
+                        integral.add(e);
+                    return Type.double({});
                 } else {
                     if (
                         ["lt", "lte", "gt", "gte"].includes(e.kind) &&
@@ -422,6 +543,25 @@ export function analyzeQueryDocument(
                 return boolean;
             }
         }
+    }
+    function contentType(e: Expression, type: TypeDef) {
+        if (resolve(type).kind === "attachment") return true;
+        if (e.kind !== "struct" || e.value.fields.length !== 2) return false;
+        const file = e.value.fields.find((f) => f.name === "attachment")?.value;
+        const range = e.value.fields.find((f) => f.name === "range")?.value;
+        if (
+            !file ||
+            resolve(expressionTypes.get(file) ?? unknown).kind !== "attachment" ||
+            range?.kind !== "struct"
+        )
+            return false;
+        const bounds: ByteRange = Object.fromEntries(
+            range.value.fields.map((f) => [f.name, f.value.kind === "literal" ? f.value.value.value : NaN])
+        );
+        return (
+            range.value.fields.every((f) => f.name === "offset" || f.name === "length") &&
+            validByteRange(bounds)
+        );
     }
     function selections(values: readonly QuerySelection[], scope: Scope, path: Path): Set<string> {
         const names = new Set<string>();
@@ -454,8 +594,16 @@ export function analyzeQueryDocument(
                     issue("Invalid selection name.", p);
                 if (s.kind === "sub") query(s.value.query, scope, [...p, "value", "query"]);
                 else {
-                    expression(s.value.expression, scope, [...p, "value", "expression"]);
-                    if (options.mode === "entity") {
+                    const type = expression(s.value.expression, scope, [...p, "value", "expression"]);
+                    if (s.value.ensureContent) {
+                        if (options.mode === "entity")
+                            issue("Authorization grants cannot request attachment bytes.", p);
+                        if (!contentType(s.value.expression, type))
+                            issue("Content requires an attachment or a literal byte slice.", p);
+                    } else if (
+                        options.mode === "entity" ||
+                        (options.mode === "pin" && s.value.expression.kind !== "metadata")
+                    ) {
                         const property = selectedProperty(s.value.expression);
                         if (
                             !property ||
@@ -505,7 +653,8 @@ export function analyzeQueryDocument(
         parent: Scope,
         path: Path
     ) {
-        if (options.mode === "entity") issue("Grouped queries return no entities.", [...path, "groupBy"]);
+        if (options.mode === "entity" || options.mode === "pin")
+            issue("Grouped queries return no entities.", [...path, "groupBy"]);
         if (value.where) expect(expression(value.where, rows, [...path, "where"]), "boolean", path);
         const names = new Set<string>();
         const fields = value.groupBy.keys.map((key, i) => {
@@ -516,6 +665,7 @@ export function analyzeQueryDocument(
                 names.has(key.name)
             )
                 issue("Group keys need unique, valid names.", p);
+            if (key.ensureContent) issue("Content is only available in selections.", p);
             names.add(key.name);
             const type = expression(key.expression, rows, [...p, "expression"]);
             if (!orderedKinds.includes(identity(type).kind)) issue("Group keys must be scalar values.", p);
@@ -525,7 +675,7 @@ export function analyzeQueryDocument(
         if (!binding || rows.has(binding))
             issue("Group binding is empty or shadows another binding.", [...path, "groupBy", "binding"]);
         const groups: Scope = new Map(parent);
-        groups.set(binding, o.struct({ fields }));
+        groups.set(binding, Type.struct({ fields }));
         const lookupScope = lookupScopes.get(parent);
         if (lookupScope) lookupScopes.set(groups, lookupScope);
         if (value.page?.after)
@@ -596,7 +746,9 @@ export function analyzeQueryDocument(
         else querySources.delete(value.from.binding);
     }
     if (inputs.size !== fields.length) issue("Duplicate query input name.", ["inputs"]);
-    selections(document.select, new Map(), ["select"]);
+    const root = new Map(actionInputs?.locals);
+    if (actionInputs?.locals) lookupScopes.set(root, actionInputs.locals);
+    selections(document.select, root, ["select"]);
     return { issues, expressionTypes };
 }
 

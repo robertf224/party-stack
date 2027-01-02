@@ -1,16 +1,15 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { makeCachedProxy, replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
-import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
+import { validateContext } from "@party-stack/ontology-host/projection";
+import { replicaBackend } from "@party-stack/ontology-host/replica";
+import { makeCachedProxy } from "@party-stack/ontology-replica/infrastructure";
 import { Effect, Layer, Schema, Scope } from "effect";
 import { projectOntologyBackend } from "./authorization.js";
 import { withInternalCommands } from "./internalAccess.js";
-import { validateContext } from "./policyDefinition.js";
 import { ontologyRpcHandlers } from "./rpc.js";
 import type { OntologyInternalAccess } from "./internalAccess.js";
 import type { OntologyRpcServerOptions } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 
 export type OntologyAuthenticate<R = never> = (
@@ -20,7 +19,7 @@ export type { OntologyInternalAccess } from "./internalAccess.js";
 
 type Common<R> = Omit<
     OntologyRpcServerOptions<R>,
-    "source" | "backend" | "authorize" | "context" | "replica" | "errors"
+    "backend" | "authorize" | "context" | "replica" | "errors" | "dangerouslyAllowInternalAccess"
 >;
 type Role =
     | { readonly kind: "owned"; readonly backend: OwnedBackendService }
@@ -69,13 +68,13 @@ export const prepareOntologyServer = Effect.fn("OntologyServer.prepare")(functio
     options: Common<R> & Role
 ) {
     let backend: OntologyBackendService = options.backend;
-    let source: OntologySource | undefined;
     if (options.kind === "cached-proxy")
         backend = yield* makeCachedProxy({ replica: options.cache, backend });
     else if (options.kind === "replica") {
-        source = replicaStateSource(options.replica);
-        backend = replicaServerBackend(options.replica, backend);
+        backend = replicaBackend(options.replica, backend, options.ir);
     }
+    // A proxy never republishes the upstream peer's pending work.
+    if (options.kind !== "replica" && backend.speculative) backend = { ...backend, speculative: undefined };
     const ir =
         options.ir ??
         (options.kind === "owned"
@@ -88,7 +87,6 @@ export const prepareOntologyServer = Effect.fn("OntologyServer.prepare")(functio
     return {
         ...options,
         backend,
-        source,
         ir,
         context: options.kind === "replica" ? options.replica.context : undefined,
     };
@@ -138,59 +136,11 @@ export const bindOntologyServer = Effect.fn("OntologyServer.bind")(function* <R>
         ...prepared,
         ...view,
         errors: "projected" as const,
-        // Raw journals and speculative state are not policy-projected yet.
-        source: undefined,
-        backend: { ...view.backend, maintenance: prepared.backend.maintenance },
+        // Only the bound selection may deliver rows. Never inherit raw sessions.
+        backend: { ...view.backend, speculative: undefined, maintenance: prepared.backend.maintenance },
         authorize: withInternalCommands(view.authorize, allowInternal),
     };
 });
-
-/** Ordinary provider capabilities of a replica server; speculative state remains a separate extension. */
-export const replicaServerBackend = (
-    replica: ReplicaService,
-    backend: OntologyBackendService
-): OntologyBackendService => {
-    return {
-        ...backend,
-        supportsIdempotency: true,
-        // The ordinary adapter facet stays committed: rows and cursors come
-        // from upstream. Published predictions travel only through source.
-        // Local staged/cached attachments still belong to this server.
-        attachments: {
-            stage: (value, bytes) =>
-                replica.attachments
-                    .create(bytes, { id: value.id })
-                    .pipe(Effect.map((created) => created.attachment)),
-            read: (value, range) =>
-                replica.attachments
-                    .source(value)
-                    .pipe(
-                        Effect.map((source) =>
-                            range ? sliceByteSource(source, range.offset ?? 0, range.length) : source
-                        )
-                    ),
-            metadata: (value, settings) =>
-                replica.attachments.metadata(value, settings).pipe(
-                    Effect.map(({ name, dimensions, ...rest }) => ({
-                        ...rest,
-                        name: name ?? undefined,
-                        dimensions: dimensions ?? undefined,
-                    }))
-                ),
-        },
-        // Reusable handles may have been staged here. Keep call-supplied uploads transient.
-        executeFunction: (...call) => replica.executeFunction(...call),
-        applyAction: (invocation) =>
-            Effect.gen(function* () {
-                for (const upload of invocation.attachmentUploads ?? [])
-                    yield* replica.attachments.create(upload.blob, { id: upload.attachment.id });
-                return yield* replica.actions.apply(
-                    { ...invocation, attachmentUploads: undefined },
-                    { optimistic: true }
-                );
-            }),
-    };
-};
 
 /** One role/policy composition for transports with an already authenticated binding. */
 export const ontologyServerHandlers = <R = never>(options: OntologyServerBindingOptions<R>) =>

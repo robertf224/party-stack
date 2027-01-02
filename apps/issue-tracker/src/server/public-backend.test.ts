@@ -1,5 +1,6 @@
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
-import { o, type OntologyIR } from "@party-stack/ontology";
+import { Type, type OntologyIR } from "@party-stack/ontology";
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -17,7 +18,7 @@ const object = (name: string, properties: string[]) => ({
     displayName: name,
     pluralDisplayName: name,
     primaryKey: "id",
-    properties: properties.map((name) => ({ name, displayName: name, type: o.string({}) })),
+    properties: properties.map((name) => ({ name, displayName: name, type: Type.string({}) })),
 });
 const full: OntologyIR = {
     types: [],
@@ -39,7 +40,16 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                 mutators: {},
             });
             const backend = publicBackend(owned, visible);
-            const before = yield* backend.loadSubset(objectSubset("User"));
+            expect(backend.changes?.mode).toBe("journal");
+            const scoped = publicBackend(
+                {
+                    ...owned,
+                    changes: { ...owned.changes!, mode: "projection", objectTypes: ["User", "Session"] },
+                },
+                visible
+            );
+            expect(scoped.changes).toMatchObject({ mode: "projection", objectTypes: ["User"] });
+            const before = yield* readObjects(backend, objectSubset("User"));
             yield* owned.storage.transaction((tx) =>
                 Effect.gen(function* () {
                     yield* tx.put("User", { id: "ada", givenName: "Ada", privateField: "private metadata" });
@@ -51,7 +61,8 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                     yield* tx.put("Session", { id: "session", token: "private token" });
                 })
             );
-            const search = yield* backend.loadSubset(
+            const search = yield* readObjects(
+                backend,
                 objectSubset("User", { where: ilike(field("givenName"), "%gr%") })
             );
             expect(search.rows).toEqual([{ key: "grace", value: { id: "grace", givenName: "Grace" } }]);
@@ -60,10 +71,12 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                 { kind: "put", objectType: "User", key: "ada", value: { id: "ada", givenName: "Ada" } },
                 { kind: "put", objectType: "User", key: "grace", value: { id: "grace", givenName: "Grace" } },
             ]);
-            expect((yield* Effect.result(backend.loadSubset(objectSubset("Session"))))._tag).toBe("Failure");
+            expect((yield* Effect.result(readObjects(backend, objectSubset("Session"))))._tag).toBe(
+                "Failure"
+            );
             expect(
                 (yield* Effect.result(
-                    backend.loadSubset(objectSubset("User", { where: ilike(field("privateField"), "%") }))
+                    readObjects(backend, objectSubset("User", { where: ilike(field("privateField"), "%") }))
                 ))._tag
             ).toBe("Failure");
             yield* owned.storage.transaction((tx) => tx.delete("Session", "session"));
@@ -97,7 +110,7 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                         },
                     },
                 });
-                const before = yield* backend.loadSubset(objectSubset("User"));
+                const before = yield* readObjects(backend, objectSubset("User"));
                 const watchChanges = yield* owned.changes!.watch!;
                 const notification = yield* Effect.forkScoped(Stream.runHead(watchChanges), {
                     startImmediately: true,
@@ -114,6 +127,14 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                     })
                 );
                 yield* Fiber.join(notification).pipe(Effect.timeout("1 second"));
+                const server = yield* makeOntologyServer({
+                    kind: "owned",
+                    backend: owned,
+                    context: { user: signed.user.id },
+                });
+                const bound = yield* server.bind("");
+                expect(bound.options.ir?.objectTypes.map((type) => type.name)).toContain("User");
+                expect(bound.options.ir?.objectTypes.map((type) => type.name)).not.toContain("Session");
                 const page = yield* backend.changes!.pull({ cursor: before.cursor });
                 const changes = page.commits.flatMap((commit) => commit.changes);
                 expect(changes).toEqual([
@@ -129,7 +150,8 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
                         },
                     },
                 ]);
-                const profiles = yield* backend.loadSubset(
+                const profiles = yield* readObjects(
+                    backend,
                     objectSubset("User", { where: ilike(field("givenName"), "%lin%") })
                 );
                 expect(profiles.rows.map((row) => row.value)).toEqual([
@@ -143,7 +165,7 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
     );
 });
 
-it("constructs the real authenticated policy server and exposes its projected definition", async () => {
+it("requires a registered user to open the authenticated policy server", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -153,11 +175,9 @@ it("constructs the real authenticated policy server and exposes its projected de
                     tables: yield* Memory.make(),
                     mutators: {},
                 });
-                const result = yield* Effect.result(
-                    makeOntologyServer({ kind: "owned", backend: owned, context: { userId: "ada" } })
-                );
-                expect(result._tag === "Failure" ? result.failure.issues : []).toEqual([]);
-                expect(result._tag).toBe("Success");
+                const server = () =>
+                    makeOntologyServer({ kind: "owned", backend: owned, context: { user: "ada" } });
+                expect(yield* Effect.isFailure(server())).toBe(true);
             })
         )
     );

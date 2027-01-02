@@ -6,6 +6,9 @@
         "url": "git+https://github.com/robertf224/party-stack.git",
         "directory": "packages/expo-worker"
     },
+    "bin": {
+        "expo-worker": "./cli.mjs"
+    },
     "files": [
         "lib",
         "metro.cjs",
@@ -16,7 +19,9 @@
         "ios",
         "android",
         "native-worker.cjs",
-        "react-native.config.js"
+        "react-native.config.js",
+        "cli.mjs",
+        "patches"
     ],
     "type": "module",
     "sideEffects": false,

@@ -1,6 +1,7 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset, compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
@@ -24,8 +25,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
             ],
         },
     ],
@@ -35,7 +36,7 @@ const point = (id: string) => ({ objectType: "Item", query: { where: eq(field("i
 const until = <E, R>(predicate: Effect.Effect<boolean, E, R>) =>
     Effect.repeat(Effect.yieldNow, { until: () => predicate }).pipe(Effect.asVoid);
 const fixture = Effect.fnUntraced(function* (
-    watchSubset: NonNullable<OntologyBackendService["watchSubset"]>,
+    watch: NonNullable<OntologyBackendService["watch"]>,
     settings?: {
         withAsyncPageRead?: TablesService["withAsyncPageRead"];
         beforeResponse?: Effect.Effect<void>;
@@ -86,8 +87,8 @@ const fixture = Effect.fnUntraced(function* (
             supportsIdempotency: false,
             applyAction: settings?.applyAction ?? (() => Effect.die("Unexpected action")),
             executeFunction: () => Effect.void,
-            watchSubset,
-            loadSubset: (request) =>
+            watch,
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const compiled = yield* compileObjectSubset(ir, request);
                     loads++;
@@ -96,7 +97,8 @@ const fixture = Effect.fnUntraced(function* (
                         rows: evaluateQuery(values, compiled.query),
                         complete: true,
                     };
-                }),
+                })
+            ),
         }),
     });
     return {
@@ -123,7 +125,7 @@ test("fresh reads wait for actual watch acquisition while demand and unrelated s
                 const release = yield* Deferred.make<void>();
                 const f = yield* fixture((request) =>
                     Effect.gen(function* () {
-                        if (request.where && JSON.stringify(request.where).includes('"a"')) {
+                        if (JSON.stringify(request).includes('"a"')) {
                             yield* Deferred.succeed(opening, undefined);
                             yield* Deferred.await(release);
                         }
@@ -335,9 +337,9 @@ test("marking demanded data stale reloads a subset a healthy watch keeps current
 
 const changeFeed = Effect.fnUntraced(function* () {
     const events = yield* PubSub.unbounded<SubsetWatchEvent>();
-    const watchSubset: NonNullable<OntologyBackendService["watchSubset"]> = () =>
+    const watch: NonNullable<OntologyBackendService["watch"]> = () =>
         Effect.map(PubSub.subscribe(events), (subscription) => Stream.fromSubscription(subscription));
-    return { events, watchSubset };
+    return { events, watch };
 });
 const valueOf = (
     replica: { get: (type: string, key: string) => Effect.Effect<unknown, BackendError> },
@@ -349,7 +351,7 @@ test("watch row changes apply without reloading, and an exit is read back by key
         Effect.scoped(
             Effect.gen(function* () {
                 const feed = yield* changeFeed();
-                const f = yield* fixture(feed.watchSubset);
+                const f = yield* fixture(feed.watch);
                 yield* f.replica.demand(subset);
                 yield* f.replica.syncSubset(subset);
                 expect(f.loads).toBe(1);
@@ -391,7 +393,7 @@ test("watch row changes wait while our own action is in flight, then reload", as
                 const sending = yield* Deferred.make<void>();
                 const reply = yield* Deferred.make<void>();
                 let f: Effect.Success<ReturnType<typeof fixture>> | undefined;
-                f = yield* fixture(feed.watchSubset, {
+                f = yield* fixture(feed.watch, {
                     applyAction: (action) =>
                         Effect.gen(function* () {
                             yield* Deferred.succeed(sending, undefined);
@@ -489,13 +491,16 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                     }
                 );
                 const session = yield* f.replica.openClient();
-                const selection = { inspectActions: false, actionIds: [], subsets: [] };
-                yield* f.replica.subscribeClient(session, { generation: 1, selection });
+
+                yield* f.replica.subscribeClient(session, {
+                    generation: 1,
+                    query: { select: [] },
+                });
                 events.length = 0;
                 const update = yield* f.replica
                     .updateClientView(session, {
                         generation: 2,
-                        selection: { ...selection, subsets: [point("b")] },
+                        query: objectDocument(objectSubset("Item", point("b").query)),
                     })
                     .pipe(Effect.forkScoped({ startImmediately: true }));
                 yield* TestClock.adjust(1);
@@ -570,7 +575,7 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
                 const client = yield* f.replica.openClient();
                 const delivery = yield* f.replica.subscribeClient(client, {
                     generation: 1,
-                    selection: { inspectActions: false, actionIds: [], subsets: [point("a")] },
+                    query: objectDocument(objectSubset("Item", point("a").query)),
                 });
                 const received: boolean[] = [];
                 yield* Stream.runForEach(delivery.frames, (frame) =>
@@ -599,3 +604,46 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
         ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"))
     );
 });
+
+test("dropping a link retires watches and reconnect repairs the gap without waiting for a retry", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let attempts = 0;
+                let active = 0;
+                const f = yield* fixture(
+                    () =>
+                        Effect.acquireRelease(
+                            Effect.sync(() => {
+                                attempts++;
+                                active++;
+                                return Stream.never;
+                            }),
+                            () =>
+                                Effect.sync(() => {
+                                    active--;
+                                })
+                        ),
+                    { startSync: true }
+                );
+                yield* f.replica.demand(subset);
+                yield* f.replica.syncSubset(subset);
+                expect(f.loads).toBe(1);
+                expect(active).toBe(1);
+                yield* f.network.set(false);
+                yield* TestClock.adjust(0);
+                expect(active).toBe(0);
+                f.edit(7);
+                yield* TestClock.adjust("10 minutes");
+                expect(attempts).toBe(1);
+                expect(f.loads).toBe(1);
+                expect((yield* f.replica.get("Item", "a"))?.value).toBe(0);
+                yield* f.network.set(true);
+                yield* TestClock.adjust(0);
+                yield* f.replica.syncSubset(subset);
+                expect(attempts).toBe(2);
+                expect(active).toBe(1);
+                expect((yield* f.replica.get("Item", "a"))?.value).toBe(7);
+            })
+        ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"))
+    ));

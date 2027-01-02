@@ -1,7 +1,6 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
+import { liveQueryHandler, BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { acquireWatch } from "@party-stack/ontology-backend/query";
 import { Effect, Stream } from "effect";
-import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyOperationsClient } from "./operations.js";
 import type { OntologyDescription, OntologyRpcClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -12,6 +11,23 @@ export function makeRpcBackend(
     description: OntologyDescription,
     operations: OntologyOperationsClient
 ): OntologyBackendService {
+    const acknowledge =
+        (kind: "committed" | "speculative") =>
+        (position: import("@party-stack/ontology-backend/delivery").DeliveryPosition) =>
+            client
+                .AckDelivery({ kind, position })
+                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)));
+    const acknowledgeDelivery = {
+        committed: description.delivery ? acknowledge("committed") : undefined,
+        speculative: description.speculative?.delivery ? acknowledge("speculative") : undefined,
+    };
+    const unexpected = () =>
+        new BackendError({
+            operation: "LiveQuery",
+            kind: "InvalidResponse",
+            retryable: false,
+            message: "The source answered a different live query mode.",
+        });
     // One stream represents one attempt, like every other adapter. Replica watch
     // supervision must see EOF/errors to invalidate coverage and apply retry policy.
     return {
@@ -22,18 +38,11 @@ export function makeRpcBackend(
                             operations.attachments
                                 .create(bytes, {
                                     id: value.id,
-                                    eager: description.replication === "committed",
+                                    eager: !description.speculative,
                                 })
                                 .pipe(Effect.map((created) => created.attachment))
                       : undefined,
-                  read: (value, range) =>
-                      operations.attachments
-                          .source(value)
-                          .pipe(
-                              Effect.map((source) =>
-                                  range ? sliceByteSource(source, range.offset ?? 0, range.length) : source
-                              )
-                          ),
+                  read: (value, range) => operations.attachments.open(value, range),
                   metadata: (value, settings) =>
                       client
                           .AttachmentMetadata({ attachment: value, select: settings?.select })
@@ -46,6 +55,7 @@ export function makeRpcBackend(
             : undefined,
         encrypted: description.encrypted
             ? {
+                  encrypt: operations.encrypt,
                   decrypt: (value) =>
                       client
                           .Decrypt({ value })
@@ -55,20 +65,23 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
-        query: (document, settings) => operations.query(document, settings?.inputs),
-        resolveActionParameters: description.actionParameterResolution
+        actionCapabilities: description.actionCapabilities,
+
+        resolveActionParameters: description.resolveActionParameters
             ? operations.resolveActionParameters
             : undefined,
         changes: description.changes
             ? {
+                  mode: description.changes.mode,
+                  objectTypes: description.changes.objectTypes,
                   pull: (request) =>
                       client
                           .PullChanges(request)
                           .pipe(
                               Effect.mapError((cause) => classifyBackendFailure("remote.pullChanges", cause))
                           ),
-                  watch: description.watchChanges
-                      ? acquireRpcWatch(
+                  watch: description.changes.watch
+                      ? acquireWatch(
                             client
                                 .WatchChanges()
                                 .pipe(
@@ -82,16 +95,14 @@ export function makeRpcBackend(
                       : undefined,
               }
             : undefined,
-        watchSubset: description.watchSubset
-            ? (subset) =>
-                  acquireRpcWatch(
+        watch: description.watch
+            ? (document) =>
+                  acquireWatch(
                       client
-                          .WatchSubset(subset)
-                          .pipe(
-                              Stream.mapError((cause) => classifyBackendFailure("remote.watchSubset", cause))
-                          ),
+                          .Watch(document)
+                          .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.watch", cause))),
                       "reset",
-                      "remote.watchSubset"
+                      "remote.watch"
                   ).pipe(
                       Effect.map((stream) =>
                           stream.pipe(
@@ -100,29 +111,56 @@ export function makeRpcBackend(
                       )
                   )
             : undefined,
-        subscribeSelection: description.delivery
-            ? (selection, _policy, resume) =>
-                  Effect.succeed({
-                      frames: client
-                          .SubscribeSelection({ selection, resume })
-                          .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause))),
-                      acknowledge: (position) =>
-                          client
-                              .AckDelivery({ kind: "committed", position })
-                              .pipe(
-                                  Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause))
-                              ),
-                  })
-            : undefined,
-        acknowledgeDelivery: description.delivery
-            ? (position) =>
-                  client
-                      .AckDelivery({ kind: "committed", position })
-                      .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
-            : undefined,
-        loadSubset: (subset) =>
+        // Native plans and invalidation-backed plans both run at the server.
+        // Never infer that a result batch can be installed as object coverage.
+        liveQuery: liveQueryHandler(
+            (document, settings) =>
+                client
+                    .LiveQuery({
+                        kind: "result",
+                        document,
+                        inputs: settings?.inputs,
+                    })
+                    .pipe(
+                        Stream.mapError((cause) => classifyBackendFailure("remote.liveQuery", cause)),
+                        Stream.mapEffect((batch) =>
+                            "roots" in batch ? Effect.succeed(batch) : Effect.fail(unexpected())
+                        )
+                    ),
+            {
+                acknowledge: acknowledgeDelivery,
+                open: (document, { delivery: { client: session, resume } }) => {
+                    const ack = session ? acknowledgeDelivery.speculative : acknowledgeDelivery.committed;
+                    if (!ack)
+                        return Effect.fail(
+                            new BackendError({
+                                operation: "LiveQuery",
+                                kind: "NotImplemented",
+                                retryable: false,
+                                message: "Retained delivery is not available on this endpoint.",
+                            })
+                        );
+                    return Effect.succeed({
+                        frames: client
+                            .LiveQuery({ kind: "retained", document, client: session, resume })
+                            .pipe(
+                                Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause)),
+                                Stream.mapEffect((frame) =>
+                                    "streamId" in frame ? Effect.succeed(frame) : Effect.fail(unexpected())
+                                )
+                            ),
+                        acknowledge: ack,
+                    });
+                },
+            }
+        ),
+
+        // The remote planner can accept a full validated document. It picks
+        // its physical plan and limits locally. No capability probe over RPC.
+        supports: () => ({ execute: "exact", watch: description.watch ? "exact" : "unsupported" }),
+        execute: (document, settings) =>
             client
-                .LoadSubset(subset)
+                .Query({ document, inputs: settings?.inputs, coverage: settings?.coverage })
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
@@ -145,6 +183,7 @@ export function makeRpcBackend(
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.applyAction", cause)));
         }),
         executeFunction: operations.executeFunction,
+        streamFunction: operations.streamFunction,
         validateAction: (name, parameters, settings) =>
             client
                 .ValidateAction({ name, parameters, knownParameters: settings?.knownParameters })

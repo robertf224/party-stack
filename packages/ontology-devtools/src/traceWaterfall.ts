@@ -1,6 +1,6 @@
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
-export type PerformanceSpan = ReturnType<NonNullable<LiveOntology["traces"]>["getSnapshot"]>[number];
+export type PerformanceSpan = ReturnType<NonNullable<OntologyReplica["traces"]>["getSnapshot"]>[number];
 export function groupTraces(spans: readonly PerformanceSpan[]) {
     const groups = new Map<string, PerformanceSpan[]>();
     for (const span of spans) {

@@ -21,12 +21,11 @@ route, as in the [TanStack Start guide](/docs/tanstack-start).
 
 ## Query saved accounts
 
-`authenticationObjects` is exported by `@party-stack/ontology/authentication`.
-These are typed TanStack DB collection descriptors, like your generated `objects`.
-They resolve through the current provider's `dbClient`; importing them opens no
-connection or storage.
+Use `authenticationQuery` from `@party-stack/ontology/authentication`.
+The hooks run the query against the current Connect view. Importing the
+builder opens no connections or storage.
 
-| Descriptor                  | Contents                                                                    |
+| Object type                 | Contents                                                                    |
 | --------------------------- | --------------------------------------------------------------------------- |
 | `OAuthConnection`           | Saved OAuth accounts, including title, user ID, and status                  |
 | `ExternalSessionConnection` | Sessions verified by an external authentication system, such as Better Auth |
@@ -38,13 +37,13 @@ connection or storage.
 For example, inside `AuthenticationProvider`:
 
 ```tsx
-import { authenticationObjects } from "@party-stack/ontology/authentication";
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { authenticationQuery } from "@party-stack/ontology/authentication";
+import { eq } from "@party-stack/ontology/query";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 
-const { data: accounts } = useLiveSuspenseQuery((q) =>
-    q
-        .from({ account: authenticationObjects.OAuthConnection })
+const { data: accounts } = useLiveSuspenseQuery(
+    authenticationQuery
+        .from({ account: "OAuthConnection" })
         .where(({ account }) => eq(account.application, "app"))
         .select(({ account }) => ({
             id: account.id,
@@ -70,10 +69,10 @@ This OAuth example uses application `app`, configured in the
 your app; reconnecting is a separate operation from choosing an account.
 
 ```tsx title="src/app/ProfileSwitcher.tsx"
-import { authenticationObjects, type AccountRef } from "@party-stack/ontology/authentication";
+import { authenticationQuery, type AccountRef } from "@party-stack/ontology/authentication";
 import { useAuthentication } from "@party-stack/ontology-react/authentication";
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { eq } from "@party-stack/ontology/query";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { useState } from "react";
 import { foundry } from "./foundry-config";
 
@@ -89,9 +88,9 @@ export function ProfileSwitcher({
         applicationId: "app",
         redirectUrl: foundry.oauth.redirectUrl,
     });
-    const { data: accounts } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ account: authenticationObjects.OAuthConnection })
+    const { data: accounts } = useLiveSuspenseQuery(
+        authenticationQuery
+            .from({ account: "OAuthConnection" })
             .where(({ account }) => eq(account.application, "app"))
             .select(({ account }) => ({
                 kind: "oauth" as const,
@@ -211,10 +210,10 @@ tab's data view while the worker retains its persistent replica.
 prevent an existing replica from displaying retained data. Signing out removes
 credential access; it does not erase downloaded application data or queued actions.
 
-For Better Auth accounts, query `authenticationObjects.ExternalSessionConnection`
+For Better Auth accounts, query `authenticationQuery.from({ account: "ExternalSessionConnection" })`
 and call `authentication.attachExternalSession` after the normal Better Auth
 sign-in flow. See [Better Auth](/docs/better-auth#configure-better-auth). API-key
-accounts use `authenticationObjects.ApiKeyConnection` and `connectApiKey`.
+accounts use `authenticationQuery.from({ account: "ApiKeyConnection" })` and `connectApiKey`.
 `AccountRef`, exported from `@party-stack/ontology/authentication`, identifies an
 account as `{ kind: "oauth" | "api-key" | "external-session", id }`. Sign-in and
 `connections()` results include that discriminator. Live-query rows are ordinary

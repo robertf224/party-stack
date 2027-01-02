@@ -1,0 +1,90 @@
+.journal {
+    margin: 20px 0 24px;
+}
+.journal .head,
+.journal .entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.journal h2 {
+    font:
+        500 24px/1.4 Georgia,
+        serif;
+    letter-spacing: -0.02em;
+    margin: 0 0 6px;
+    flex: 1;
+}
+.journal span {
+    font-size: 12px;
+    color: #426c5d;
+}
+.journal input,
+.journal button {
+    font: inherit;
+    font-size: 14px;
+    padding: 11px 14px;
+    border: 1px solid #ccb997;
+    border-radius: 9px;
+    color: inherit;
+    background: #fffef7;
+}
+.journal input {
+    flex: 1;
+    min-width: 0;
+}
+.journal button {
+    font-weight: 600;
+    background: #214652;
+    color: white;
+    border-color: #214652;
+    cursor: pointer;
+}
+.journal button:hover {
+    background: #326674;
+}
+.journal input:focus-visible,
+.journal button:focus-visible {
+    outline: 2px solid #b45139;
+    outline-offset: 2px;
+}
+.journal ol {
+    padding: 0;
+    list-style: none;
+    font:
+        15px/1.55 system-ui,
+        sans-serif;
+    max-height: 164px;
+    overflow: auto;
+    margin: 4px 0;
+}
+.journal li {
+    display: flex;
+    gap: 16px;
+    align-items: baseline;
+    border-bottom: 1px dashed #d8c8ae;
+    padding: 8px 0;
+    overflow-wrap: anywhere;
+}
+.journal time {
+    min-width: 62px;
+    color: #865230;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 420px) {
+    .journal .head {
+        flex-wrap: wrap;
+    }
+    .journal h2 {
+        flex-basis: 100%;
+        margin-bottom: 0;
+    }
+    .journal span:not(:empty) {
+        margin-bottom: 8px;
+    }
+    .journal input,
+    .journal button {
+        padding: 10px;
+    }
+}

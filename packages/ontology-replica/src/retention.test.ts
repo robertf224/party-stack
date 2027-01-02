@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, field, gte } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -16,7 +16,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: ["write", "queued"].map((name) => ({ name, displayName: name, parameters: [], logic: [] })),
+    actionTypes: ["write", "queued"].map((name) => ({ name, displayName: name, parameters: [] })),
     objectTypes: [
         {
             name: "Row",
@@ -24,8 +24,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Rows",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -113,6 +113,22 @@ const setup = Effect.fnUntraced(function* (execute: ReplicaOptions["execute"] = 
     const replica = yield* makeReplica(options);
     yield* replica.syncOnce;
     return { replica, options, tables, put };
+});
+
+test("an optimistic request without a local implementation is queued without a prediction", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { replica } = yield* setup();
+                const entry = yield* replica.enqueue(
+                    { id: "no-program", name: "queued", parameters: {} },
+                    { optimistic: true }
+                );
+                expect(entry).toMatchObject({ optimistic: true, prediction: "none", state: "queued" });
+                expect((yield* replica.pending)[0]?.prediction).toBe("none");
+            })
+        )
+    );
 });
 
 test("overlapping demands retain only their rows and the prefix influencing a bounded window", async () => {
@@ -415,3 +431,92 @@ test("owner restart discards abandoned query leases while retaining pins and pen
         )
     );
 });
+
+it.effect("a rebase only rewrites changed action dependencies and predictions", () =>
+    Effect.gen(function* () {
+        const raw = yield* Memory.make();
+        const namespace = "rebase";
+        const name = (key: string) => JSON.stringify(["replica", namespace, key]);
+        const roots = new Set([name("action-rows"), name("action-queries"), name("outbox")]);
+        let writes = 0;
+        const count = (table: { name: string }, n = 1) => {
+            if (roots.has(table.name)) writes += n;
+        };
+        const tables: typeof raw = {
+            ...raw,
+            transaction: (body) =>
+                raw.transaction((tx) =>
+                    body({
+                        ...tx,
+                        put: (table, key, value) => {
+                            count(table);
+                            return tx.put(table, key, value);
+                        },
+                        putMany: (table, rows) => {
+                            count(table, rows.length);
+                            return tx.putMany(table, rows);
+                        },
+                        delete: (table, key) => {
+                            count(table);
+                            return tx.delete(table, key);
+                        },
+                        ...(tx.deleteMany
+                            ? {
+                                  deleteMany: (table, keys) => {
+                                      count(table, keys.length);
+                                      return tx.deleteMany!(table, keys);
+                                  },
+                              }
+                            : {}),
+                    })
+                ),
+        };
+        const backend = yield* ownedFixture({ namespace: "rebase-source", ir, tables: yield* Memory.make() });
+        let executions = 0;
+        const replica = yield* makeReplica({
+            namespace,
+            ir,
+            tables,
+            backend,
+            startSync: false,
+            execute: (tx, invocation) =>
+                Effect.gen(function* () {
+                    executions++;
+                    if (invocation.id === "switch") return yield* tx.put("Row", { id: "selector", count: 1 });
+                    if (invocation.id === "tail") return;
+                    const dynamic = invocation.id === "consumer";
+                    const next = dynamic ? ((yield* tx.get("Row", "selector"))?.count ?? 0) : 0;
+                    yield* tx.get("Row", "dep-" + String(next));
+                    yield* tx.loadSubset("Row", { where: eq(field("count"), Number(next) + 20) });
+                    yield* tx.put("Row", { id: invocation.id, count: next });
+                }),
+        });
+        const enqueue = (id: string) => replica.enqueue({ id, name: "queued", parameters: {} });
+        yield* enqueue("switch");
+        yield* enqueue("consumer");
+        for (let i = 0; i < 40; i++) yield* enqueue("sibling-" + i);
+        yield* enqueue("tail");
+        writes = 0;
+        executions = 0;
+        yield* replica.remove("tail");
+        expect(executions).toBe(42);
+        expect(writes).toBe(1);
+        expect((yield* replica.get("Row", "consumer"))?.count).toBe(1);
+        writes = 0;
+        yield* replica.remove("switch");
+        expect((yield* replica.get("Row", "consumer"))?.count).toBe(0);
+        // Drop the switch and its row, then replace one row and one predicate.
+        expect(writes).toBe(6);
+        const keys = Table.make<{ action: string; key: string }>({ name: name("action-rows") });
+        const predicate = Table.make<{ action: string; subset: unknown }>({ name: name("action-queries") });
+        const where = eq(field("action"), "consumer");
+        expect((yield* raw.query(keys, { where })).map((row) => row.value.key).sort()).toEqual([
+            "consumer",
+            "dep-0",
+            "selector",
+        ]);
+        expect((yield* raw.query(predicate, { where })).map((row) => row.value.subset)).toEqual([
+            { objectType: "Row", query: { where: eq(field("count"), 20) } },
+        ]);
+    })
+);

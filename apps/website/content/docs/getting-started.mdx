@@ -11,23 +11,21 @@ This example connects to an existing server. The [server guide](/docs/server)
 creates the `Issue` type and `createIssue` action used here.
 
 ```sh
-pnpm add @party-stack/ontology @tanstack/db@1.0.0-rc.1.4
+pnpm add @party-stack/ontology
 ```
 
-Party Stack currently targets this exact TanStack DB release. For the optional
-ordered-query and React Suspense fixes, see [installation instructions](/docs/installation#tanstack-db-fixes).
-
 ```ts
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
-import { queryOnce } from "@tanstack/db";
+import { queryBuilder } from "@party-stack/ontology/query";
 
-const ontology = await createLiveOntology({
+const ontology = await createOntologyReplica({
     client: httpClient("https://example.com/api/ontology/rpc"),
     writes: { defaultVisibility: "optimistic" },
 });
 
-const issues = await queryOnce((q) => q.from({ issue: ontology.objects.Issue! }));
+const query = queryBuilder();
+const issues = await ontology.query(query.from({ issue: "Issue" }).limit(25), { readFrom: "replica" });
 
 await ontology.actions.createIssue!({ title: "Try Party Stack" });
 
@@ -40,7 +38,7 @@ not delete data on the server.
 
 Action calls predict the change locally and resolve when the authoritative result
 arrives. Catch a rejected call to display a failure. With generated types, you can
-use `ontology.objects.Issue` and `ontology.actions.createIssue` without the `!`.
+import `query` from `generated/query.ts` and use `ontology.actions.createIssue` without the `!`.
 
 ## Choose a guide
 

@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import * as q from "../query/ir.js";
-import { o } from "./generated/builders.js";
+import { TypeDef as Type, Expression as IRExpression } from "./generated/builders.js";
 import { validate } from "./validate.js";
 import type { Expression, OntologyIR, TypeDef } from "./generated/types.js";
 
 const parameter = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const inputs = [parameter("amount", o.integer({})), parameter("label", o.string({}))];
-const definition = (expression: Expression, type: TypeDef = o.unknown({})): OntologyIR => ({
+const inputs = [parameter("amount", Type.integer({})), parameter("label", Type.string({}))];
+const definition = (expression: Expression, type: TypeDef = Type.unknown({})): OntologyIR => ({
     types: [],
     objectTypes: [],
     linkTypes: [],
@@ -15,10 +15,29 @@ const definition = (expression: Expression, type: TypeDef = o.unknown({})): Onto
         {
             name: "save",
             displayName: "Save",
-            logic: [],
+
             parameters: [...inputs, { ...parameter("result", type), defaultValue: expression }],
         },
     ],
+});
+
+test("an expression with a dynamic branch cannot fill a typed reference", () => {
+    const editor = Type.ontologyReference({ ontology: "editor" });
+    const dynamic = Type.ontologyReference();
+    for (const expression of [
+        IRExpression.coalesce([q.input("editor"), q.input("data")]),
+        q.caseExpression({
+            branches: [{ condition: q.literal(true), result: q.input("data") }],
+            else: q.input("editor"),
+        }),
+    ]) {
+        const ir = definition(expression, editor);
+        const parameters = ir.actionTypes[0]!.parameters;
+        parameters.unshift(parameter("editor", editor), parameter("data", dynamic));
+        expect(validate(ir)).toMatchObject({ kind: "err", value: [{ code: "IncompatibleDefault" }] });
+        parameters.at(-1)!.type = dynamic;
+        expect(validate(ir).kind).toBe("ok");
+    }
 });
 
 test("action defaults share scalar typing, including numeric result constraints and CASE", () => {
@@ -34,8 +53,8 @@ test("action defaults share scalar typing, including numeric result constraints 
         ],
         else: q.literal(0),
     });
-    expect(validate(definition(expression, o.integer({})))).toEqual({ kind: "ok", value: undefined });
-    expect(validate(definition(q.eq(q.input("amount"), q.literal(0)), o.string({})))).toMatchObject({
+    expect(validate(definition(expression, Type.integer({})))).toEqual({ kind: "ok", value: undefined });
+    expect(validate(definition(q.eq(q.input("amount"), q.literal(0)), Type.string({})))).toMatchObject({
         kind: "err",
         value: expect.arrayContaining([expect.objectContaining({ code: "IncompatibleDefault" })]),
     });
@@ -69,7 +88,7 @@ test.each([
 test("queries and action defaults accept ordered booleans without accepting mixed scalar families", () => {
     for (const op of [q.lt, q.lte, q.gt, q.gte]) {
         const expression = op(q.literal(false), q.literal(true));
-        const ir = definition(expression, o.boolean({}));
+        const ir = definition(expression, Type.boolean({}));
         expect(validate(ir)).toEqual({ kind: "ok", value: undefined });
         expect(q.validateQueryDocument(ir, { select: [q.selectField("result", expression)] })).toEqual([]);
         expect(
@@ -82,8 +101,8 @@ test("queries and action defaults accept ordered booleans without accepting mixe
 
 test("action clocks and UUIDs remain unavailable to query plans", () => {
     for (const [expression, type] of [
-        [o.Expression.uuid({}), o.string({})],
-        [o.Expression.now({}), o.timestamp({})],
+        [IRExpression.uuid({}), Type.string({})],
+        [IRExpression.now({}), Type.timestamp({})],
     ] as const) {
         const ir = definition(expression, type);
         expect(validate(ir).kind).toBe("ok");
@@ -92,5 +111,42 @@ test("action clocks and UUIDs remain unavailable to query plans", () => {
                 expect.objectContaining({ message: expect.stringContaining("Clock and random") }),
             ])
         );
+    }
+});
+
+test.each([
+    [q.concat(q.literal("review/"), q.input("ref")), true],
+    [q.length(q.input("ref")), true],
+    [q.like(q.input("ref"), q.literal("a%")), true],
+    [q.add(q.input("ref"), q.literal(1)), false],
+] as const)("scalar expressions use the referenced type's primary key %#", (expression, stringKey) => {
+    const ref = parameter("ref", Type.objectReference("Item"));
+    for (const string of [true, false]) {
+        const ir: OntologyIR = {
+            ...definition(expression),
+            objectTypes: [
+                {
+                    name: "Item",
+                    displayName: "Item",
+                    pluralDisplayName: "Items",
+                    primaryKey: "id",
+                    properties: [parameter("id", string ? Type.string() : Type.integer())],
+                },
+            ],
+            actionTypes: [
+                {
+                    name: "save",
+                    displayName: "Save",
+
+                    parameters: [ref, { ...parameter("result", Type.unknown()), defaultValue: expression }],
+                },
+            ],
+        };
+        expect(validate(ir).kind).toBe(string === stringKey ? "ok" : "err");
+        const issues = q.validateQueryDocument(ir, {
+            inputs: [ref],
+            select: [q.selectField("result", expression)],
+        });
+        expect(issues.length === 0).toBe(string === stringKey);
     }
 });

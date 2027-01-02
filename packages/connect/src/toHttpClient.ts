@@ -1,6 +1,8 @@
 import { Effect, Stream } from "effect";
 import { HttpClient, HttpClientError, type HttpClientRequest, HttpClientResponse } from "effect/http";
+import { hostedRequest } from "./hostedRequest.js";
 import type { ConnectionEgress, ConnectionEgressHandlers } from "./types.js";
+import type { OpenedEgress } from "@party-stack/ontology-backend/owned";
 
 const toBody = (request: HttpClientRequest.HttpClientRequest) =>
     Effect.gen(function* () {
@@ -25,10 +27,31 @@ const toBody = (request: HttpClientRequest.HttpClientRequest) =>
  * cancels it. An egress failure, such as a connection that needs authentication, is the
  * cause of the `TransportError` the client fails with.
  */
-export const toHttpClient = (egress: ConnectionEgress | ConnectionEgressHandlers): HttpClient.HttpClient =>
+export const toHttpClient = (
+    egress:
+        | ConnectionEgress
+        | ConnectionEgressHandlers
+        | {
+              /** Pin absolute URLs from an SDK to this origin before passing a relative
+               * path to a hosted grant. Never redirect a foreign URL into the grant. */
+              readonly origin: string;
+              readonly client: Pick<OpenedEgress, "fetch">;
+          }
+): HttpClient.HttpClient =>
     HttpClient.make((request, url, signal) =>
         Effect.gen(function* () {
             const body = yield* toBody(request);
+            if ("client" in egress) {
+                const response = yield* hostedRequest(
+                    egress,
+                    url,
+                    request.method,
+                    new Headers(Object.entries(request.headers)),
+                    signal,
+                    body
+                );
+                return HttpClientResponse.fromWeb(request, response);
+            }
             const response = yield* egress.fetch(
                 new Request(url, {
                     method: request.method,

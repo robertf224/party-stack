@@ -7,7 +7,10 @@ import type { OntologyDefinition } from "@party-stack/ontology";
 import type { TanStackDevtoolsReactPlugin } from "@tanstack/react-devtools";
 
 const loadPanel = () => import("./OntologyDevtools.js");
-const Panel = lazy(() => loadPanel().then((module) => ({ default: module.OntologyDevtoolsPanel })));
+// React.lazy erases the type parameters of the wrapped panel.
+const Panel = lazy(() =>
+    loadPanel().then((module) => ({ default: module.OntologyDevtoolsPanel }))
+) as typeof import("./OntologyDevtools.js").OntologyDevtoolsPanel;
 
 /** Warm optional inspector code after the application's first data is displayed, for offline use. */
 export const preloadOntologyDevtools = () => loadPanel().then(() => undefined);

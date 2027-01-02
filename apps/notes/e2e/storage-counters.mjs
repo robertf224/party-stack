@@ -286,5 +286,5 @@ export function readTabTraces(mode = "snapshot") {
         if (current.sibling) pending.push(current.sibling);
         if (current.child) pending.push(current.child);
     }
-    throw new Error("Test inspection could not find the LiveOntology trace store.");
+    throw new Error("Test inspection could not find the OntologyReplica trace store.");
 }

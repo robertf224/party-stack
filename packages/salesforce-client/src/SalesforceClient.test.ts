@@ -327,7 +327,37 @@ describe("SalesforceClient", () => {
         })
     );
 
-    it.effect("describes actions in Composite Batch requests of 25, leaving failed ones undefined", () => {
+    it.effect("a Composite failure or missing result cannot hide a requested action", () =>
+        Effect.gen(function* () {
+            for (const results of [
+                [{ statusCode: 429, result: [{ errorCode: "REQUEST_LIMIT_EXCEEDED" }] }],
+                [],
+                [
+                    { statusCode: 404, result: [] },
+                    { statusCode: 404, result: [] },
+                ],
+            ]) {
+                const fake = fakeSalesforce(() => Response.json({ results }));
+                const failure = yield* Effect.flip(
+                    withClient(
+                        fake,
+                        Effect.flatMap(getClient, (client) =>
+                            client.describeInvocableActions([{ apiName: "Lookup", kind: "flow" }])
+                        )
+                    )
+                );
+                if (results.length === 1) {
+                    assert.strictEqual(failure.reason._tag, "ApiError");
+                    if (failure.reason._tag === "ApiError") {
+                        assert.strictEqual(failure.reason.status, 429);
+                        assert.strictEqual(failure.reason.errorCode, "REQUEST_LIMIT_EXCEEDED");
+                    }
+                } else assert.strictEqual(failure.reason._tag, "InvalidResponse");
+            }
+        })
+    );
+
+    it.effect("describes actions in Composite Batch requests of 25, leaving missing ones undefined", () => {
         const fake = fakeSalesforce((sent) => {
             const requests = (sent.body as { batchRequests: Array<{ url: string }> }).batchRequests;
             return Response.json({

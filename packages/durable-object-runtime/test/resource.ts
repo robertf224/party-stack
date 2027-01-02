@@ -7,7 +7,7 @@ import {
 } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { Worker, WorkerEnvironment } from "@alchemy.run/cloudflare/Workers/Worker";
 import { makeWorkerRuntimeContext } from "@alchemy.run/cloudflare/Workers/WorkerRuntimeContext";
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
@@ -77,7 +77,7 @@ const declare = Effect.fnUntraced(function* (
         dangerouslyAllowInternalAccess: true,
         authenticate: (request) =>
             request.headers.get("authorization") === "Bearer test"
-                ? Effect.succeed({})
+                ? Effect.succeed({ user: "tester" })
                 : Effect.fail(
                       new BackendError({
                           operation: "authentication",
@@ -194,7 +194,7 @@ export const runOntologyResource: (
         );
     const denied = yield* Effect.result(connect("wrong"));
     const client = yield* connect("test");
-    if (client.replication.kind !== "committed")
+    if (client.backend.speculative)
         return yield* new BackendError({
             operation: "test",
             kind: "Internal",
@@ -255,7 +255,7 @@ export const runOntologyResource: (
             return reopenedFetch(request);
         })
     );
-    const snapshot = yield* restored.backend.loadSubset(objectSubset("Note"));
+    const snapshot = yield* readObjects(restored.backend, objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
         advertisesChanges: client.backend.changes !== undefined,

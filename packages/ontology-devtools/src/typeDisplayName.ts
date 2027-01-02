@@ -2,14 +2,23 @@ import type { TypeDef } from "@party-stack/ontology";
 
 export function typeDisplayName(type: TypeDef): string {
     switch (type.kind) {
-        case "ref":
+        case "reference":
             return type.value.name;
         case "optional":
             return `${typeDisplayName(type.value.type)} (optional)`;
+        case "stream":
+            return `Stream of ${typeDisplayName(type.value.elementType)}`;
         case "list":
             return `List of ${typeDisplayName(type.value.elementType)}`;
         case "map":
             return `Map of ${typeDisplayName(type.value.valueType)}`;
+        case "subscription":
+            return "Subscription";
+        case "egressReference":
+            return `Egress reference to ${type.value.egress}`;
+        case "ontologyReference":
+            if (!type.value.ontology) return "Ontology reference";
+            return `Ontology reference to ${type.value.ontology}`;
         case "objectReference":
             return `${type.value.objectType} reference`;
         case "string":

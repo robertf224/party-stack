@@ -23,7 +23,7 @@ Client predictions and client-side validation are conveniences, not permission c
 | Defaults and validation      | Resolves defaults/prefills through authorized reads, omits bound parameters, and projects validation issues onto the public input contract. Final submission checks again.                                                                                               |
 | Attachments and decryption   | Re-reads the authorized source row/property and verifies the requested handle still belongs there. Knowing an attachment ID or ciphertext is not enough. Action uploads still pass through action authorization; standalone staging is not granted by object visibility. |
 | Receipts and returned values | Projects affected-object identifiers as described below. Action/function results follow their declared return contract; arbitrary returned structs are not automatically filtered by `policy.objects`.                                                                   |
-| Watches and streams          | Exposes invalidation hints and sanitizes stream failures. Subsequent object reads apply the current object grants again. Raw journals and replica-state delivery are unavailable on policy-bound endpoints.                                                              |
+| Watches and streams          | Owned endpoints can deliver authorized selections and coalesced changes. Providers can supply invalidations for a fresh authorized read. Raw journals and speculative state stay private.                                                                                |
 | Diagnostics and controls     | Require `dangerouslyAllowInternalAccess`. This does not disable normal IR checks, but diagnostics and queue/pin/cleanup commands are privileged capabilities outside the object policy.                                                                                  |
 
 `policy.objects` does not grant arbitrary CRUD writes. Actions are the write contract:
@@ -94,23 +94,33 @@ With no IR policy, a server requires explicit internal access. With a policy, th
 flag can add diagnostics/commands, but still cannot expose an unprojected journal
 or speculative replica stream. See [server setup](/docs/server).
 
-## Planned watch and change-feed projection
+## Authorized changes
 
-Finer-grained policy-aware watches and resumable projected change feeds are future
-work. They should avoid unrelated wakeups and deliver authorized changes directly,
-while preserving these rules:
+An owned backend can expose two ways to maintain authorized data when the server
+enables realtime.
 
-- Re-evaluate linked policy dependencies, not just the changed row.
-- Represent rows entering or leaving the visible set, including deletes and changes
-  that remove access; dropping a newly hidden row's event would leave stale data.
-- Project properties and identifiers before delivery, without exposing raw journals
-  or global change cursors.
-- Define safe view-specific resume positions and reset behavior when history or a
-  policy binding changes.
+- A selected subscription diffs the results of all its roots in one read transaction.
+  The replica evicts rows that leave the authorized selection. On reconnect, an
+  unacknowledged batch could contain revoked values, so the reader replaces it with
+  a fresh snapshot.
+- `changes.mode === "projection"` offers catch-up over the whole visible dataset.
+  A pull without a cursor starts at an empty view. Subsequent pulls can return one
+  coalesced batch, including deletes of previously visible keys. Save the response
+  and its cursor atomically, including responses with no changes. Use a journal for
+  audit or counting every transition.
 
-A direct, row-local predicate can be evaluated on a complete changed row. That is
-an optimization opportunity, not a general replacement for evaluating linked grants.
-The current implementation uses the broad invalidation behavior described above.
+Both paths apply current grants before sending any identifiers or values.
+Changing project membership alone can add or remove forms. The private journal
+bounds the keys to check where safe. A relationship change, bounded grant or gap
+can require a full read of the affected type. No raw journal cursor, operation ID
+or prior body is included in the public patch.
+
+Positions are bound to the source, policy, visible schema and authenticated context.
+A pull checkpoint stores keys and hashes and uses the owned delivery limits. Defaults
+allow 32 retained positions per namespace, a 60-second idle lifetime, 10,000 records
+and 16 MiB. A large view should use selected subscriptions. If a position expires,
+replace the old view from scratch. A lost grant does not erase copies a client
+already received while authorized. Close old bindings when changing policy or context.
 
 ## When a provider schema changes
 

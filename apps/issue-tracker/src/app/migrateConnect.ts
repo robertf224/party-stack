@@ -5,20 +5,20 @@ import { Temporal } from "temporal-polyfill";
 import { FOUNDRY_CLIENT_ID, FOUNDRY_INSTALLATION_ID, FOUNDRY_URL } from "./trackerConfig";
 import type { ConnectStore, ConnectCredentialValues } from "@party-stack/connect";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
-import type { Runtimes } from "@party-stack/runtime";
+import type { Platform } from "@party-stack/runtime";
 
 /** One-time import from the former per-installation owners; application cache
  * partitions retain their existing names. No refresh token is sent to a tab.
  */
 export const migrateTrackerConnections = Effect.fn("Tracker.migrateConnections")(function* (options: {
-    runtimes: Runtimes["Service"];
+    platform: Platform["Service"];
     store: ConnectStore;
     values: ConnectCredentialValues;
     tables: TablesService;
 }) {
     const marker = Table.make<boolean>({ name: "connect-migrations" });
     if (yield* options.tables.get(marker, "service-connections")) return;
-    const foundry = yield* options.runtimes.acquire({
+    const foundry = yield* options.platform.acquire({
         owner: "installation",
         namespace: encodeURIComponent(FOUNDRY_INSTALLATION_ID),
     });
@@ -50,7 +50,7 @@ export const migrateTrackerConnections = Effect.fn("Tracker.migrateConnections")
         }
         if (rows.length < 100) break;
     }
-    const sqlite = yield* options.runtimes.acquire({
+    const sqlite = yield* options.platform.acquire({
         owner: "installation",
         namespace: "issue-tracker-sqlite",
     });

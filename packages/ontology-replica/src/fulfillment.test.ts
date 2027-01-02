@@ -1,7 +1,7 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
@@ -23,8 +23,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -53,7 +53,7 @@ test("a selected view synchronizes its subsets in one pass without inheriting un
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: (subset) =>
+                        execute: objectExecutor((subset) =>
                             subset.where
                                 ? Effect.succeed({ rows, complete: true })
                                 : Effect.fail(
@@ -63,18 +63,18 @@ test("a selected view synchronizes its subsets in one pass without inheriting un
                                           retryable: false,
                                           message: "Denied",
                                       })
-                                  ),
+                                  )
+                        ),
                     }),
                 });
                 const denied = { objectType: "Issue", query: {} };
                 yield* replica.demand(denied);
                 expect((yield* Effect.result(replica.syncSubset(denied)))._tag).toBe("Failure");
                 trace.clear();
-                const subsets = [0, 1, 2].map((index) => ({
-                    objectType: "Issue",
-                    query: { where: eq(field("id"), `i${index}`) },
-                }));
-                yield* replica.subscribeSelection({ subsets, actionIds: [] });
+                const subsets = [0, 1, 2].map((index) =>
+                    objectSubset("Issue", { where: eq(field("id"), `i${index}`) })
+                );
+                yield* replica.subscribe(objectDocument(subsets));
                 for (const index of [0, 1, 2])
                     expect((yield* replica.get("Issue", `i${index}`))?.rank).toBe(index);
                 expect(trace.getSnapshot().filter((span) => span.name === "Replica.sync")).toHaveLength(1);
@@ -119,11 +119,12 @@ test("complete collection coverage checks do not reread every demanded object", 
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        execute: objectExecutor(() =>
                             Effect.sync(() => {
                                 loads++;
                                 return { rows, complete: true };
-                            }),
+                            })
+                        ),
                     }),
                 });
                 yield* replica.demand({ objectType: "Issue" });
@@ -170,7 +171,7 @@ for (const [event, retained, broader] of [
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
                             executeFunction: () => Effect.void,
-                            watchSubset: () => {
+                            watch: () => {
                                 const index = watches++;
                                 // The marker runs after the replica has handled the
                                 // boundary; the watch stays open for coverage reuse.
@@ -184,11 +185,12 @@ for (const [event, retained, broader] of [
                                     )
                                 );
                             },
-                            loadSubset: () =>
+                            execute: objectExecutor(() =>
                                 Effect.sync(() => {
                                     loads++;
                                     return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
-                                }),
+                                })
+                            ),
                         }),
                     });
                     const first = broader ? selected : { objectType: "Issue", query: {} };
@@ -281,7 +283,7 @@ for (const event of ["reset", undefined] as const)
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
                             executeFunction: () => Effect.void,
-                            watchSubset: () =>
+                            watch: () =>
                                 Effect.succeed(
                                     watches++ === 0
                                         ? Stream.never
@@ -293,7 +295,7 @@ for (const event of ["reset", undefined] as const)
                                               )
                                           )
                                 ),
-                            loadSubset: (request) =>
+                            execute: objectExecutor((request) =>
                                 Effect.sync(() => {
                                     loads++;
                                     if (request.page?.limit === selected.query.limit) windowLoads++;
@@ -302,7 +304,8 @@ for (const event of ["reset", undefined] as const)
                                         complete: true,
                                         fulfilledSubset: objectSubset("Issue"),
                                     };
-                                }),
+                                })
+                            ),
                         }),
                     });
                     const all = { objectType: "Issue", query: {} };
@@ -349,11 +352,12 @@ for (const storeBroaderSubsets of [undefined, false, true])
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        execute: objectExecutor(() =>
                             Effect.sync(() => {
                                 loads++;
                                 return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
-                            }),
+                            })
+                        ),
                     });
                     const replica = yield* makeReplica({
                         namespace: "broader",
@@ -405,12 +409,13 @@ test("narrow watcher hints invalidate broader coverage before it can suppress re
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
                     executeFunction: () => Effect.void,
-                    watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                    loadSubset: () =>
+                    watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                    execute: objectExecutor(() =>
                         Effect.sync(() => {
                             loads++;
                             return { rows: current, complete: true, fulfilledSubset: objectSubset("Issue") };
-                        }),
+                        })
+                    ),
                 });
                 const replica = yield* makeReplica({
                     namespace: "watched-broader",
@@ -483,12 +488,13 @@ const watchedReplica = Effect.fnUntraced(function* (
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            watchSubset: () => lostWatch(stop),
-            loadSubset: () =>
+            watch: () => lostWatch(stop),
+            execute: objectExecutor(() =>
                 Effect.sync(() => {
                     counter.loads++;
                     return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
-                }),
+                })
+            ),
         }),
     });
 });
@@ -559,8 +565,9 @@ test("default storage retains the required offset prefix without retaining the b
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
-                            Effect.succeed({ rows, complete: true, fulfilledSubset: objectSubset("Issue") }),
+                        execute: objectExecutor(() =>
+                            Effect.succeed({ rows, complete: true, fulfilledSubset: objectSubset("Issue") })
+                        ),
                     }),
                 });
                 const subset = { ...selected, query: { ...selected.query, offset: 10 } };

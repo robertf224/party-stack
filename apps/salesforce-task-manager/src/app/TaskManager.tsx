@@ -8,12 +8,13 @@ import {
     type DragEndEvent,
 } from "@dnd-kit/core";
 import { createOntologyDevtoolsPlugin, ontologyDevtoolsTrigger } from "@party-stack/ontology-devtools";
-import { eq, ilike, queryOnce } from "@tanstack/db";
-import { useLiveQuery } from "@tanstack/react-db";
+import { useLiveQuery } from "@party-stack/ontology-react";
+import { stringOptions } from "@party-stack/ontology/ir";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 import { use, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Temporal } from "temporal-polyfill";
 import ontology from "../ontology/ontology";
+import { actionSearch, recentTasks } from "./queries";
 import { connectSalesforce, restoreSalesforceOntologies, type SalesforceOntologies } from "./salesforce";
 import type { Task } from "../ontology/generated/types";
 import type { MetaActionType, TypeDef } from "@party-stack/ontology";
@@ -64,15 +65,8 @@ export function TaskManager() {
 
 function ConnectedTaskManager({ ontologies }: { ontologies: SalesforceOntologies }) {
     const { data, meta, userId } = ontologies;
-    const { data: tasks } = useLiveQuery((query) =>
-        query
-            .from({ Task: data.objects.Task })
-            .orderBy(({ Task }) => Task.CreatedDate, "desc")
-            .limit(50)
-            .select(({ Task }) => ({
-                ...Task,
-            }))
-    );
+    const result = useLiveQuery(data.liveQuery(recentTasks(50)));
+    const tasks = result.status === "ready" ? result.data : [];
     const [taskDialog, setTaskDialog] = useState<Task | null>();
     const [saving, setSaving] = useState(false);
     const [movingTaskId, setMovingTaskId] = useState<string>();
@@ -162,22 +156,9 @@ function ConnectedTaskManager({ ontologies }: { ontologies: SalesforceOntologies
     }
 
     async function searchActionTypes(exact: boolean) {
-        const normalized = search.trim();
         setSearching(true);
         try {
-            const rows = await queryOnce((query) => {
-                const from = query.from({
-                    ActionType: meta.objects.ActionType,
-                });
-                if (exact && normalized) {
-                    return from.where(({ ActionType }) => eq(ActionType.name, normalized));
-                }
-                const filtered = normalized
-                    ? from.where(({ ActionType }) => ilike(ActionType.name, `%${normalized}%`))
-                    : from;
-                return filtered.orderBy(({ ActionType }) => ActionType.name, "asc").limit(50);
-            });
-            setActionTypes(rows);
+            setActionTypes(await meta.query(actionSearch(search, exact)));
             setError(undefined);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : String(reason));
@@ -219,6 +200,7 @@ function ConnectedTaskManager({ ontologies }: { ontologies: SalesforceOntologies
                         <span className="kind">CDC connected</span>
                     </section>
                     {error ? <p className="error">{error}</p> : null}
+                    {result.status === "error" ? <p className="error">{result.error.message}</p> : null}
                     <section className="stats">
                         <Stat label="Ontology objects" value={ontology.objectTypes.length} />
                         <Stat label="Task fields" value={taskType?.properties.length ?? 0} />
@@ -458,7 +440,15 @@ function TaskEditorDialog({
         return () => element?.close();
     }, []);
     return (
-        <dialog className="task-dialog" ref={dialog} onCancel={onClose} onClose={onClose}>
+        <dialog
+            className="task-dialog"
+            ref={dialog}
+            onClose={(event) => {
+                // Strict Mode reopens the same element before the cleanup's
+                // queued close event arrives. Keep the new editing session.
+                if (!event.currentTarget.open) onClose();
+            }}
+        >
             <div className="dialog-head">
                 <div>
                     <span className="eyebrow">Salesforce task</span>
@@ -639,7 +629,7 @@ function typeLabel(type: TypeDef): string {
             return "union";
         case "result":
             return "result";
-        case "ref":
+        case "reference":
             return type.value.name;
         case "objectReference":
             return `reference<${type.value.objectType}>`;
@@ -654,10 +644,10 @@ function enumOptions(propertyName: string): Array<{ label: string; value: string
         ?.properties.find((candidate) => candidate.name === propertyName);
     const propertyType = property?.type as TypeDef | undefined;
     const type = propertyType?.kind === "optional" ? propertyType.value.type : propertyType;
-    if (type?.kind !== "string" || type.value.constraint?.kind !== "enum") {
+    if (type?.kind !== "string") {
         return [];
     }
-    return type.value.constraint.value.options.map((option) => ({
+    return (stringOptions(type.value) ?? []).map((option) => ({
         value: option.value,
         label: option.label ?? option.value,
     }));

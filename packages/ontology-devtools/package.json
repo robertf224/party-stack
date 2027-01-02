@@ -34,6 +34,7 @@
         "@party-stack/icons": "workspace:*",
         "@party-stack/icons-lucide": "workspace:*",
         "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-react": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "@tanstack/devtools-utils": "^0.6.0",
         "@tanstack/react-table": "^9.2.8",
@@ -45,8 +46,6 @@
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@tailwindcss/postcss": "^4.1.17",
-        "@tanstack/db": "1.0.0-rc.1.8",
-        "@tanstack/react-db": "1.0.0-rc.1.8",
         "@tanstack/react-devtools": "^0.10.9",
         "@types/babel__core": "^7.20.5",
         "@types/react": "^19.3.0",
@@ -61,8 +60,6 @@
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
-        "@tanstack/db": "1.0.0-rc.1.8",
-        "@tanstack/react-db": "1.0.0-rc.1.8",
         "@tanstack/react-devtools": "^0.10.9",
         "react": "^19.2.0",
         "react-dom": "^19.2.0"

@@ -21,6 +21,7 @@ function writableFieldParameter(field: SalesforceFieldDescribe, operation: "crea
         type = optional(type);
     }
     return {
+        id: field.name,
         name: field.name,
         displayName: field.label || field.name,
         description: field.inlineHelpText ?? undefined,
@@ -43,7 +44,7 @@ function action(
                 value: { name: parameter.name },
             },
         }));
-    const logic: MetaActionType["logic"] =
+    const edits: NonNullable<MetaActionType["prediction"]>["edits"] =
         operation === "create"
             ? [
                   {
@@ -86,7 +87,7 @@ function action(
         name: salesforceCrudActionTypeName(operation, describe.name),
         displayName: `${verb} ${describe.label}`,
         parameters,
-        logic,
+        prediction: { kind: "atomic", edits },
     };
 }
 
@@ -113,6 +114,7 @@ export function synthesizeSalesforceCrudActionTypes(describe: SalesforceSObjectD
         actions.push(
             action(describe, "update", [
                 {
+                    id: "recordId",
                     name: "recordId",
                     displayName: `${describe.label} ID`,
                     type: {
@@ -130,6 +132,7 @@ export function synthesizeSalesforceCrudActionTypes(describe: SalesforceSObjectD
         actions.push(
             action(describe, "delete", [
                 {
+                    id: "recordId",
                     name: "recordId",
                     displayName: `${describe.label} ID`,
                     type: {

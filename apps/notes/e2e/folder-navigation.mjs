@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
 const baseline = process.argv.includes("--baseline");
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const fixtures = ["A", "B"].map((name) => ({
     folder: crypto.randomUUID(),
     note: crypto.randomUUID(),
@@ -36,7 +36,15 @@ try {
                 const link = event.target.closest?.(".nav-item");
                 const fixture = fixtures.find((row) => link?.getAttribute("href")?.endsWith(row.folder));
                 if (fixture)
-                    window.folderNavigation.pending = { fixture, at: performance.now(), staleFrames: 0 };
+                    window.folderNavigation.pending = {
+                        fixture,
+                        at: performance.now(),
+                        staleFrames: 0,
+                        previous: document.querySelector(".list-heading h1")?.textContent,
+                        rows: [...document.querySelectorAll(".entries .note-preview")].map(
+                            (node) => node.dataset.noteId
+                        ),
+                    };
             },
             true
         );
@@ -59,8 +67,18 @@ try {
                     list &&
                     !hasTarget &&
                     [...list.querySelectorAll(".note-preview")].some(visible)
-                )
-                    pending.staleFrames++;
+                ) {
+                    // A pending transition deliberately keeps the *whole*
+                    // previous view, marked busy, until the next list is ready.
+                    const retained =
+                        list.closest('[data-navigation-pending="true"]') &&
+                        list.closest('[aria-busy="true"]') &&
+                        heading === pending.previous &&
+                        [...list.querySelectorAll(".note-preview")].every((node) =>
+                            pending.rows.includes(node.dataset.noteId)
+                        );
+                    if (!retained) pending.staleFrames++;
+                }
                 if (hasTarget) {
                     window.folderNavigation.samples.push({
                         headingMs: pending.heading,
@@ -89,7 +107,7 @@ try {
     if (!baseline)
         assert(
             samples.every((sample) => sample.staleFrames === 0),
-            "A previous folder remained visible after selection"
+            "Rows disagreed with the committed folder or its loading state"
         );
     assert.deepEqual(errors, []);
     // A deleted/unknown parent must finish boot as an empty view, rather than

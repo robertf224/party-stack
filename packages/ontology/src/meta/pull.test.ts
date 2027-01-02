@@ -1,6 +1,6 @@
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
-import { o } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
+import { Type } from "@party-stack/ontology-spec";
+import { user, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { pull } from "./pull.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -10,23 +10,30 @@ test("metadata pull preserves the descriptor contract and transitive context/val
         displayName: "Example",
         description: "Contract metadata",
         types: [
-            { name: "Alias", type: o.ref({ name: "Identity" }) },
-            { name: "Identity", type: o.string({}) },
+            { name: "Alias", type: Type.reference({ name: "Identity" }) },
+            { name: "Identity", type: Type.string({}) },
             {
                 name: "Context",
-                type: o.struct({
-                    fields: [{ name: "user", displayName: "User", type: o.ref({ name: "Alias" }) }],
+                type: Type.struct({
+                    fields: [
+                        {
+                            name: "workspace",
+                            displayName: "Workspace",
+                            type: Type.reference({ name: "Alias" }),
+                        },
+                    ],
                 }),
             },
         ],
-        context: { type: o.ref({ name: "Context" }), partition: [["user"]] },
+        user: Type.reference({ name: "Identity" }),
+        context: { type: Type.reference({ name: "Context" }) },
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "ID", type: o.ref({ name: "Alias" }) }],
+                properties: [{ name: "id", displayName: "ID", type: Type.reference({ name: "Alias" }) }],
             },
         ],
         linkTypes: [],
@@ -37,7 +44,7 @@ test("metadata pull preserves the descriptor contract and transitive context/val
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "i" },
-                        where: eq(field("i", "id"), context("user")),
+                        where: eq(field("i", "id"), user()),
                         select: [selectField("id", field("i", "id"))],
                     }),
                 ],

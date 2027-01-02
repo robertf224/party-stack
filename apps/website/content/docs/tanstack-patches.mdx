@@ -1,6 +1,43 @@
 ---
-title: TanStack DB patches
-description: Dependency setup has moved to the installation guide.
+title: Moving from TanStack DB
+description: Replace collection descriptors and the DB patches with native queries.
 ---
 
-See [Installation → TanStack DB fixes](/docs/installation#tanstack-db-fixes).
+The ontology SDK no longer needs the TanStack DB or React DB patches.
+Keep them only if another dependency uses those packages. Expo workers can
+still need the [OP-SQLite fix](/docs/installation#expo-worker-fixes).
+
+Regenerate your SDK and remove stale `generated/collections.ts` files. Import
+`query` from `generated/query.ts` and the hooks from `@party-stack/ontology-react`.
+Use `query.from({ issue: "Issue" })` to read issues. For former `cachedObjects`
+reads pass `{ readFrom: "local" }` to the hook. See [Queries](/docs/queries)
+for windows, offline reads and fragment examples.
+
+## Keep an existing TanStack DB application
+
+Install the adapter and regenerate with its CLI. It emits both the native builder
+and TanStack DB descriptors.
+
+```sh
+pnpm add @party-stack/ontology-tanstack-db @tanstack/db@1.0.0-rc.1.8 @tanstack/react-db@1.0.0-rc.1.8
+pnpm exec ontology-tanstack-db setup
+pnpm exec ontology-tanstack-db check
+pnpm exec ontology-tanstack-db generate
+```
+
+Use `--core-only` with setup and check if you omit React DB. Setup copies the adapter’s
+patches into your workspace. Commit the files under `patches/`, the pnpm
+configuration and the lockfile.
+
+```ts
+import { createTanStackDb } from "@party-stack/ontology-tanstack-db";
+import { objects } from "./ontology/generated/collections";
+
+const db = createTanStackDb(ontology);
+const issues = db.client.collection(objects.Issue);
+```
+
+Pass `db.client` to `DbProvider` from `@tanstack/react-db`. The adapter borrows
+the existing replica. Call `await db.cleanup()` when leaving the view, then close
+the ontology separately. Collection queries push down subsets. Use the SDK
+builder to let the replica plan an entire correlated or grouped query.

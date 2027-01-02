@@ -36,11 +36,22 @@ export function makeNativeAlarm(storage: object): Alarm {
     return {
         guarantee: "at-least-once",
         get,
-        set: (at) =>
-            Effect.flatMap(get, (current) =>
+        set: (deadline) => {
+            if (deadline !== null && (!Number.isSafeInteger(deadline) || deadline < 0))
+                return Effect.fail(
+                    new RuntimeError({
+                        operation: "alarm.set",
+                        cause: new Error("An alarm deadline must be a non-negative safe integer or null."),
+                    })
+                );
+            // Zero means already due to the scheduler. workerd accepts only
+            // positive epochs. Normalize before comparing the physical slot.
+            const at = deadline === 0 ? 1 : deadline;
+            return Effect.flatMap(get, (current) =>
                 current === at
                     ? Effect.void
                     : call("alarm.set", (tx) => (at === null ? tx.deleteAlarm() : tx.setAlarm(at)))
-            ),
+            );
+        },
     };
 }

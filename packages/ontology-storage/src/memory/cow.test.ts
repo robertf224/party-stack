@@ -2,7 +2,18 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import { expect, test } from "vitest";
 import { keyCode } from "../query/evaluate.js";
-import { Table, afterCommit, beforeCommit, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
+import {
+    Table,
+    afterCommit,
+    beforeCommit,
+    beforeCommitBatch,
+    contains,
+    eq,
+    field,
+    gte,
+    ilike,
+    type Key,
+} from "../table-api.js";
 import * as Memory from "./tables.js";
 import type { Transaction } from "../tables.js";
 
@@ -378,5 +389,35 @@ test("commit participants see final writes, compose with notifications and abort
             expect(yield* tables.get(rows, "copy")).toEqual(1);
             expect(yield* tables.get(rows, "source")).toEqual(1);
             expect(seen).toEqual([1]);
+        })
+    ));
+
+test("joined writers prepare one batch per transaction with rollback and no cross-attempt leakage", () =>
+    Effect.runPromise(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const other = yield* Memory.make();
+            const rows = Table.make<number[]>({ name: "batches" });
+            const seen: number[][] = [];
+            const enroll = beforeCommitBatch<number>(tables, (items) =>
+                Effect.gen(function* () {
+                    const batch = [...items].sort((a, b) => a - b);
+                    seen.push(batch);
+                    yield* tables.put(rows, "saved", batch);
+                    if (batch.includes(0)) yield* Effect.fail("reject batch");
+                })
+            );
+            expect(yield* enroll(-1)).toBe(false);
+            expect(yield* tables.read(() => enroll(-2))).toBe(false);
+            expect(yield* other.transaction(() => enroll(-3))).toBe(false);
+            const send = (...values: number[]) =>
+                tables.transaction(() => Effect.forEach(values, enroll, { concurrency: "unbounded" }));
+            expect(yield* send(1, 3, 2)).toEqual([true, true, true]);
+            expect(yield* Effect.isFailure(send(0, 1))).toBe(true);
+            expect(yield* tables.get(rows, "saved")).toEqual([1, 2, 3]);
+            yield* Effect.flip(tables.withTransaction(enroll(4).pipe(Effect.andThen(Effect.fail("abort")))));
+            yield* send(5);
+            expect(seen).toEqual([[1, 2, 3], [0, 1], [5]]);
+            expect(yield* tables.get(rows, "saved")).toEqual([5]);
         })
     ));

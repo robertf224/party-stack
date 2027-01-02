@@ -1,34 +1,16 @@
 import { writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
 
-let server: ViteDevServer;
-let browser: Browser;
-let origin: string;
-beforeAll(async () => {
-    server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    await server.listen();
-    origin = server.resolvedUrls!.local[0]!;
-    browser = await chromium.launch();
-});
-afterAll(async () => {
-    await browser?.close();
-    await server?.close();
-});
+const fixture = browserFixture();
 
 test("matched visible read and speculative delivery over one ready IndexedDB parent", async () => {
-    const context = await browser.newContext();
+    const context = await fixture.newContext();
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     try {
-        await page.goto(`${origin}e2e/query-path-tab.html?scope=${crypto.randomUUID()}`);
+        await page.goto(`${fixture.origin}e2e/query-path-tab.html?scope=${crypto.randomUUID()}`);
         await page.waitForFunction(() => Boolean(document.getElementById("result")?.textContent), null, {
             timeout: 90_000,
         });

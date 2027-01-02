@@ -1,7 +1,6 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeReplica } from "@party-stack/ontology-replica";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import {
     INTERNET,
@@ -55,7 +54,7 @@ Effect.runFork(
             );
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
-                source: replicaStateSource(owner),
+                dangerouslyAllowInternalAccess: true,
                 replica: owner,
                 authorize: () => Effect.void,
             }).pipe(Effect.provide(BrowserWorkerRunner.layer));

@@ -1,5 +1,7 @@
 # Component fragments
 
+For generated `objects`, use the [optional TanStack DB adapter](../ontology-tanstack-db/README.md).
+
 `defineFragment` defines a selection over a TanStack DB collection or collection
 descriptor. It adds no cache or subscription. `.include` uses TanStack DB 1.0's native
 `include` to put a reactive child collection in the query result.
@@ -114,7 +116,7 @@ Fragment types limit component inputs; authorization still belongs on the server
 Fragment callers do not need to thread a query builder through refs. A callback
 that authors its own nested query can use TanStack's `new Query()`.
 
-`@party-stack/ontology-react` re-exports these helpers.
+For React, import these hooks from `@party-stack/db-fragments/react`.
 
 ## Arguments
 

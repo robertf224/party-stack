@@ -20,10 +20,11 @@ import { operationRows, spanKey, spanSubtree, isSubscription, traceStatus } from
 import { traceWaterfall } from "./traceWaterfall.js";
 import type { Diagnostics, Load } from "./diagnostics.js";
 import type { PerformanceSpan } from "./traceWaterfall.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { InspectedReplica } from "./types.js";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 type Sort = "name" | "startedAt" | "duration" | "status";
-export function Tracing({ ontology }: { ontology: LiveOntology }) {
+export function Tracing({ ontology }: { ontology: InspectedReplica }) {
     const targets = diagnosticTargets(ontology.diagnostics);
     const [index, setIndex] = useState(() => (ontology.diagnostics?.parent ? 1 : 0));
     const target = targets[index] ?? targets[0];
@@ -65,8 +66,8 @@ function Timeline({
     source,
 }: {
     diagnostics?: Diagnostics;
-    traces?: LiveOntology["traces"];
-    ontology: LiveOntology;
+    traces?: OntologyReplica["traces"];
+    ontology: InspectedReplica;
     source: React.ReactNode;
 }) {
     const { status, error } = useReplicaStatus(diagnostics);
@@ -292,7 +293,7 @@ function TraceDetails({
     spans: readonly PerformanceSpan[];
     load?: Load;
     now: number;
-    ontology: LiveOntology;
+    ontology: InspectedReplica;
     onClose: () => void;
 }) {
     const object = ontology.ir.objectTypes.find((type) => type.name === load?.subset?.objectType);

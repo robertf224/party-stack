@@ -1,1 +1,1 @@
-export { make, layer, nodeRuntime, type CreateNodeRuntimeOptions } from "./createNodeRuntime.js";
+export { make, layer, nodePlatform, type CreateNodeRuntimeOptions } from "./createNodeRuntime.js";

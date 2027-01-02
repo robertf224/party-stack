@@ -31,7 +31,7 @@ export function createFoundryCodec(
     const namedTypes = new Map(ir.types.map((type) => [type.name, type.type]));
 
     const resolveType = (type: TypeDef, seen = new Set<string>()): TypeDef => {
-        if (type.kind !== "ref") {
+        if (type.kind !== "reference") {
             return type;
         }
 
@@ -126,10 +126,13 @@ export function createFoundryCodec(
                         return [key, field ? decodeValue(field.type, entryValue, context) : entryValue];
                     })
                 );
+            case "subscription":
+            case "egressReference":
+            case "ontologyReference":
             case "union":
             case "result":
                 return value;
-            case "ref":
+            case "reference":
                 return decodeValue(resolveType(resolvedType), value);
         }
     };
@@ -221,10 +224,13 @@ export function createFoundryCodec(
                 );
             case "optional":
                 return encodeValue(resolvedType.value.type, value);
+            case "subscription":
+            case "egressReference":
+            case "ontologyReference":
             case "union":
             case "result":
                 return value;
-            case "ref":
+            case "reference":
                 return encodeValue(resolveType(resolvedType), value);
         }
     };

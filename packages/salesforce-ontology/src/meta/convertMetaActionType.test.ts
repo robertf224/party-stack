@@ -41,12 +41,14 @@ describe("convertSalesforceMetaActionType", () => {
             icon: undefined,
             parameters: [
                 {
+                    id: "accountName",
                     name: "accountName",
                     displayName: "Account Name",
                     description: undefined,
                     type: { kind: "string", value: {} },
                 },
                 {
+                    id: "ownerId",
                     name: "ownerId",
                     displayName: "Owner",
                     description: undefined,
@@ -61,7 +63,6 @@ describe("convertSalesforceMetaActionType", () => {
                     },
                 },
             ],
-            logic: [],
         });
     });
 
@@ -103,7 +104,6 @@ describe("convertSalesforceMetaActionType", () => {
                 },
             },
             name: "confirmSalesMeeting",
-            logic: [],
         });
     });
 
@@ -151,6 +151,7 @@ describe("convertSalesforceMetaActionType", () => {
         );
 
         expect(action.parameters[0]).toEqual({
+            id: "leadRecord",
             name: "leadRecord",
             displayName: "leadRecord",
             description: undefined,

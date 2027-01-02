@@ -1,7 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeMemoryEncryptionKeyring } from "@party-stack/runtime";
@@ -25,8 +24,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "People",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "secret", displayName: "Secret", type: o.encrypted({ type: o.timestamp({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "secret", displayName: "Secret", type: Type.encrypted({ type: Type.timestamp({}) }) },
             ],
         },
     ],
@@ -128,7 +127,7 @@ test("memory clients forward cache policy to their persistent ontology owner", a
                 const replica = { ...owner, decrypt };
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: replicaStateSource(owner),
+                    dangerouslyAllowInternalAccess: true,
                     replica,
                     authorize: () => Effect.void,
                 });
@@ -235,7 +234,7 @@ test("cancelling decrypt RPC aborts the persistent owner's operation", async () 
                 };
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: replicaStateSource(owner),
+                    dangerouslyAllowInternalAccess: true,
                     replica,
                     authorize: () => Effect.void,
                 });
@@ -251,6 +250,61 @@ test("cancelling decrypt RPC aborts the persistent owner's operation", async () 
                 yield* Deferred.await(started);
                 yield* Fiber.interrupt(pending);
                 yield* Effect.promise(() => vi.waitFor(() => expect(aborted).toBe(true)));
+            })
+        )
+    );
+});
+
+test("HTTP encrypt authorizes just the parameter, sends the value only to the authority and returns an opaque input", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { owned } = yield* setup();
+                const seen: unknown[] = [];
+                const secret = "synthetic-private-input";
+                const encrypt = vi.fn(({ value }: { value: unknown }) =>
+                    value === secret
+                        ? Effect.succeed({ ciphertext: "opaque" })
+                        : Effect.die(new Error(secret))
+                );
+                const backend = { ...owned, encrypted: { ...owned.encrypted!, encrypt } };
+                let allowed = false;
+                const handler = yield* makeOntologyHttpHandler({
+                    enableRealtime: true,
+                    backend,
+                    authorize: (request) => {
+                        if (request.operation !== "Encrypt") return Effect.void;
+                        seen.push(request);
+                        return allowed
+                            ? Effect.void
+                            : Effect.fail(
+                                  new BackendError({
+                                      operation: "encrypt",
+                                      kind: "Forbidden",
+                                      message: "No",
+                                      retryable: false,
+                                  })
+                              );
+                    },
+                });
+                const client = yield* makeOntologyHttpClient({ url: "https://ontology.test/rpc" }).pipe(
+                    Effect.flatMap((server) => server.ontology()),
+                    Effect.provide(FetchHttpClient.layer),
+                    Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+                        handler(new Request(input, init))
+                    )
+                );
+                const input = { actionType: "configure", parameter: "secret", value: secret };
+                expect(yield* Effect.isFailure(client.operations.encrypt(input))).toBe(true);
+                expect(encrypt).not.toHaveBeenCalled();
+                allowed = true;
+                expect(yield* client.backend.encrypted!.encrypt!(input)).toEqual({ ciphertext: "opaque" });
+                expect(encrypt).toHaveBeenCalledWith(input);
+                const failure = yield* Effect.flip(client.operations.encrypt({ ...input, value: "fail" }));
+                expect(JSON.stringify(failure)).not.toContain(secret);
+                expect(seen).toEqual(
+                    Array(3).fill({ operation: "Encrypt", actionType: "configure", parameter: "secret" })
+                );
             })
         )
     );

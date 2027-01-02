@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology";
+import { Type } from "@party-stack/ontology";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import {
@@ -225,14 +225,14 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                 {
                     name: "removeAsset",
                     displayName: "Remove asset",
-                    parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
-                    logic: [],
+                    parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                 },
                 {
                     name: "rejectAsset",
                     displayName: "Reject asset",
-                    parameters: [{ name: "attachment", displayName: "Attachment", type: o.attachment({}) }],
-                    logic: [],
+                    parameters: [
+                        { name: "attachment", displayName: "Attachment", type: Type.attachment({}) },
+                    ],
                 },
             ],
         };
@@ -252,12 +252,19 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                                 })
                             ),
                     };
+                    const client = testBucket(bucket);
+                    const get = client.get;
+                    const ranges: unknown[] = [];
+                    client.get = (key, options) => {
+                        if (options?.range) ranges.push(options.range);
+                        return get(key, options);
+                    };
                     const runtime = yield* makeDurableObjectRuntime({
                         storage: state.storage,
                         owner: state.id.toString(),
                         namespace: "alchemy",
                         bytes: yield* makeR2Bytes({
-                            bucket: testBucket(bucket),
+                            bucket: client,
                             installationId: state.id.toString(),
                             ontologyId: "alchemy",
                         }),
@@ -337,6 +344,7 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                     const emptyText = yield* Effect.promise(() => empty!.text());
                     return {
                         conflict: Result.isFailure(conflict) && conflict.failure.kind === "Conflict",
+                        ranges,
                         rangeText,
                         emptyText,
                         protectedCount,

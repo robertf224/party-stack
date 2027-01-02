@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { queryData, BackendError } from "@party-stack/ontology-backend";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { makeOAuthAuthorizationClient } from "./authorization.js";
@@ -86,7 +86,7 @@ export function makeAuthenticationClient(options: {
             ).pipe(Effect.asVoid),
         connections: Effect.gen(function* () {
             const types = ["OAuthConnection", "ApiKeyConnection", "ExternalSessionConnection"] as const;
-            const result = yield* options.backend.query({
+            const result = yield* queryData(options.backend, {
                 select: types.map((objectType) =>
                     q.sub(objectType, {
                         from: { source: { objectType }, binding: "c" },

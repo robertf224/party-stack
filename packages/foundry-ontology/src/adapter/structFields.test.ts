@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { and, eq, field, gt } from "@party-stack/ontology-storage";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
@@ -22,27 +22,43 @@ const definition: ObjectTypeDef = {
     pluralDisplayName: "Tasks",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "location", displayName: "Location", type: o.optional({ type: o.geopoint({}) }) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "location", displayName: "Location", type: Type.optional({ type: Type.geopoint({}) }) },
         {
             name: "links",
             displayName: "Links",
-            type: o.list({
-                elementType: o.struct({
-                    fields: [{ name: "target", displayName: "Target", type: o.string({}) }],
+            type: Type.list({
+                elementType: Type.struct({
+                    fields: [{ name: "target", displayName: "Target", type: Type.string({}) }],
                 }),
             }),
         },
         {
             name: "details",
             displayName: "Details",
-            type: o.optional({
-                type: o.struct({
+            type: Type.optional({
+                type: Type.struct({
                     fields: [
-                        { name: "status", displayName: "Status", type: o.optional({ type: o.string({}) }) },
-                        { name: "score", displayName: "Score", type: o.optional({ type: o.integer({}) }) },
-                        { name: "seen", displayName: "Seen", type: o.optional({ type: o.timestamp({}) }) },
-                        { name: "done", displayName: "Done", type: o.optional({ type: o.boolean({}) }) },
+                        {
+                            name: "status",
+                            displayName: "Status",
+                            type: Type.optional({ type: Type.string({}) }),
+                        },
+                        {
+                            name: "score",
+                            displayName: "Score",
+                            type: Type.optional({ type: Type.integer({}) }),
+                        },
+                        {
+                            name: "seen",
+                            displayName: "Seen",
+                            type: Type.optional({ type: Type.timestamp({}) }),
+                        },
+                        {
+                            name: "done",
+                            displayName: "Done",
+                            type: Type.optional({ type: Type.boolean({}) }),
+                        },
                     ],
                 }),
             }),

@@ -69,3 +69,82 @@ test("the SDK request's AbortSignal interrupts native egress", async () => {
         )
     );
 });
+
+test("hosted SDK calls are origin pinned and both owning scopes can release a socket", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const endpoints: string[] = [];
+                let active = 0;
+                const adapter = yield* Scope.fork(yield* Effect.scope);
+                const transport = yield* toWebEgress({
+                    origin: "https://stack.example",
+                    client: {
+                        fetch: (path, init) =>
+                            Effect.sync(() => {
+                                endpoints.push(path);
+                                expect(new Headers(init?.headers).has("traceparent")).toBe(false);
+                                return new Response();
+                            }),
+                        webSocket: (path) =>
+                            Effect.gen(function* () {
+                                endpoints.push(path);
+                                active++;
+                                yield* Effect.addFinalizer(() =>
+                                    Effect.sync(() => {
+                                        active--;
+                                    })
+                                );
+                                return {
+                                    send: () => Effect.void,
+                                    receive: () => Effect.never,
+                                    close: () => Effect.void,
+                                };
+                            }),
+                    },
+                }).pipe(Scope.provide(adapter));
+                yield* Effect.promise(() =>
+                    transport.fetch("https://stack.example/api?t=one", {
+                        headers: { traceparent: "ambient" },
+                    })
+                );
+                for (const url of [
+                    "https://stack.example:8443/api",
+                    "http://stack.example/api",
+                    "https://other.example/api",
+                    "https://stack.example//bad",
+                    "https://stack.example/api#bad",
+                ]) {
+                    yield* Effect.promise(() =>
+                        expect(transport.fetch(url)).rejects.toMatchObject({ kind: "Forbidden" })
+                    );
+                }
+                for (const url of [
+                    "https://stack.example/stream",
+                    "wss://a@stack.example/stream",
+                    "wss://other.example/stream",
+                    "ws://stack.example/stream",
+                    "wss://stack.example//bad",
+                    "wss://stack.example/stream#fragment",
+                ]) {
+                    expect((yield* Effect.flip(transport.openWebSocket(url))).kind).toBe("Forbidden");
+                }
+                yield* Effect.promise(() =>
+                    expect(transport.fetch("https://a@stack.example/api")).rejects.toMatchObject({
+                        kind: "InvalidRequest",
+                        message: "Invalid HTTP request.",
+                    })
+                );
+                const dial = transport.openWebSocket("wss://stack.example/stream?k=v");
+                yield* Effect.scoped(dial);
+                expect(active).toBe(0);
+                yield* dial;
+                expect(active).toBe(1);
+                yield* Scope.close(adapter, Exit.void);
+                expect(active).toBe(0);
+                expect((yield* Effect.flip(dial)).kind).toBe("Unavailable");
+                expect(endpoints).toEqual(["/api?t=one", "/stream?k=v", "/stream?k=v"]);
+            })
+        )
+    );
+});

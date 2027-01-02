@@ -4,6 +4,10 @@ Read the code a claim depends on before acting on it. `engine.ts` is large, and 
 found by search is rarely the whole story: check the table definitions and every writer of
 the state involved. Each fact below cites where to verify it.
 
+## Encrypted action parameters
+
+`service.ts` exposes `encrypt` from `decrypt.ts`. Only the authority seals inputs. A replica never queues an encryption request, stores its plaintext, or consults the decrypted-property cache to satisfy it. Keep parameter handles opaque through retries. See `decrypt.test.ts` and `../ontology/src/hostedConnect.test.ts`.
+
 ## Sync model
 
 - **Base and overlay.** Each object type has a `base` table (confirmed upstream rows) and
@@ -19,14 +23,27 @@ the state involved. Each fact below cites where to verify it.
   order until the first `blocked` one. It runs after every base write (installs, watch
   changes, confirmations), so predictions are always recomputed over the current base.
 - **Outbox lifecycle.** `queued` → `sending` (claimed, `applyAction` in flight) →
-  receipt saved (`acknowledged` with `receipt.outcome === "committed"`) → `confirmReceipt`
+  receipt saved (`acknowledged` with `receipt.outcome === "committed"`) → `confirmReceipts`
   reads back the affected rows, then in one transaction writes them to base, deletes the
   outbox entry and rebases. A failed dispatch goes back to `queued` (with
   `failureOutcome: "unknown"` when it may have committed) or to `blocked`. A dispatch
   that outlasts its timeout (the action's `timeoutMs`, else `outbox.timeoutMs`) fails as an unknown outcome. The queue sends
-  nothing past a `blocked` action. A confirmed wait behind it fails and leaves the action
+  no new work past a `blocked` action. A confirmed wait behind it fails and leaves the action
   queued. The owner supplies the blocker in `pendingForView` because sequence numbers are
   local to each queue. A selected view omitting the blocker carries only a boolean.
+- **Independent dispatch.** `outbox.maxConcurrentActions` defaults to one. A group requires
+  a complete backend declaration of `access` and idempotency. Include local
+  predictions. Reads may overlap, writes conflict with both reads and writes. A predicate reserves its entire
+  object type, even if it matched nothing. Attachments, unproven actions, ordered
+  parent sessions and discard-all stay serial. Claim the group atomically. Save
+  each receipt separately and immediately. A failure may stop new work, but an
+  already admitted sibling still resolves its own outcome. After a restart, retry
+  unknown attempts before installing any response. One snapshot read-back can
+  contain the entire group, so remove all corresponding predictions together.
+- **Committed delivery.** A receipt read-back advances the local selection generation.
+  An older frame cannot overwrite the result. Reopen with `resume.refresh` to
+  recapture uninstalled changes against the same installed baseline. A speculative
+  parent settles action identities directly within its own frame.
 - **The double-apply hazard.** A prediction must never be replayed over a base that
   already contains its commit. That is possible while an action is `sending`, committed
   but unconfirmed, or queued to retry after an attempt whose outcome is unknown (a
@@ -75,6 +92,13 @@ the state involved. Each fact below cites where to verify it.
   (`shortWindowFilter`), recorded both when a window loads (`prepareSnapshotIn`) and when a
   child installs a delivered window (counting its local matches). Children find those
   derived proofs through `coverageFor`, so a live query's follow-up reads stay local.
+  A healthy leading page whose limit exceeds the known row count also maintains that
+  filter. On release, `releaseWatch` invalidates the page and filter together unless
+  another live watch maintains the proof. Cursor, offset and full pages cannot do this.
+  Exact changes can fill an initially short page. `settleShortWindows` then records
+  its boundary and retires the whole-filter proof unless a wider watch maintains it.
+  When the unlimited reader leaves, check the remaining pages against the current base
+  since their watches may have opened after additions to the initial snapshot.
 - **Full windows.** A source may answer an ordered, limited subset with only that window, so
   the rows after it are not in the cache. Its coverage row records where the loaded rows ended
   (`windowEnd`: the last row's order values and key). The window stays proven while the cache
@@ -89,6 +113,15 @@ the state involved. Each fact below cites where to verify it.
   rows its order places at or before `windowEnd` that the source did not return (they would
   sort into the local window), not every cached row its filter matches. A journal source's
   windows are tied to their cursor instead, and a lookup by primary key is not a window.
+- **Growing windows.** When a larger window has the same filter, order and starting cursor as
+  a fresh window, `planWindow` fetches only the rows after `windowEnd`. The install rechecks the
+  original coverage. If the type changed during the fetch, `continues` verifies the retained
+  keys and checks that every other cached row in range was read by this load or is newer.
+  A failed check or a short suffix triggers one read of the whole window (`retryWindow`).
+  A row that moved ahead of the cursor between reads can be missing from both. Before marking
+  the filter complete, the replica must confirm the end with a single read. A full suffix keeps
+  the original confirmation time, so the next watch or refresh can fill any gap without
+  extending the stale period. See `staleCoverage/windows.oracle.test.ts`.
 - **Fetch stamps.** Loads outside the gate install in any order, so each fetch takes a
   sequence number when it starts and each base row remembers the newest fetch or watch
   change that wrote it (`rowFetches`). An install skips rows that a later fetch wrote.
@@ -103,10 +136,10 @@ the state involved. Each fact below cites where to verify it.
 
 - **`gate`** (`Semaphore(1)`) serializes base writes: installs, watch changes, outbox
   recovery and drain, and every pass under `scheduling: "serial"`.
-- **The outbox holds `gate` while it dispatches and confirms an action** (network
+- **The outbox holds `gate` while it dispatches and confirms a group** (network
   included), so no install ever sees this session's action `sending`. Without detached
   loads the worker holds it for a whole `drainOutbox`, every queued action in a row.
-  With detached loads, `drainInTurns` takes it one action at a time, and before each
+  With detached loads, `drainInTurns` takes it one group at a time, and before each
   turn it waits for the installs already queued (`withInstallGate` /
   `afterWaitingInstalls`). The background worker and every explicit `syncOnce` can
   drain at once, so `drainTurn` keeps all but one drainer off `gate`; otherwise
@@ -122,7 +155,10 @@ the state involved. Each fact below cites where to verify it.
   and tests nothing real.
 - **`passGate`** serializes pass planning for detached loads. It is never held while a
   load fetches.
-- **`loadPermits`** caps concurrent fetches (`demand.maxConcurrentLoads`).
+- **Request capacity** belongs to the upstream binding. Finite reads and outbox
+  dispatches share its permits. Acquire outside the send timeout and release before
+  taking the install gate. A watch or live subscription must never hold a permit
+  across its lifetime. Demand can impose a smaller per-replica load limit.
 - **Effect's `Semaphore` is not FIFO.** `release` wakes waiters on a scheduled task, so a
   fiber that releases and immediately takes again keeps the permit. Releasing a lock in a
   loop does not by itself let a waiter in.

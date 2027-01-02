@@ -1,11 +1,13 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { o } from "@party-stack/ontology-spec";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectActionAttachments, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource } from "../infrastructure.js";
+import { replicaSessions as sessions } from "../infrastructure.js";
 import { makeReplica } from "../service.js";
 import { makeActionAttachmentInputs } from "./inputs.js";
 import { makeBlobManagerFromStorage } from "./manager.js";
@@ -16,17 +18,17 @@ const ir: OntologyIR = {
     types: [
         {
             name: "Bundle",
-            type: o.struct({
+            type: Type.struct({
                 fields: [
                     {
                         name: "items",
                         displayName: "Items",
-                        type: o.list({ elementType: o.optional({ type: o.attachment({}) }) }),
+                        type: Type.list({ elementType: Type.optional({ type: Type.attachment({}) }) }),
                     },
                     {
                         name: "byName",
                         displayName: "By name",
-                        type: o.map({ keyType: o.string({}), valueType: o.attachment({}) }),
+                        type: Type.map({ keyType: Type.string({}), valueType: Type.attachment({}) }),
                     },
                 ],
             }),
@@ -39,21 +41,23 @@ const ir: OntologyIR = {
         {
             name: "upload",
             displayName: "Upload",
-            logic: [],
+
             parameters: [
                 {
                     name: "file",
                     displayName: "File",
-                    type: o.attachment({ constraint: { size: { max: 8 } } }),
+                    type: Type.attachment({
+                        checks: [{ test: q.lte(q.metadata(q.input("value"), "size"), q.literal(8)) }],
+                    }),
                 },
-                { name: "bundle", displayName: "Bundle", type: o.ref({ name: "Bundle" }) },
+                { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                 {
                     name: "choice",
                     displayName: "Choice",
-                    type: o.union({
+                    type: Type.union({
                         variants: [
-                            { name: "file", type: o.attachment({}) },
-                            { name: "label", type: o.string({}) },
+                            { name: "file", type: Type.attachment({}) },
+                            { name: "label", type: Type.string({}) },
                         ],
                     }),
                 },
@@ -87,7 +91,7 @@ const offlineBackend = () =>
         supportsIdempotency: true,
         applyAction: () => Effect.die("Offline action was dispatched"),
         executeFunction: () => Effect.die("Unexpected function"),
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
     });
 
 test("native action inputs stage declared files with scoped roots and preserve remote handles", async () => {
@@ -150,14 +154,9 @@ test("constraints reject before bytes are staged, including nested attachment ta
                                 {
                                     name: "files",
                                     displayName: "Files",
-                                    type: o.list({
-                                        elementType: o.attachment({
-                                            constraint: {
-                                                content: {
-                                                    kind: "image",
-                                                    value: { mediaTypes: ["image/png"] },
-                                                },
-                                            },
+                                    type: Type.list({
+                                        elementType: Type.attachment({
+                                            checks: [mediaTypeCheck(["image/png"])],
                                         }),
                                     }),
                                 },
@@ -251,7 +250,7 @@ test("enqueue freezes handles offline, deduplicates files and rejects changed co
                         supportsIdempotency: true,
                         applyAction: () => Effect.die("Offline action was dispatched"),
                         executeFunction: () => Effect.die("Unexpected function"),
-                        loadSubset: () => Effect.die("Unexpected load"),
+                        execute: objectExecutor(() => Effect.die("Unexpected load")),
                     }),
                 });
                 const original = request(new Blob(["one"]));
@@ -295,9 +294,14 @@ test("file edits hand bytes to an accepting parent and repeated handoffs preserv
                     ir,
                     namespace: "child-inputs",
                     ...local,
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...offlineBackend(),
+                        sourceId: parent.sourceId,
+                        supportsIdempotency: true,
+                        ...sessions(parent),
+                    },
                     attachments: {
-                        read: (value) => parent.attachments.source(value),
+                        read: (value) => parent.attachments.open(value),
                         stage: (value, bytes) =>
                             rejectUpload
                                 ? Effect.fail(

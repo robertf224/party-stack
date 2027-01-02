@@ -1,6 +1,11 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import {
+    objectExecutor,
+    makeOntologyBackend,
+    BackendError,
+    type OntologyBackendService,
+} from "@party-stack/ontology-backend";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteChunks, collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -19,25 +24,27 @@ const ir: OntologyIR = {
                 {
                     name: "files",
                     displayName: "Files",
-                    type: o.list({
-                        elementType: o.attachment({
-                            constraint: {
-                                content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
-                            },
+                    type: Type.list({
+                        elementType: Type.attachment({
+                            checks: [mediaTypeCheck(["image/png"])],
                         }),
                     }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
     actionTypes: [
         {
             name: "save",
             displayName: "Save",
-            logic: [],
+
             parameters: [
-                { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
+                {
+                    name: "files",
+                    displayName: "Files",
+                    type: Type.list({ elementType: Type.attachment({}) }),
+                },
             ],
         },
     ],
@@ -78,14 +85,14 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
         executeFunction: (_name, parameters, uploads) =>
             Effect.gen(function* () {
                 if (parameters.ignore) return yield* Effect.as(Effect.sleep(10), "ignored");
                 const sizes = [];
                 const targets = [];
                 for (const { blob, target } of uploads ?? []) {
-                    targets.push(target?.constraint?.content?.kind);
+                    targets.push(target?.checks?.[0]?.test.kind);
                     const source = {
                         type: "image/png",
                         stream: byteChunks(blob).pipe(Stream.tap(() => Deferred.succeed(first, undefined))),
@@ -330,7 +337,7 @@ test("a stateless function receives multiple uploads in one multipart request wi
                     }))
                 );
                 expect(result).toBe("1,2");
-                expect(executed).toHaveBeenCalledExactlyOnceWith(["image", "image"]);
+                expect(executed).toHaveBeenCalledExactlyOnceWith(["in", "in"]);
                 expect(stage).not.toHaveBeenCalled();
                 expect(calls.filter((type) => type.startsWith("multipart/form-data"))).toHaveLength(1);
             })

@@ -1,3 +1,4 @@
+import { Queries as Functions } from "@osdk/foundry.functions";
 import { MediaSets } from "@osdk/foundry.mediasets";
 import {
     Actions,
@@ -8,21 +9,25 @@ import {
 } from "@osdk/foundry.ontologies";
 import { BackendError } from "@party-stack/ontology-backend";
 import { certain, uncertain, type OntologyIR } from "@party-stack/ontology-spec";
+import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType, unwrapType } from "@party-stack/ontology-spec/utils";
 import {
     byteSource,
     byteChunks,
     readableByteSource,
     sliceByteSource,
+    validByteRange,
+    type ByteRange,
     scopedByteSource,
     type ByteInput,
+    type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream, Schema, Redacted, type Types } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { getFoundryActionOverrideParameterMapping } from "../meta/convertMetaActionType.js";
 import { getFoundryAttachmentKind } from "../meta/foundryAttachmentMetadata.js";
 import { toFoundryActionTypeName } from "../utils/actionTypeName.js";
+import { withRequestSignal } from "../utils/withRequestSignal.js";
 import { makeFoundryBackend } from "./backend.js";
 import { makeFoundryEncryptedValues } from "./encrypted.js";
 import { foundryActionError } from "./foundryActionError.js";
@@ -40,14 +45,12 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
     AttachmentUpload,
     BackendAttachments,
-    BackendSnapshot,
     ValidationReport,
     ActionReceipt,
 } from "@party-stack/ontology-backend";
 type PartialAttachmentMetadata = Types.Mutable<Effect.Success<ReturnType<BackendAttachments["metadata"]>>>;
 type OntologyAttachmentIdMapping = NonNullable<ActionReceipt["attachmentIdMappings"]>[number];
 import type { attachment } from "@party-stack/ontology-spec/values";
-import type { Query } from "@party-stack/ontology-storage";
 
 const attachmentFailure = (kind: "InvalidRequest" | "InvalidResponse", message: string) =>
     new BackendError({
@@ -56,6 +59,28 @@ const attachmentFailure = (kind: "InvalidRequest" | "InvalidResponse", message: 
         message,
         retryable: false,
     });
+
+/** Foundry accepts one inclusive HTTP range. An empty read still checks access at the property. */
+function mediaRange({ offset = 0, length }: ByteRange): string {
+    const end = length === undefined ? "" : String(BigInt(offset) + BigInt(Math.max(length, 1)) - 1n);
+    return "bytes=" + offset + "-" + end;
+}
+
+function mediaSliceSize(
+    response: Response,
+    { offset = 0, length }: ByteRange
+): { size: number; totalSize: number } | undefined {
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
+    if (!match) return undefined;
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    const total = Number(match[3]);
+    if (!Number.isSafeInteger(total) || start !== offset || end < start || end >= total) return undefined;
+    const count = end - start + 1;
+    if (count !== Math.min(total - offset, Math.max(1, length ?? Infinity))) return undefined;
+    const declared = response.headers.get("content-length");
+    return declared === null || Number(declared) === count ? { size: count, totalSize: total } : undefined;
+}
 
 function isFoundryAttachmentRid(value: string): value is AttachmentRid {
     return /^ri\.attachments\.[^.]+\.attachment\..+$/.test(value);
@@ -70,17 +95,6 @@ export function isFoundryNotFoundError(error: unknown): boolean {
         errorCode?: unknown;
     };
     return foundryError.statusCode === 404 || foundryError.errorCode === "NOT_FOUND";
-}
-
-export interface FoundryUsersIntegration {
-    objectType: string;
-    loadSubset(client: OntologyClient, query: Query, signal: AbortSignal): Promise<BackendSnapshot>;
-    getAttachmentContent?(client: OntologyClient, attachment: attachment): Promise<ByteInput | undefined>;
-    getAttachmentMetadata?(
-        client: OntologyClient,
-        attachment: attachment,
-        selection: readonly (keyof PartialAttachmentMetadata)[]
-    ): Promise<PartialAttachmentMetadata | undefined>;
 }
 
 type ApplyActionResult = Awaited<ReturnType<typeof Actions.applyWithOverrides>> & {
@@ -202,22 +216,23 @@ const prepareFoundryActionInvocation = Effect.fnUntraced(function* (options: {
 export interface FoundryOntologyBackendOptions {
     client: OntologyClient;
     ir: OntologyIR;
-    users?: FoundryUsersIntegration;
-    watch?: boolean;
+    /** Reuse only a watcher scoped to this exact authenticated client. */
+    watch?: boolean | import("@party-stack/foundry-client/object-set-watcher").ObjectSetWatcherService;
+    requestBudget?: import("@party-stack/ontology-backend").RequestBudget;
+    /**
+     * How many rows one object read may fetch, as a multiple of the `offset + limit` it asks for,
+     * to apply a filter, sort or cursor Foundry cannot. At least 1; never more than
+     * `maxUnboundedRows` unless the read asks for more. Default 2. See `ReadLimits`.
+     */
+    maxOverfetchFactor?: number;
+    /**
+     * How many rows one object read without a limit may fetch, or with one when Foundry cannot
+     * sort it. A read that needs more fails with `NotImplemented`. Default 10,000. `Infinity`, with
+     * `maxOverfetchFactor` set to `Infinity`, reads every row as before. Replicas using this
+     * adapter directly inherit both limits.
+     */
+    maxUnboundedRows?: number;
     context?: Record<string, unknown>;
-}
-
-function withRequestSignal(client: OntologyClient, signal?: AbortSignal): OntologyClient {
-    return signal
-        ? {
-              ...client,
-              fetch: (input, init) =>
-                  client.fetch(input, {
-                      ...init,
-                      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                  }),
-          }
-        : client;
 }
 
 export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(function* (
@@ -320,18 +335,12 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     const getAttachmentContent = Effect.fnUntraced(function* (
         value: attachment,
         operation: string,
-        keepUntil?: AbortSignal
-    ): Effect.fn.Return<ByteInput, BackendError> {
+        keepUntil?: AbortSignal,
+        range?: ByteRange
+    ): Effect.fn.Return<ByteSource, BackendError> {
+        const fromFull = (input: ByteInput) =>
+            range ? sliceByteSource(input, range.offset, range.length) : byteSource(input);
         const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
-        const users = opts.users;
-        if (users?.getAttachmentContent) {
-            const userContent = yield* call(
-                (client) => users.getAttachmentContent!(client, value),
-                onError,
-                keepUntil
-            );
-            if (userContent) return userContent;
-        }
         const media = decodeFoundryMediaId(value.id);
         if (media) {
             const source = value.source;
@@ -340,31 +349,81 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                     "InvalidRequest",
                     "Media reads require an object property source."
                 );
+            const args = [
+                source.objectType,
+                String(source.primaryKey),
+                source.property,
+                { preview: true },
+            ] as const;
             const response = yield* call(
-                (client) =>
-                    MediaReferenceProperties.getMediaContent(
-                        client,
-                        client.ontologyRid,
-                        source.objectType,
-                        String(source.primaryKey),
-                        source.property,
-                        { preview: true }
-                    ),
+                async (client) => {
+                    if (!range)
+                        return MediaReferenceProperties.getMediaContent(client, client.ontologyRid, ...args);
+                    try {
+                        return await MediaReferenceProperties.getMediaContent(
+                            client,
+                            client.ontologyRid,
+                            ...args,
+                            { Range: mediaRange(range) }
+                        );
+                    } catch (cause) {
+                        // The SDK discards Content-Range on 416. Confirm EOF on the same
+                        // property instead of treating arbitrary failed requests as empty.
+                        if (!(cause instanceof Object && "statusCode" in cause && cause.statusCode === 416))
+                            throw cause;
+                        const metadata = await MediaReferenceProperties.getMediaMetadata(
+                            client,
+                            client.ontologyRid,
+                            ...args
+                        );
+                        const size = Number(metadata.sizeBytes);
+                        if (Number.isSafeInteger(size) && size >= 0 && (range.offset ?? 0) >= size)
+                            return { empty: true, type: metadata.mediaType, totalSize: size };
+                        throw cause;
+                    }
+                },
                 onError,
                 keepUntil
             );
+            if ("empty" in response)
+                return { type: response.type, stream: Stream.empty, size: 0, totalSize: response.totalSize };
+            const type = response.headers.get("content-type") ?? value.type;
+            if (range && response.status === 416) {
+                const match = /^bytes \*\/(\d+)$/i.exec(response.headers.get("content-range") ?? "");
+                const size = Number(match?.[1]);
+                if (Number.isSafeInteger(size) && (range.offset ?? 0) >= size)
+                    return {
+                        type: type ?? "application/octet-stream",
+                        size: 0,
+                        totalSize: size,
+                        stream: Stream.empty,
+                    };
+            }
             if (!response.body)
                 return yield* attachmentFailure("InvalidResponse", "Foundry returned no media body.");
-            return readableByteSource(response.body, {
-                type: response.headers.get("content-type") ?? value.type,
-            });
+            // A server can ignore Range and send a full 200. Only slice full bodies.
+            if (response.status === 200) return fromFull(readableByteSource(response.body, { type }));
+            const slice = range && response.status === 206 ? mediaSliceSize(response, range) : undefined;
+            if (slice === undefined)
+                return yield* attachmentFailure(
+                    "InvalidResponse",
+                    "Foundry returned an inconsistent media range."
+                );
+            if (range?.length === 0)
+                return { type: type ?? "application/octet-stream", size: 0, stream: Stream.empty };
+            return {
+                ...readableByteSource(response.body, { type, size: slice.size }),
+                totalSize: slice.totalSize,
+            };
         }
         const contents = yield* call((client) => Attachments.read(client, value.id), onError, keepUntil);
         if (!contents.body)
             return yield* attachmentFailure("InvalidResponse", "Foundry returned no attachment body.");
-        return readableByteSource(contents.body, {
-            type: contents.headers.get("content-type") ?? value.type,
-        });
+        return fromFull(
+            readableByteSource(contents.body, {
+                type: contents.headers.get("content-type") ?? value.type,
+            })
+        );
     });
 
     const getAttachmentMetadata = Effect.fnUntraced(function* (
@@ -373,14 +432,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         operation: string
     ): Effect.fn.Return<PartialAttachmentMetadata, BackendError> {
         const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
-        const users = opts.users;
-        if (users?.getAttachmentMetadata) {
-            const userMetadata = yield* call(
-                (client) => users.getAttachmentMetadata!(client, value, selection),
-                onError
-            );
-            if (userMetadata) return userMetadata;
-        }
         const media = decodeFoundryMediaId(value.id);
         if (!media) {
             const metadata = yield* call((client) => Attachments.get(client, value.id), onError);
@@ -577,11 +628,12 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { result, attachmentIdMappings };
     });
 
-    const runFunction = Effect.fn("Foundry.runFunction")(function* (
+    const prepareFunction = Effect.fn("Foundry.prepareFunction")(function* (
         name: string,
         parameters: Record<string, unknown>,
+        streaming: boolean,
         attachmentUploads?: readonly AttachmentUpload[]
-    ): Effect.fn.Return<unknown, BackendError> {
+    ) {
         const fn = opts.ir.functions.find((candidate) => candidate.name === name);
         if (!fn)
             return yield* new BackendError({
@@ -589,6 +641,13 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 kind: "InvalidRequest",
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
+            });
+        if ((fn.returnType.kind === "stream") !== streaming)
+            return yield* new BackendError({
+                operation: "foundry.executeFunction",
+                kind: "InvalidRequest",
+                retryable: false,
+                message: "The call does not match the function result type.",
             });
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         // Attachments the caller staged are uploaded first, as for actions, and passed by their ids.
@@ -624,6 +683,14 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                     cause: Redacted.make(cause),
                 }),
         });
+        return { fn, requestParameters };
+    });
+    const runFunction = Effect.fn("Foundry.runFunction")(function* (
+        name: string,
+        parameters: Record<string, unknown>,
+        attachmentUploads?: readonly AttachmentUpload[]
+    ) {
+        const { fn, requestParameters } = yield* prepareFunction(name, parameters, false, attachmentUploads);
         const result = yield* call(
             (client) => Queries.execute(client, client.ontologyRid, name, { parameters: requestParameters }),
             (cause) => classifyFoundryFailure("foundry.executeFunction", cause)
@@ -640,6 +707,71 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 }),
         });
     });
+
+    const streamFunction = (name: string, parameters: Record<string, unknown>) =>
+        Stream.unwrap(
+            Effect.gen(function* () {
+                const { fn, requestParameters } = yield* prepareFunction(name, parameters, true);
+                const type = fn.returnType;
+                const invalid = (cause?: unknown) =>
+                    new BackendError({
+                        operation: "foundry.streamFunction",
+                        kind: "InvalidResponse",
+                        retryable: false,
+                        message: "Invalid streamed function result.",
+                        cause: Redacted.make(cause),
+                    });
+                if (type.kind !== "stream") return yield* invalid();
+                const schema = Schema.decodeUnknownSync(
+                    Schema.toEncoded(compileEffectSchemas(opts.ir).functionReturnSchemas[name]!)
+                );
+                const error = (cause: unknown) => classifyFoundryFailure("foundry.streamFunction", cause);
+                const controller = new AbortController();
+                const response = yield* Effect.acquireRelease(
+                    call(
+                        (client) =>
+                            Functions.streamingExecute(
+                                client,
+                                name,
+                                { ontology: client.ontologyRid, parameters: requestParameters },
+                                { preview: true }
+                            ),
+                        error,
+                        controller.signal
+                    ),
+                    (iterator) =>
+                        Effect.promise(async () => {
+                            // Cancel fetch before returning the iterator. An SSE read can be
+                            // waiting for its next event indefinitely.
+                            controller.abort();
+                            await iterator.return().catch(() => undefined);
+                        }),
+                    { interruptible: true }
+                );
+                return Stream.unfold(0, () =>
+                    Effect.gen(function* () {
+                        const event = yield* Effect.tryPromise({ try: () => response.next(), catch: error });
+                        if (event.done) return undefined;
+                        return [event.value, 0] as const;
+                    })
+                ).pipe(
+                    Stream.mapEffect((event) =>
+                        Effect.try({
+                            try: () => {
+                                if (event?.type !== "data" || !Object.hasOwn(event, "value"))
+                                    throw new Error("Expected a data event.");
+                                const batch: unknown = event.value;
+                                return (Array.isArray(batch) ? batch : [batch]).map((value) =>
+                                    schema(codec.decodeValue(type.value.elementType, value))
+                                );
+                            },
+                            catch: invalid,
+                        })
+                    ),
+                    Stream.flattenIterable
+                );
+            })
+        );
     const validateAction = Effect.fn("Foundry.validateAction")(function* (
         name: string,
         parameters: Record<string, unknown>
@@ -723,7 +855,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             )
         )
             return yield* validateAction(name, parameters);
-        const value = live.context?.[FOUNDRY_CURRENT_USER_CONTEXT_FIELD];
+        const value = live.context?.user;
         const userId = typeof value === "string" ? value : undefined;
         if (!userId) return uncertain();
         // Criteria compare Foundry's values (a date is "2026-11-20"), so compare the draft in that
@@ -761,16 +893,16 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
+        requestBudget: opts.requestBudget,
+        maxOverfetchFactor: opts.maxOverfetchFactor,
+        maxUnboundedRows: opts.maxUnboundedRows,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
-        users: opts.users && {
-            objectType: opts.users.objectType,
-            loadSubset: (query, signal) => opts.users!.loadSubset(opts.client, query, signal),
-        },
         submitAction: (invocation) =>
             submitAction(invocation.id, invocation.name, invocation.parameters, invocation.attachmentUploads),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
         executeFunction: runFunction,
+        streamFunction,
         attachments: {
             stage: (value, blob, settings) =>
                 Effect.gen(function* () {
@@ -791,13 +923,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             read: (value, range) =>
                 scopedByteSource(
                     Effect.gen(function* () {
-                        if (
-                            range &&
-                            (!Number.isSafeInteger(range.offset ?? 0) ||
-                                (range.offset ?? 0) < 0 ||
-                                (range.length !== undefined &&
-                                    (!Number.isSafeInteger(range.length) || range.length < 0)))
-                        )
+                        if (range && !validByteRange(range))
                             return yield* new BackendError({
                                 operation: "attachment.read",
                                 kind: "InvalidRequest",
@@ -809,10 +935,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                             Effect.sync(() => new AbortController()),
                             (controller) => Effect.sync(() => controller.abort())
                         );
-                        const blob = yield* getAttachmentContent(value, "attachment.read", download.signal);
-                        return range
-                            ? sliceByteSource(blob, range.offset ?? 0, range.length)
-                            : byteSource(blob);
+                        return yield* getAttachmentContent(value, "attachment.read", download.signal, range);
                     })
                 ),
             metadata: (value, settings) =>

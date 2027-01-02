@@ -3,21 +3,20 @@ title: Expo
 description: Sign in to Foundry, switch saved accounts and ontologies, and sync downloaded data in background jobs.
 ---
 
-This example uses normal Connect sign-in and saved accounts. A device server owns
-credentials and persistent replicas; React Native opens memory views through a
-local client:
+This example uses normal Connect sign-in and saved accounts. The app keeps
+credentials in Connect and opens persistent data through a replica host.
+React Native uses a local client. A background task can use the host directly.
 
 ```text
-React Native → memory replica → localClient → device server
-                                                ├─ Connect accounts + credentials
-                                                └─ persistent Foundry replicas
-                                                   SQLite + files + SecureStore
+React Native → memory replica → localClient → device server → Connect
+                                                └─┐
+Background task ──────────────────────────────────┴→ replica host → SQLite + files
 ```
 
 To run the persistent server on a separate Hermes thread, see [Run a dedicated worker](#run-a-dedicated-worker).
 
 Selecting an account lists its available Foundry ontologies. Selecting an ontology
-opens a small generic object browser. Background work uses the same server owner,
+opens a small generic object browser. Background work uses the same replica host,
 without mounting a second UI replica.
 
 ## Install and configure
@@ -25,13 +24,11 @@ without mounting a second UI replica.
 Use an Expo SDK 57 project and install the packages:
 
 ```sh
-pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect@4.1.4 @effect/sql-sqlite-react-native@4.1.4 @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
+pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-host @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect@4.1.4 @effect/sql-sqlite-react-native@4.1.4
 npx expo install @op-engineering/op-sqlite@18.2.5 expo-file-system @react-native-community/netinfo expo-background-task expo-task-manager
 ```
 
-Both TanStack packages are pinned to the supported release. The optional
-[installation instructions](/docs/installation#tanstack-db-fixes) are applied during installation at
-the application root; they add no native module or runtime initialization.
+Apply the [Expo worker fix](/docs/installation#expo-worker-fixes) when using this version of OP-SQLite.
 
 Configure the app's native URL scheme and plugins:
 
@@ -85,7 +82,7 @@ callback to Connect directly. This native flow needs no web callback-relay page.
 
 ## Run a dedicated worker
 
-As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoRuntime()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
+As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoPlatform()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
 
 ### Worker and UI entries
 
@@ -93,13 +90,13 @@ Import the bootstrap first so the worker has its native modules before loading t
 
 ```ts title="src/issues.worker.ts"
 import "@party-stack/expo-runtime/worker/bootstrap";
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import { serveOntologyWorker } from "@party-stack/expo-runtime/worker";
 import { openIssuesServer } from "./issues-server";
 
 serveOntologyWorker({
     owner: () => "issues",
-    runtime: expoRuntime({ geolocation: false }),
+    platform: expoPlatform({ geolocation: false }),
     open: openIssuesServer,
 });
 ```
@@ -107,7 +104,7 @@ serveOntologyWorker({
 In the UI, the factory starts a dedicated Hermes worker when the view opens. The literal URL names the entry relative to this file. The worker can keep a fixed upstream RPC URL in its own module.
 
 ```ts title="src/ontology-options.ts"
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import { workerClient } from "@party-stack/expo-runtime/worker";
 import { ExpoWorker } from "@party-stack/expo-worker";
 
@@ -116,7 +113,7 @@ export const ontologyOptions = {
         () => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url), { name: "issues" })
     ),
     ontology: "issues",
-    runtime: expoRuntime({ storage: "memory" }),
+    platform: expoPlatform({ storage: "memory" }),
 } as const;
 ```
 
@@ -128,23 +125,20 @@ This example exposes the `issues` route over the app’s private worker port. It
 
 ```ts title="src/issues-server.ts"
 import { httpClient } from "@party-stack/ontology/http";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
 import { Effect } from "effect";
 
 export function openIssuesServer() {
     return Effect.gen(function* () {
         const client = yield* httpClient("https://example.com/api/ontology/rpc");
+        const replicas = yield* makeReplicaHost({
+            scope: "issues",
+            resolve: { issues: { upstream: { client }, context: {} } },
+        });
         return yield* makeOntologyServer({
             enableRealtime: true,
-            replicas: { scope: "issues" },
-            routes: {
-                issues: {
-                    kind: "replica",
-                    upstream: { client },
-                    context: {},
-                    dangerouslyAllowInternalAccess: true,
-                },
-            },
+            resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
         });
     });
 }
@@ -190,14 +184,14 @@ For a worker that also serves application RPCs, use `runExpoReplicaWorker` from 
 
 ## Open one device owner
 
-Keep the server outside React so the app and scheduled callbacks share its native
-replicas. `ManagedRuntime` lazily acquires the application Layer and owns its
+Keep the replica host outside React so the app and scheduled callbacks share
+the same native replicas. `ManagedRuntime` lazily acquires the application Layer and owns its
 resources. This module uses real Connect connection records for both sign-in and
 later credential restoration:
 
 ```ts title="src/device.ts"
 import { connectDeviceRoute, makeConnectManager } from "@party-stack/connect";
-import { expoRuntime } from "@party-stack/expo-runtime";
+import { expoPlatform } from "@party-stack/expo-runtime";
 import {
     foundryPlatformOntology,
     makeFoundryBackend,
@@ -207,16 +201,17 @@ import {
 } from "@party-stack/foundry-ontology";
 import { localClient } from "@party-stack/ontology/local";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { makeOntologyServer } from "@party-stack/ontology-server";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { makeOntologyServer, replicaResolver } from "@party-stack/ontology-server";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import { foundry } from "./foundry-config";
 
 const openDevice = Effect.gen(function* () {
-    const platform = yield* Layer.build(expoRuntime());
+    const platform = yield* Layer.build(expoPlatform());
     return yield* Effect.gen(function* () {
-        const credentialRuntime = yield* (yield* Runtimes).acquire({
+        const credentialRuntime = yield* (yield* Platform).acquire({
             owner: "device",
             namespace: "connect",
         });
@@ -247,60 +242,55 @@ const openDevice = Effect.gen(function* () {
             ],
         }).pipe(Effect.provideService(Runtime, credentialRuntime));
         yield* credentialRuntime.scheduler.start;
-        const server = yield* makeOntologyServer({
-            enableRealtime: true,
-            routes: {
-                connect: connectDeviceRoute(connect),
-                "accounts/:connectionId/platform": {
-                    dangerouslyAllowInternalAccess: true,
-                    open: ({ connectionId }) =>
-                        Effect.gen(function* () {
-                            const access = yield* connect.connections.acquire({
-                                objectType: "OAuthConnection",
-                                id: connectionId,
-                            });
-                            return {
-                                kind: "replica" as const,
-                                definition: { kind: "static" as const, ir: foundryPlatformOntology },
-                                context: { userId: access.userId },
-                                authentication: access.authentication,
-                                backend: yield* makeFoundryPlatformBackend({
-                                    baseUrl: access.serviceInstance.instanceUrl,
-                                    egress: access.egress,
-                                }),
-                            };
-                        }),
-                },
-                "accounts/:connectionId/ontologies/:ontologyId": {
-                    dangerouslyAllowInternalAccess: true,
-                    open: (params) =>
-                        Effect.gen(function* () {
-                            const access = yield* connect.connections.acquire({
-                                objectType: "OAuthConnection",
-                                id: params.connectionId,
-                            });
-                            const context = { userId: access.userId };
-                            const options = {
+        const replicas = yield* makeReplicaHost({
+            resolve: {
+                "accounts/:connectionId/platform": ({ connectionId }) =>
+                    Effect.gen(function* () {
+                        const access = yield* connect.connections.acquire({
+                            objectType: "OAuthConnection",
+                            id: connectionId,
+                        });
+                        return {
+                            definition: { kind: "static" as const, ir: foundryPlatformOntology },
+                            context: { userId: access.userId },
+                            authentication: access.authentication,
+                            backend: yield* makeFoundryPlatformBackend({
                                 baseUrl: access.serviceInstance.instanceUrl,
-                                ontologyId: params.ontologyId,
                                 egress: access.egress,
-                            };
-                            const metadata = yield* makeFoundryMetadataBackend(options);
-                            return {
-                                kind: "replica" as const,
-                                // Follow the ontology's definition as its metadata changes. The
-                                // metadata is cached with the data, so the route opens offline.
-                                definition: { kind: "dynamic" as const, meta: metadata },
-                                backend: (ir: OntologyIR) => makeFoundryBackend({ ...options, ir, context }),
-                                onDefinitionChange: "reset" as const,
-                                context,
-                                authentication: access.authentication,
-                            };
-                        }),
-                },
+                            }),
+                        };
+                    }),
+                "accounts/:connectionId/ontologies/:ontologyId": (params) =>
+                    Effect.gen(function* () {
+                        const access = yield* connect.connections.acquire({
+                            objectType: "OAuthConnection",
+                            id: params.connectionId,
+                        });
+                        const context = { userId: access.userId };
+                        const options = {
+                            baseUrl: access.serviceInstance.instanceUrl,
+                            ontologyId: params.ontologyId,
+                            egress: access.egress,
+                        };
+                        const metadata = yield* makeFoundryMetadataBackend(options);
+                        return {
+                            // Follow the ontology's definition as its metadata changes. The
+                            // metadata is cached with the data, so the route opens offline.
+                            definition: { kind: "dynamic" as const, meta: metadata },
+                            backend: (ir: OntologyIR) => makeFoundryBackend({ ...options, ir, context }),
+                            onDefinitionChange: "reset" as const,
+                            context,
+                            authentication: access.authentication,
+                        };
+                    }),
             },
         });
-        return { connect, server };
+        const server = yield* makeOntologyServer({
+            enableRealtime: true,
+            routes: { connect: connectDeviceRoute(connect) },
+            resolve: replicaResolver(replicas, { dangerouslyAllowInternalAccess: true }),
+        });
+        return { connect, replicas, server };
     }).pipe(Effect.provideContext(platform));
 });
 
@@ -311,7 +301,7 @@ export const client = Effect.gen(function* () {
     const context = yield* deviceRuntime.contextEffect;
     return yield* localClient(Context.get(context, Device).server);
 }).pipe(Effect.mapError((cause) => classifyBackendFailure("device.open", cause)));
-export const uiRuntime = expoRuntime({ storage: "memory" });
+export const uiRuntime = expoPlatform({ storage: "memory" });
 ```
 
 Connect encrypts saved credentials in the native credential partition. Acquiring
@@ -328,9 +318,9 @@ later starts work offline; the first open of a new ontology reads its definition
 Foundry. When the definition changes, or Foundry rejects a request for referencing
 something it no longer knows, the replica reopens under the new definition behind the same
 handle. It clears only the object types whose contract changed and keeps queued actions.
-Views built on a `LiveOntology` see the new definition when they open it again.
+Views built on a `OntologyReplica` see the new definition when they open it again.
 
-The persistent runtime belongs to the device server. `uiRuntime` keeps React
+The persistent runtime belongs to the device host. `uiRuntime` keeps React
 views in memory while preserving Expo's native browser-authentication capability.
 `dangerouslyAllowInternalAccess` trusts this private in-process client; do not
 publish the device server as a network endpoint.
@@ -338,16 +328,16 @@ publish the device server as a network endpoint.
 ## Pick an account and ontology
 
 Mount the app from your Expo Router screen. The account picker queries Connect's
-ordinary collections; authentication runs only when a button calls `signIn`.
+live queries. Authentication runs only when a button calls `signIn`.
 
 ```tsx title="src/App.tsx"
-import { foundryPlatformObjects } from "@party-stack/foundry-ontology/platform/collections";
-import { authenticationObjects } from "@party-stack/ontology/authentication";
+import { foundryPlatformQuery } from "@party-stack/foundry-ontology/platform/query";
+import { authenticationQuery } from "@party-stack/ontology/authentication";
 import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
 import { OntologyEnvironmentProvider, OntologyProvider, useOntology } from "@party-stack/ontology-react";
 import { AuthenticationProvider, useAuthentication } from "@party-stack/ontology-react/authentication";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Suspense, useEffect, useState } from "react";
 import { ActivityIndicator, Button, Text, View } from "react-native";
 import { client, uiRuntime } from "./device";
@@ -368,7 +358,7 @@ export function App() {
     const [account, setAccount] = useState<string>();
     const [ontology, setOntology] = useState<string>();
     return (
-        <OntologyEnvironmentProvider client={client} runtime={uiRuntime}>
+        <OntologyEnvironmentProvider client={client} platform={uiRuntime}>
             <Suspense fallback={<ActivityIndicator accessibilityLabel="Loading accounts" />}>
                 <AuthenticationProvider>
                     <Accounts
@@ -402,7 +392,7 @@ export function App() {
 
 function Accounts({ selected, onSelect }: { selected?: string; onSelect: (id: string) => void }) {
     const authentication = useAuthentication();
-    const { data } = useLiveSuspenseQuery((q) => q.from({ account: authenticationObjects.OAuthConnection }));
+    const { data } = useLiveSuspenseQuery(authenticationQuery.from({ account: "OAuthConnection" }));
     const [error, setError] = useState<string>();
     async function signIn(connectionId?: string) {
         try {
@@ -437,11 +427,11 @@ function Accounts({ selected, onSelect }: { selected?: string; onSelect: (id: st
 }
 
 function Ontologies({ onSelect }: { onSelect: (id: string) => void }) {
-    const { data } = useLiveSuspenseQuery((q) =>
-        q.from({ ontology: foundryPlatformObjects.Ontology }).orderBy(({ ontology }) => ontology.displayName)
+    const { data } = useLiveSuspenseQuery(
+        foundryPlatformQuery.from({ ontology: "Ontology" }).orderBy(({ ontology }) => ontology.displayName)
     );
     const downloads = useOntology().pins(discovery);
-    const { data: pins } = useLiveSuspenseQuery((q) => q.from({ pin: downloads.collection }), [downloads]);
+    const { data: pins } = useLiveSuspenseQuery(downloads.entries);
     const [error, setError] = useState<string>();
     useEffect(() => {
         if (pins.length) return;
@@ -477,7 +467,7 @@ Cancelled sign-in remains in the picker; a rejected saved credential becomes
 `needs-auth` and offers reconnect. Selecting it still opens local downloaded data;
 reconnecting is a separate online action. See [Expo's auth session reference](https://docs.expo.dev/versions/v57.0.0/sdk/webbrowser/#webbrowseropenauthsessionasyncurl-redirecturl-options).
 
-Switching providers closes the old memory view. The device server independently
+Switching providers closes the old memory view. The replica host independently
 owns persistent partitions keyed by the selected route and IR-declared `userId`.
 There is no separate token store or account list in React state.
 
@@ -487,15 +477,14 @@ export { App as default } from "../src/App";
 
 ## Browse objects and download data
 
-A generic browser uses the selected view's runtime collections because its object
-types are not known at code-generation time. Fixed-schema apps can use generated
-collection descriptors instead.
+When the user chooses an object type at runtime, build the query by name.
+Fixed-schema apps can use the generated `query` builder.
 
 ```tsx title="src/ObjectBrowser.tsx"
 import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
-import { useOntology } from "@party-stack/ontology-react";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { Suspense, useMemo, useState } from "react";
 import { ActivityIndicator, Button, Text, View } from "react-native";
 
@@ -522,7 +511,7 @@ export function ObjectBrowser() {
             ),
         [view]
     );
-    const { data: pins } = useLiveSuspenseQuery((q) => q.from({ pin: downloads.collection }), [downloads]);
+    const { data: pins } = useLiveSuspenseQuery(downloads.entries);
     const pin = pins[0];
     return (
         <View>
@@ -553,9 +542,9 @@ export function ObjectBrowser() {
 function Rows({ objectType }: { objectType: string }) {
     const view = useOntology();
     const type = view.ir.objectTypes.find((type) => type.name === objectType)!;
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ row: view.objects[objectType]! })
+    const { data } = useLiveSuspenseQuery(
+        queryBuilder()
+            .from({ row: objectType })
             .orderBy(({ row }) => row[type.primaryKey])
             .limit(25)
     );
@@ -578,7 +567,7 @@ for narrower graphs and status details.
 
 ## Pull to refresh
 
-`server.syncOnce(target)` trusts a healthy realtime watch: data it reports as current
+`replicas.syncOnce(target)` trusts a healthy realtime watch: data it reports as current
 is not reloaded. For a refresh the user asks for, such as pull to refresh, pass
 `{ revalidate: true }` to reload every demanded subset. Rows stay visible meanwhile.
 
@@ -587,8 +576,8 @@ import { Effect } from "effect";
 import { Device } from "./device";
 
 export const pullToRefresh = Effect.fn("App.pullToRefresh")(function* (target: string) {
-    const { server } = yield* Device;
-    yield* server.syncOnce(target, { revalidate: true });
+    const { replicas } = yield* Device;
+    yield* replicas.syncOnce(target, { revalidate: true });
 });
 ```
 
@@ -608,11 +597,11 @@ import { Device, deviceRuntime } from "./device";
 
 const TASK = "app.refresh-ontologies";
 export const refreshOntologies = Effect.fn("App.refreshOntologies")(function* (targets: readonly string[]) {
-    const { server } = yield* Device;
+    const { replicas } = yield* Device;
     return yield* Effect.forEach(
         [...new Set(targets)],
         (target) =>
-            server.syncOnce(target).pipe(
+            replicas.syncOnce(target).pipe(
                 Effect.map(({ pins }) => ({
                     target,
                     ok: pins.every((pin) => pin.ready),
@@ -627,12 +616,12 @@ export const refreshOntologies = Effect.fn("App.refreshOntologies")(function* (t
 });
 
 const refreshSavedOntologies = Effect.gen(function* () {
-    const { connect, server } = yield* Device;
+    const { connect, replicas } = yield* Device;
     const accounts = yield* makeAuthenticationClient({ backend: connect.backend }).connections;
     const prefixes = accounts
         .filter((account) => account.kind === "oauth" && account.status === "active")
         .map((account) => `accounts/${encodeURIComponent(account.id)}/ontologies/`);
-    const saved = yield* server.partitions;
+    const saved = yield* replicas.partitions;
     return yield* refreshOntologies(
         saved
             .filter((entry) => prefixes.some((prefix) => entry.ontology.startsWith(prefix)))

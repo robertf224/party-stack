@@ -82,3 +82,31 @@ test("interrupting a request interrupts its egress fetch", () =>
             yield* Deferred.await(cancelled);
         })
     ));
+
+test("a hosted client only relativizes URLs under the approved origin", () =>
+    Effect.runPromise(
+        Effect.gen(function* () {
+            const paths: string[] = [];
+            const client = toHttpClient({
+                origin: "https://service.test",
+                client: {
+                    fetch: (path, options) =>
+                        Effect.sync(() => {
+                            paths.push(path);
+                            assert.strictEqual(options?.method, "GET");
+                            return Response.json([]);
+                        }),
+                },
+            });
+            yield* client.get("https://service.test/contacts?q=ada");
+            for (const url of [
+                "https://service.test.evil.test/items",
+                "https://service.test:8080/items",
+                "http://service.test/items",
+                "https://user@service.test/items",
+            ]) {
+                assert.isTrue(yield* Effect.isFailure(client.get(url)));
+            }
+            assert.deepStrictEqual(paths, ["/contacts?q=ada"]);
+        })
+    ));

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const id = crypto.randomUUID();
 const title = `Sidebar query fixture ${id.slice(0, 6)}`;
 const browser = await chromium.launch();

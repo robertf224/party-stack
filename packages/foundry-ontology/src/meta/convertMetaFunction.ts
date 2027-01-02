@@ -1,3 +1,4 @@
+import { declaredStream } from "../streamDeclaration.js";
 import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
 import type { QueryDataType, QueryParameterV2, QueryTypeV2 } from "@osdk/foundry.ontologies";
 import type { FunctionParameterDef, TypeDef } from "@party-stack/ontology-spec";
@@ -131,15 +132,22 @@ function convertFunctionParameter(name: string, parameter: QueryParameterV2): Fu
     };
 }
 
-export function convertFoundryMetaFunction(query: QueryTypeV2): MetaFunction {
+export function convertFoundryMetaFunction(query: QueryTypeV2, streaming = false): MetaFunction {
+    const description = query.output.type === "array" && declaredStream(query.description);
+    const returnType = convertQueryDataType(query.output);
+    // A stream represented by an array in Foundry has one batching layer.
+    // Keep an item's own lists intact, including streams of lists.
+    const elementType =
+        query.output.type === "array" ? convertQueryDataType(query.output.subType) : returnType;
     return {
         id: query.rid,
         name: query.apiName,
         displayName: query.displayName ?? query.apiName,
-        description: query.description,
+        description: description === false ? query.description : description || undefined,
         parameters: Object.entries(query.parameters).map(([name, parameter]) =>
             convertFunctionParameter(name, parameter)
         ),
-        returnType: convertQueryDataType(query.output),
+        returnType:
+            streaming || description !== false ? { kind: "stream", value: { elementType } } : returnType,
     };
 }

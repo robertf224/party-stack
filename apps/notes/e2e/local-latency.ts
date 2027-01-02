@@ -1,67 +1,31 @@
-import { isCollection, type Collection } from "@tanstack/db";
-import { queryConsumers } from "../../../packages/ontology-devtools/lib/attribution/registry.js";
-import { queryDemandGraph } from "../../../packages/ontology-devtools/lib/attribution/tanstack.js";
+import { onListCommit, visibleNoteIds } from "./inspect-tab";
 
 type Timing = {
     start: number;
     id?: string;
     handler?: number;
-    source?: number;
-    query?: number;
+    listCommit?: number;
     mounted?: number;
     focus?: number;
     paint?: number;
 };
-export function recordNewNotes(folder: string) {
+export function recordNewNotes() {
     const records: Timing[] = [];
-    const subscriptions: { unsubscribe(): void }[] = [];
-    const sources = new Set<Collection<object>>();
-    for (const consumer of queryConsumers())
-        for (const demand of queryDemandGraph(consumer.collection))
-            if (demand.objectType === "Note" && isCollection(demand.collection))
-                sources.add(demand.collection);
     const current = () => records.at(-1);
-    for (const source of sources)
-        subscriptions.push(
-            source.subscribeChanges(
-                (batch) => {
-                    const timing = current();
-                    if (!timing || timing.source !== undefined) return;
-                    const added = batch.find(
-                        (change) =>
-                            change.type === "insert" && Reflect.get(change.value, "notebookId") === folder
-                    );
-                    if (added) {
-                        timing.id = String(added.key);
-                        timing.source = performance.now() - timing.start;
-                    }
-                },
-                { includeInitialState: false }
-            )
-        );
-    for (const consumer of queryConsumers()) {
-        if (consumer.owner.name !== "NoteList" || !isCollection(consumer.collection)) continue;
-        subscriptions.push(
-            consumer.collection.subscribeChanges(
-                (batch) => {
-                    const timing = current();
-                    if (
-                        timing?.id &&
-                        timing.query === undefined &&
-                        batch.some(
-                            (change) =>
-                                change.type !== "delete" && Reflect.get(change.value, "id") === timing.id
-                        )
-                    )
-                        timing.query = performance.now() - timing.start;
-                },
-                { includeInitialState: false }
-            )
-        );
-    }
+    let previous = visibleNoteIds();
+    const stop = onListCommit((rows) => {
+        const timing = current();
+        if (!timing || timing.listCommit !== undefined) return;
+        const id = rows.find((key) => !previous.has(key));
+        if (id === undefined) return;
+        timing.id ??= id;
+        if (timing.id === id) timing.listCommit = performance.now() - timing.start;
+    });
     const starts = (event: MouseEvent) => {
-        if ((event.target as Element).closest('[role="menuitem"]')?.textContent?.trim() === "Note")
+        if ((event.target as Element).closest('[role="menuitem"]')?.textContent?.trim() === "Note") {
+            previous = visibleNoteIds();
             records.push({ start: performance.now() });
+        }
     };
     const ends = (event: MouseEvent) => {
         if ((event.target as Element).closest('[role="menuitem"]')?.textContent?.trim() === "Note") {
@@ -72,6 +36,10 @@ export function recordNewNotes(folder: string) {
     const focus = (event: FocusEvent) => {
         const target = event.target as Element;
         const timing = current();
+        if (timing && target.getAttribute("aria-label") === "Note content") {
+            const id = target.closest<HTMLElement>(".note-page")?.dataset.noteId;
+            if (id && !previous.has(id)) timing.id ??= id;
+        }
         if (
             !timing ||
             target.getAttribute("aria-label") !== "Note content" ||
@@ -86,7 +54,12 @@ export function recordNewNotes(folder: string) {
     };
     const observer = new MutationObserver(() => {
         const timing = current();
-        if (!timing?.id || timing.mounted !== undefined) return;
+        if (!timing || timing.mounted !== undefined) return;
+        for (const editor of document.querySelectorAll<HTMLElement>(".note-page[data-note-id]")) {
+            const id = editor.dataset.noteId;
+            if (id && !previous.has(id)) timing.id ??= id;
+        }
+        if (!timing.id) return;
         if (document.querySelector(`.note-page[data-note-id="${timing.id}"] [aria-label="Note content"]`))
             timing.mounted = performance.now() - timing.start;
     });
@@ -97,7 +70,7 @@ export function recordNewNotes(folder: string) {
     return {
         records,
         stop() {
-            subscriptions.forEach((s) => s.unsubscribe());
+            stop();
             observer.disconnect();
             document.removeEventListener("click", starts, true);
             document.removeEventListener("click", ends);

@@ -1,9 +1,10 @@
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, ObjectEdit, Expression, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Cause, Fiber } from "effect";
 import { describe, expect, it, vi, test } from "vite-plus/test";
 import { executeAction } from "./actions.js";
+import { readObjects } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
@@ -22,12 +23,12 @@ describe("executeAction", () => {
                         {
                             name: "Id",
                             displayName: "ID",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                         {
                             name: "Subject",
                             displayName: "Subject",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                     ],
                 },
@@ -41,28 +42,31 @@ describe("executeAction", () => {
                         {
                             name: "Subject",
                             displayName: "Subject",
-                            type: o.string({}),
+                            type: Type.string({}),
                         },
                     ],
-                    logic: [
-                        {
-                            kind: "createObject",
-                            value: {
-                                objectType: "Task",
-                                values: [
-                                    {
-                                        property: ["Subject"],
-                                        value: {
-                                            kind: "inputReference",
+                    program: {
+                        kind: "atomic",
+                        edits: [
+                            {
+                                kind: "createObject",
+                                value: {
+                                    objectType: "Task",
+                                    values: [
+                                        {
+                                            property: ["Subject"],
                                             value: {
-                                                name: "Subject",
+                                                kind: "inputReference",
+                                                value: {
+                                                    name: "Subject",
+                                                },
                                             },
                                         },
-                                    },
-                                ],
+                                    ],
+                                },
                             },
-                        },
-                    ],
+                        ],
+                    },
                 },
             ],
             functions: [],
@@ -96,14 +100,14 @@ test.each(["defect", "interrupt"] as const)(
             types: [],
             linkTypes: [],
             functions: [],
-            actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+            actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
             objectTypes: [
                 {
                     name: "Item",
                     displayName: "Item",
                     pluralDisplayName: "Items",
                     primaryKey: "id",
-                    properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+                    properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
                 },
             ],
         };
@@ -150,7 +154,7 @@ test.each(["defect", "interrupt"] as const)(
                         const exit = yield* Fiber.await(fiber);
                         expect(exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
                     }
-                    expect((yield* backend.loadSubset(objectSubset("Item"))).rows).toEqual([]);
+                    expect((yield* readObjects(backend, objectSubset("Item"))).rows).toEqual([]);
                     expect((yield* backend.changes!.pull({})).commits).toEqual([]);
                 })
             )
@@ -163,14 +167,14 @@ test("native mutators query their transaction through Query IR and see preceding
         types: [],
         linkTypes: [],
         functions: [],
-        actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
+        actionTypes: [{ name: "write", displayName: "Write", parameters: [] }],
         objectTypes: [
             {
                 name: "Item",
                 displayName: "Item",
                 pluralDisplayName: "Items",
                 primaryKey: "id",
-                properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+                properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
             },
         ],
     };
@@ -217,7 +221,7 @@ test("native mutators query their transaction through Query IR and see preceding
 test("applies delete and update steps to each object of a list target", async () => {
     const deleted: unknown[] = [];
     const patched: unknown[] = [];
-    const task = o.objectReference({ objectType: "Task" });
+    const task = Type.objectReference({ objectType: "Task" });
     const ir: OntologyIR = {
         types: [],
         objectTypes: [
@@ -227,8 +231,8 @@ test("applies delete and update steps to each object of a list target", async ()
                 pluralDisplayName: "Tasks",
                 primaryKey: "Id",
                 properties: [
-                    { name: "Id", displayName: "ID", type: o.string({}) },
-                    { name: "Done", displayName: "Done", type: o.boolean({}) },
+                    { name: "Id", displayName: "ID", type: Type.string({}) },
+                    { name: "Done", displayName: "Done", type: Type.boolean({}) },
                 ],
             },
         ],
@@ -237,19 +241,22 @@ test("applies delete and update steps to each object of a list target", async ()
             {
                 name: "deleteTasks",
                 displayName: "Delete Tasks",
-                parameters: [{ name: "tasks", displayName: "Tasks", type: o.list({ elementType: task }) }],
-                logic: [o.ActionLogicStep.deleteObject({ object: { name: "tasks" } })],
+                parameters: [{ name: "tasks", displayName: "Tasks", type: Type.list({ elementType: task }) }],
+                program: { kind: "atomic", edits: [ObjectEdit.deleteObject({ object: { name: "tasks" } })] },
             },
             {
                 name: "completeTasks",
                 displayName: "Complete Tasks",
-                parameters: [{ name: "tasks", displayName: "Tasks", type: o.list({ elementType: task }) }],
-                logic: [
-                    o.ActionLogicStep.updateObject({
-                        object: { name: "tasks" },
-                        values: [{ property: ["Done"], value: o.Expression.literal({ value: true }) }],
-                    }),
-                ],
+                parameters: [{ name: "tasks", displayName: "Tasks", type: Type.list({ elementType: task }) }],
+                program: {
+                    kind: "atomic",
+                    edits: [
+                        ObjectEdit.updateObject({
+                            object: { name: "tasks" },
+                            values: [{ property: ["Done"], value: Expression.literal({ value: true }) }],
+                        }),
+                    ],
+                },
             },
         ],
         functions: [],

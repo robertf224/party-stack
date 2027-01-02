@@ -1,11 +1,11 @@
 import { byteSource, collectByteBlob } from "@party-stack/runtime";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { OPFSBlobBytesStore } from "./OPFSBlobBytesStore.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function filesystem() {
+function filesystem(writes: number[] = []) {
     const directories = new Map<string, Map<string, Blob>>();
     const root = {
         async getDirectoryHandle(name: string) {
@@ -23,6 +23,7 @@ function filesystem() {
                             const chunks: Uint8Array<ArrayBuffer>[] = [];
                             return new WritableStream<Uint8Array>({
                                 write(chunk) {
+                                    writes.push(chunk.byteLength);
                                     chunks.push(new Uint8Array(chunk));
                                 },
                                 close() {
@@ -92,4 +93,40 @@ test("composite and long partition addresses reopen, remain isolated, and can be
     expect(directories.size).toBe(1);
     await Effect.runPromise(second.clear());
     expect(directories.size).toBe(0);
+});
+
+test("OPFS writes bounded blocks independent of transport frames and flushes the final short block", async () => {
+    const writes: number[] = [];
+    const directories = filesystem(writes);
+    const store = new OPFSBlobBytesStore({ directoryName: "apps" });
+    const block = 2 * 1024 * 1024;
+    const chunks = [
+        ...Array.from({ length: 25 }, (_, i) => new Uint8Array(65536).fill(i)),
+        new Uint8Array(block + 29).fill(65),
+        new Uint8Array(),
+        new Uint8Array(600000).fill(66),
+    ];
+    const expected = new Blob(chunks);
+    await Effect.runPromise(
+        store.write("package", { stream: Stream.fromIterable(chunks), type: "application/octet-stream" })
+    );
+    expect(writes).toEqual([block, block, expected.size - 2 * block]);
+    expect(
+        Buffer.compare(
+            Buffer.from(await directories.get("apps")!.get("package")!.arrayBuffer()),
+            Buffer.from(await expected.arrayBuffer())
+        )
+    ).toBe(0);
+});
+test("a failed upload cannot replace a completed package with a prefix", async () => {
+    const failures: number[] = [];
+    filesystem(failures);
+    const store = new OPFSBlobBytesStore({ directoryName: "apps" });
+    await Effect.runPromise(store.write("active", new Blob(["ready"])));
+    const stream = Stream.concat(Stream.make(new Uint8Array(3 * 1024 * 1024)), Stream.fail("offline"));
+    expect(await Effect.runPromise(Effect.isFailure(store.write("active", { stream, type: "" })))).toBe(true);
+    expect(failures).toContain(2 * 1024 * 1024);
+    expect(await read(store, "active")).toBe("ready");
+    await Effect.runPromise(store.write("active", new Blob()));
+    expect(await read(store, "active")).toBe("");
 });

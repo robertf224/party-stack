@@ -43,7 +43,7 @@
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.8",
+        "@party-stack/ontology-host": "workspace:*",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"

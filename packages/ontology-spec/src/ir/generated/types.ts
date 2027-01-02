@@ -23,6 +23,12 @@ export type LengthExpression = {
     expression: Expression;
 };
 
+/** Convert a scalar in canonical form, rejecting invalid or out-of-range values. */
+export type CastExpression = {
+    expression: Expression;
+    target: "string" | "integer" | "double" | "float" | "boolean" | "date" | "timestamp";
+};
+
 /** A condition and its scalar result; branches are tested in order. */
 export type CaseBranch = {
     condition: Expression;
@@ -38,6 +44,8 @@ export type CaseExpression = {
 /** Whether a correlated query produces at least one result. */
 export type ExistsExpression = {
     query: Query;
+    /** A plan hint that never changes the result: true reads the related rows first, false reads the outer rows first. Omit it to let the planner choose. */
+    flip?: boolean;
 };
 
 /** Counts a group's input rows or, with an expression, its non-null (optionally distinct) values. */
@@ -119,6 +127,7 @@ export type Subset = {
 export type QueryFieldSelection = {
     name: string;
     expression: Expression;
+    ensureContent?: boolean;
 };
 
 /** Selects a nested correlated query with explicit result cardinality. */
@@ -164,10 +173,9 @@ export type QueryDocument = {
     select: Array<QuerySelection>;
 };
 
-/** Typed trusted execution context and optional stable data-partition paths. */
+/** Additional request-scoped inputs. Durable work only inherits the authenticated user. */
 export type ContextDef = {
     type?: TypeDef;
-    partition?: Array<Array<string>>;
 };
 
 /** A server-bound action parameter, hidden from the public parameter contract. */
@@ -201,10 +209,19 @@ export type PolicyDef = {
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
 export type OntologyDescriptor = {
     id: string;
+    ontologyId?: string;
     displayName?: string;
     description?: string;
+    user?: TypeDef;
     context?: ContextDef;
     policy?: PolicyDef;
+};
+
+/** A deterministic predicate and optional public validation diagnostics. */
+export type Check = {
+    test: Expression;
+    code?: string;
+    message?: string;
 };
 
 /** A renderer-independent icon name from @party-stack/icons. */
@@ -343,60 +360,79 @@ export type StringSuggestion = {
     label?: string;
 };
 
-/** Constrains a string to a set of allowed values. */
-export type StringEnumConstraint = {
-    options: Array<StringSuggestion>;
-};
-
-/** Constrains a string to a regex. */
-export type StringRegexConstraint = {
-    regex: string;
-};
-
-/** A constraint that can be applied to a string type. */
-export type StringConstraint = v.Union<{
-    enum: StringEnumConstraint;
-    regex: StringRegexConstraint;
-}>;
-
 /** A string type with optional constraints. */
 export type StringTypeDef = {
-    constraint?: StringConstraint;
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     suggestions?: Array<StringSuggestion>;
 };
 
 /** A boolean type. */
-export type BooleanTypeDef = Record<never, never>;
+export type BooleanTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 32-bit integer type. */
-export type IntegerTypeDef = Record<never, never>;
+export type IntegerTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 32-bit floating point type. */
-export type FloatTypeDef = Record<never, never>;
+export type FloatTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A 64-bit floating point type. */
-export type DoubleTypeDef = Record<never, never>;
+export type DoubleTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A date type (no time component). */
-export type DateTypeDef = Record<never, never>;
+export type DateTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A timestamp type (instant in time). */
-export type TimestampTypeDef = Record<never, never>;
+export type TimestampTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
 
 /** A geographic point (lat/lon). */
-export type GeopointTypeDef = Record<never, never>;
+export type GeopointTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
+};
+
+/** A subscription owned by the object property holding its handle. */
+export type SubscriptionTypeDef = Record<never, never>;
 
 /** An opaque type whose shape is not known at schema time. */
 export type UnknownTypeDef = Record<never, never>;
 
 /** A list/array type. */
 export type ListTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** The type of elements in the list. */
+    elementType: TypeDef;
+};
+
+/** An ordered stream of function results, scoped to one invocation. */
+export type StreamTypeDef = {
+    /** The type of each item. */
     elementType: TypeDef;
 };
 
 /** A map/record type. */
 export type MapTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** The type of keys (must be string right now). */
     keyType: TypeDef;
     /** The type of values. */
@@ -418,6 +454,8 @@ export type FieldDef = {
 
 /** A struct type with named fields. */
 export type StructTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     fields: Array<FieldDef>;
 };
 
@@ -431,6 +469,8 @@ export type VariantDef = {
 
 /** A discriminated union type. */
 export type UnionTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     variants: Array<VariantDef>;
 };
 
@@ -455,7 +495,7 @@ export type EncryptedTypeDef = {
 };
 
 /** A reference to a named type. */
-export type TypeRef = {
+export type ReferenceTypeDef = {
     /** The name of the referenced type. */
     name: string;
 };
@@ -471,15 +511,19 @@ export type TypeDef = v.Union<{
     timestamp: TimestampTypeDef;
     geopoint: GeopointTypeDef;
     list: ListTypeDef;
+    stream: StreamTypeDef;
     map: MapTypeDef;
     struct: StructTypeDef;
     union: UnionTypeDef;
     optional: OptionalTypeDef;
     result: ResultTypeDef;
     encrypted: EncryptedTypeDef;
-    ref: TypeRef;
+    reference: ReferenceTypeDef;
     attachment: AttachmentTypeDef;
     objectReference: ObjectReferenceTypeDef;
+    ontologyReference: OntologyReferenceTypeDef;
+    egressReference: EgressReferenceTypeDef;
+    subscription: SubscriptionTypeDef;
     unknown: UnknownTypeDef;
 }>;
 
@@ -489,6 +533,8 @@ export type NamedTypeDef = {
     id?: string;
     /** The type's name for use in code. */
     name: string;
+    /** Distinguish checked SDK values by ontology ID and public type name. */
+    nominal?: boolean;
     /** Optional documentation for the type. */
     description?: string;
     deprecated?: Deprecation;
@@ -508,42 +554,22 @@ export type ImageMediaType =
     | "image/svg+xml"
     | "image/webp";
 
-/** Constrains intrinsic pixel dimensions. */
-export type DimensionsConstraint = {
-    width?: {
-        min?: v.integer;
-        max?: v.integer;
-    };
-    height?: {
-        min?: v.integer;
-        max?: v.integer;
-    };
-};
-
-/** Constraints specific to image attachments. */
-export type ImageAttachmentConstraint = {
-    mediaTypes?: Array<ImageMediaType>;
-    dimensions?: DimensionsConstraint;
-};
-
-/** Content-specific attachment constraints. */
-export type AttachmentContentConstraint = v.Union<{
-    image: ImageAttachmentConstraint;
-}>;
-
-/** Constraints applied to an attachment. */
-export type AttachmentConstraint = {
-    size?: {
-        min?: v.double;
-        max?: v.double;
-    };
-    content?: AttachmentContentConstraint;
-};
-
-/** A file handle with optional constraints. */
+/** A file handle. Checks run against verified file metadata. */
 export type AttachmentTypeDef = {
-    constraint?: AttachmentConstraint;
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     meta?: Record<string, unknown>;
+};
+
+/** A handle to the egress binding for the owning record. Credentials and destinations stay on the host. */
+export type EgressReferenceTypeDef = {
+    egress: string;
+};
+
+/** An opaque reference to an ontology instance within this deployment. */
+export type OntologyReferenceTypeDef = {
+    /** The logical ontology ID. Omit for a dynamic reference whose target is determined by the stored handle. */
+    ontology?: string;
 };
 
 /** A reference to an ontology object type. */
@@ -567,6 +593,13 @@ export type PropertyDef = {
     deprecated?: Deprecation;
 };
 
+/** Action types that manage an object's lifecycle. A missing operation may be unsupported. */
+export type ObjectLifecycle = {
+    create?: string;
+    update?: string;
+    delete?: string;
+};
+
 /** An object type in the ontology. */
 export type ObjectTypeDef = {
     /** A stable identifier for this object type, assigned by its provider: it survives renames. Defaults to its name. */
@@ -584,8 +617,9 @@ export type ObjectTypeDef = {
     icon?: IconDescriptor;
     /** Optional display color independent of the icon. */
     color?: string;
-    /** The object type's propertieo. */
+    /** The object's properties. */
     properties: Array<PropertyDef>;
+    lifecycle?: ObjectLifecycle;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
@@ -614,6 +648,8 @@ export type LinkTypeDef = {
 
 /** A parameter of an Action type. */
 export type ActionParameterDef = {
+    /** A stable identifier within the action type. Defaults to the parameter name. */
+    id?: string;
     /** The parameter's name. */
     name: string;
     /** Human-readable name. */
@@ -648,6 +684,15 @@ export type GetAtExpression = {
     path: Array<string>;
 };
 
+/** One immutable fact about a file. */
+export type AttachmentField = "size" | "name" | "type" | "width" | "height";
+
+/** Reads one fact about a readable attachment. */
+export type MetadataExpression = {
+    expression: Expression;
+    field: AttachmentField;
+};
+
 /** Resolves an object reference to its ontology object. */
 export type LookupExpression = {
     reference: Expression;
@@ -680,6 +725,26 @@ export type MapExpression = {
 /** Generates a UUID value. */
 export type UuidExpression = Record<never, never>;
 
+/** Allocate a reference and bind its inputs. Projections of the same module instance share an action-local allocation number. */
+export type CreateOntologyExpression = {
+    ontology: string;
+    instance?: v.integer;
+    inputs?: Expression;
+};
+
+/** Issue a fresh approval for a bound egress slot in an action assignment. */
+export type DeriveEgressExpression = {
+    egress: string;
+};
+
+/** Install a query subscription under the authenticated caller in an action. */
+export type SubscribeExpression = {
+    expression: Expression;
+};
+
+/** The authenticated account identifier in this ontology, or absent for anonymous access. */
+export type UserExpression = Record<never, never>;
+
 /** Returns the current timestamp. */
 export type NowExpression = Record<never, never>;
 
@@ -695,11 +760,16 @@ export type Expression = v.Union<{
     contextReference: ContextReferenceExpression;
     localReference: LocalReferenceExpression;
     getAt: GetAtExpression;
+    metadata: MetadataExpression;
     lookup: LookupExpression;
     related: RelatedExpression;
     struct: StructExpression;
     map: MapExpression;
+    subscribe: SubscribeExpression;
+    createOntology: CreateOntologyExpression;
+    deriveEgress: DeriveEgressExpression;
     uuid: UuidExpression;
+    user: UserExpression;
     now: NowExpression;
     literal: LiteralExpression;
     eq: BinaryExpression;
@@ -710,8 +780,10 @@ export type Expression = v.Union<{
     gte: BinaryExpression;
     in: BinaryExpression;
     contains: BinaryExpression;
+    elementAt: BinaryExpression;
     like: BinaryExpression;
     ilike: BinaryExpression;
+    matches: BinaryExpression;
     add: BinaryExpression;
     subtract: BinaryExpression;
     multiply: BinaryExpression;
@@ -722,6 +794,7 @@ export type Expression = v.Union<{
     coalesce: VariadicExpression;
     not: NotExpression;
     length: LengthExpression;
+    cast: CastExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;
@@ -740,31 +813,55 @@ export type PropertyAssignment = {
 };
 
 /** Creates an object and assigns property values. */
-export type CreateObjectActionLogicStep = {
+export type CreateObjectEdit = {
     objectType: string;
     values: Array<PropertyAssignment>;
 };
 
 /** Updates a referenced object and assigns property values. */
-export type UpdateObjectActionLogicStep = {
+export type UpdateObjectEdit = {
     object: InputReferenceExpression;
     values: Array<PropertyAssignment>;
 };
 
 /** Deletes a referenced object. */
-export type DeleteObjectActionLogicStep = {
+export type DeleteObjectEdit = {
     object: InputReferenceExpression;
 };
 
-/** A logic step performed by an action. */
-export type ActionLogicStep = v.Union<{
-    createObject: CreateObjectActionLogicStep;
-    updateObject: UpdateObjectActionLogicStep;
-    deleteObject: DeleteObjectActionLogicStep;
+/** Evaluate the predicate once and execute the selected edits in the current transaction. */
+export type ConditionalEdit = {
+    condition: Expression;
+    then: Array<ObjectEdit>;
+    else: Array<ObjectEdit>;
+};
+
+/** Evaluate a list once and apply the body to each element in order. */
+export type ForEachEdit = {
+    source: Expression;
+    binding: string;
+    edits: Array<ObjectEdit>;
+};
+
+/** A mutation, conditional or iteration in an atomic program. */
+export type ObjectEdit = v.Union<{
+    createObject: CreateObjectEdit;
+    updateObject: UpdateObjectEdit;
+    deleteObject: DeleteObjectEdit;
+    if: ConditionalEdit;
+    forEach: ForEachEdit;
 }>;
+
+/** A single transaction, also usable as a durable program instruction or a replica prediction. */
+export type AtomicProgram = {
+    kind: "atomic";
+    edits: Array<ObjectEdit>;
+};
 
 /** An action type in the ontology. */
 export type ActionTypeDef = {
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     /** A stable identifier for this action type, assigned by its provider: it survives renames. Defaults to its name. */
     id?: string;
     /** Provider-specific metadata used to execute this action. */
@@ -777,12 +874,14 @@ export type ActionTypeDef = {
     icon?: IconDescriptor;
     /** Optional display color independent of the icon. */
     color?: string;
-    /** The action type's parametero. */
+    /** Parameters accepted by the action. */
     parameters: Array<ActionParameterDef>;
     /** Authoritative action result. Omission means void; optimistic execution has no result. */
     returnType?: TypeDef;
-    /** The action type's local logic stepo. */
-    logic: Array<ActionLogicStep>;
+    /** Local transaction. Replicas can replay it unless an explicit prediction is supplied. */
+    program?: AtomicProgram;
+    /** A replica-only program. An authority never runs this program to commit a request. */
+    prediction?: AtomicProgram;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
@@ -817,30 +916,10 @@ export type FunctionDef = {
     deprecated?: Deprecation;
 };
 
-/** Moves a property from one path to another. */
-export type MoveLensOp = {
-    from: Array<string>;
-    to: Array<string>;
-};
-
-/** Retains only the selected top-level properties. */
-export type SelectLensOp = {
-    properties: Array<string>;
-};
-
-/** One schema and value transformation operation. */
-export type LensOp = v.Union<{
-    move: MoveLensOp;
-    select: SelectLensOp;
-}>;
-
-/** An ordered sequence of source-to-target transformation operations. */
-export type Lens = {
-    operations: Array<LensOp>;
-};
-
 /** The root ontology definition containing all type definitions. */
 export type OntologyIR = {
+    /** Stable identity of this logical ontology across revisions and deployments. */
+    id?: string;
     /** Named, reusable value types. */
     types: Array<NamedTypeDef>;
     /** Object type definitions. */
@@ -854,6 +933,8 @@ export type OntologyIR = {
     displayName?: string;
     description?: string;
     policy?: PolicyDef;
-    /** Trusted context definition and data partitioning. */
+    /** Account id or object reference. Wrap in optional to allow anonymous callers. */
+    user?: TypeDef;
+    /** Additional values bound for the lifetime of the current request. */
     context?: ContextDef;
 };

@@ -1,0 +1,47 @@
+import { definePin } from "@party-stack/ontology";
+import { pinRecordKey, type ReplicaPins, type PinWrite, type PinRecord } from "@party-stack/ontology-replica";
+import { Effect } from "effect";
+import { type Manifest } from "./artifact";
+import { documents, issues, tracks, savedAudio, installedReleases, libraryPin } from "./model";
+
+// The controller owns just these families. Two apps in a shared group can
+// retain the same query independently. Replica GC accounts for both owners.
+const prefix = "daybreak/";
+export const audioPin = definePin(prefix + "music/audio", { query: savedAudio });
+const sets = {
+    documents: definePin("documents", { query: documents }),
+    issues: definePin("issues", { query: issues }),
+    tracks: definePin("tracks", { query: tracks }),
+};
+
+export const releasePin = definePin(prefix + "releases", { query: installedReleases });
+export const catalogDemand = [{ ...libraryPin, name: prefix + "apps" }];
+
+export function appDemand(manifest: Manifest) {
+    return manifest.pins.map((key) => ({ ...sets[key], name: prefix + manifest.app + "/" + key }));
+}
+
+export function planPins(previous: readonly PinRecord[], desired: readonly PinWrite[]) {
+    const current = new Map(
+        previous
+            .filter(
+                (p) => p.name.startsWith(prefix) && p.name !== audioPin.name && p.name !== releasePin.name
+            )
+            .map((p) => [p.id, p])
+    );
+    const unique = new Map(desired.map((p) => [pinRecordKey(p), p]));
+    const set = Array.from(unique)
+        .filter(([key]) => !current.has(key))
+        .map(([, value]) => value);
+    const remove = Array.from(current.keys()).filter((key) => !unique.has(key));
+    return { set, remove, current };
+}
+
+export const retain = Effect.fn("Desktop.retain")(function* (
+    pins: ReplicaPins,
+    desired: readonly PinWrite[]
+) {
+    const { set, remove, current } = planPins(yield* pins.list, desired);
+    if (set.length || remove.length) yield* pins.update({ set, remove });
+    return { status: (pin: PinWrite) => current.get(pinRecordKey(pin)) };
+});

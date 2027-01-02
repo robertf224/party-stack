@@ -1,0 +1,61 @@
+{
+    "name": "@party-stack/ontology-tanstack-db",
+    "version": "0.0.0",
+    "description": "Opt-in TanStack DB collections and descriptor generation for Party Stack replicas",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-tanstack-db"
+    },
+    "bin": {
+        "ontology-tanstack-db": "./cli.mjs"
+    },
+    "files": [
+        "lib",
+        "cli.mjs",
+        "patches",
+        "ordered-window.md"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./generate": {
+            "types": "./lib/generate.d.ts",
+            "default": "./lib/generate.js"
+        }
+    },
+    "publishConfig": {
+        "access": "public"
+    },
+    "dependencies": {
+        "@effect/platform-node": "^4.1.7",
+        "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-replica": "workspace:*",
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
+        "effect": "^4.1.7"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/node-runtime": "workspace:*",
+        "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-host": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.8",
+        "@types/node": "^24.10.1",
+        "better-sqlite3": "^12.9.0",
+        "temporal-polyfill": "^0.3.0",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "@tanstack/db": "1.0.0-rc.1.8"
+    }
+}

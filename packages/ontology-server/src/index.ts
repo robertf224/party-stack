@@ -1,18 +1,17 @@
 export { ontologyServerHandlers } from "./composition.js";
-export { makeOntologyServer, ontologyServerDispatch } from "./routing.js";
+export { makeOntologyServer, replicaResolver, ontologyServerDispatch } from "./routing.js";
 export type {
     OntologyServer,
     OntologyServerRoutes,
     OntologyServerOptions,
-    OntologyRoute,
+    HostedOntologyEndpoint,
+    HostedOntologyRoute,
     OntologyRouteDeclaration,
     OpenedOntologyRoute,
     OntologyRouteFactory,
     OntologyRouteParams,
-    ManagedReplicaRoute,
 } from "./routing.js";
 export type { OntologyResolver } from "./routing.js";
-export type { ReplicaUpstream } from "./replicaBootstrap.js";
 export type {
     OntologyBindingOptions,
     OntologyServerBindingOptions,

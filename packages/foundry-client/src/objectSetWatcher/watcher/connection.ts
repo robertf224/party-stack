@@ -124,6 +124,30 @@ const openFailure = (error: Socket.SocketError) =>
 
 const decoder = new TextDecoder();
 
+// Only the handshake differs. Both paths use the same registration,
+// heartbeat, reconnect and frame handling below.
+const openChannel = Effect.fnUntraced(function* (client: OntologyClient, url: string) {
+    if (client.openWebSocket) {
+        const peer = yield* client
+            .openWebSocket(url)
+            .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Open", cause })));
+        return {
+            pull: Effect.suspend(() => peer.receive()).pipe(
+                Effect.flatMap((chunk) =>
+                    chunk === null
+                        ? Effect.fail(new WatcherError({ reason: "Closed" }))
+                        : Effect.succeed([chunk] as const)
+                )
+            ),
+            write: (text: string) => peer.send(text),
+        };
+    }
+    const socket = yield* clientSocket(client)(url);
+    const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
+    const writer = yield* socket.writer;
+    return { pull: reader.pull, write: (text: string) => writer.write(text) };
+});
+
 export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(function* (
     options: WatcherConnectionOptions
 ) {
@@ -133,10 +157,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         client.baseUrl
     );
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-    const socket = yield* clientSocket(client)(url.toString());
-    // Reading opens the socket and waits for it to be open.
-    const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
-    const writer = yield* socket.writer;
+    const channel = yield* openChannel(client, url.toString());
     const frames = yield* Queue.bounded<Frame, WatcherError>(256);
     yield* Effect.addFinalizer(() => Queue.shutdown(frames));
     const put = (frame: Frame) => {
@@ -145,7 +166,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
     };
     yield* Effect.forkScoped(
         Effect.forever(
-            Effect.flatMap(reader.pull, (chunks) =>
+            Effect.flatMap(channel.pull, (chunks) =>
                 Effect.sync(() => {
                     for (const chunk of chunks)
                         put({
@@ -177,18 +198,25 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
     let lastSent = 0;
     let dirty = false;
     let mapping = new Map<string, string>();
-    const send = Effect.fnUntraced(function* () {
+    let last: readonly ObjectSetSubscription[] | undefined;
+    const send = Effect.fnUntraced(function* (renew = false) {
         if (pending) {
             dirty = true;
             return;
         }
         const requests = desired();
         if (!requests.length) return yield* new WatcherError({ reason: "Closed" });
+        // Demand may change while opening the socket or waiting for the
+        // provider to acknowledge. A queued notification can already be
+        // covered by the complete list we sent. Heartbeats always renew it.
+        dirty = false;
+        if (!renew && last?.length === requests.length && requests.every((r, i) => last?.[i]?.id === r.id))
+            return;
+        last = requests;
         const id = ++requestId;
         lastSent = yield* Clock.currentTimeMillis;
         pending = { id: bigIntToUuid(id), requests, sent: lastSent };
-        dirty = false;
-        yield* writer
+        yield* channel
             .write(serializeRequest(id, requests))
             .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Closed", cause })));
     });
@@ -204,7 +232,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
             const now = yield* Clock.currentTimeMillis;
             if (pending && now - pending.sent >= timeout)
                 return yield* new WatcherError({ reason: "Timeout" });
-            if (!pending && now - lastSent >= heartbeat) yield* send();
+            if (!pending && now - lastSent >= heartbeat) yield* send(true);
             continue;
         }
         if (frame.type !== "message") continue;

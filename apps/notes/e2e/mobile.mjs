@@ -1,7 +1,7 @@
 // Exercise real mobile controls and a worker-owned offline pin. All writes use
 // disposable notes; the browser context owns its own local cache and settings.
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
@@ -9,7 +9,7 @@ import { setFolderDownload } from "./downloads.mjs";
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
 console.log("Opening fixture client");
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? new URL("/api/ontology/rpc", base)),
 });
 console.log("Fixture client ready");

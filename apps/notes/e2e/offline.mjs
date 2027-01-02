@@ -1,13 +1,13 @@
 // Isolated browser storage; fixtures are archived after the check.
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? new URL("/api/ontology/rpc", base)),
 });
 const browser = await chromium.launch();

@@ -1,6 +1,9 @@
 import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
+import { castScalar } from "./conversions.js";
 import { likeTokens } from "./like.js";
+import { regex } from "./regex.js";
+import type { Expression } from "../ir/generated/types.js";
 import type { Uncertain } from "../utils/uncertain.js";
 
 const temporalTag = (value: unknown): string | undefined =>
@@ -83,7 +86,11 @@ export function booleanValue(value: unknown): boolean {
     if (typeof value !== "boolean") throw new TypeError("A condition must evaluate to a boolean.");
     return value;
 }
-export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>[]): Uncertain<unknown> {
+export function evaluateOperator(
+    operator: string | Expression,
+    args: readonly Uncertain<unknown>[]
+): Uncertain<unknown> {
+    const kind = typeof operator === "string" ? operator : operator.kind;
     if (kind === "and" || kind === "or") {
         const terminal = kind === "or";
         if (args.some((v) => v.certain && booleanValue(v.value) === terminal)) return certain(terminal);
@@ -100,6 +107,9 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
     const values = args.map((v) => (v.certain ? v.value : undefined)),
         a = values[0],
         b = values[1];
+    if (typeof operator !== "string") {
+        if (operator.kind === "cast") return certain(castScalar(a, operator.value.target));
+    }
     if (kind === "not") return certain(!booleanValue(a));
     // A missing list or string has no elements, as in TanStack DB.
     if (kind === "length") {
@@ -115,6 +125,13 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
                 (kind === "lt" ? c < 0 : kind === "lte" ? c <= 0 : kind === "gt" ? c > 0 : c >= 0)
         );
     }
+    if (kind === "elementAt") {
+        if (a == null || b == null) return certain(undefined);
+        if (!Array.isArray(a)) throw new TypeError("elementAt requires a list.");
+        if (typeof b !== "number" || !Number.isSafeInteger(b))
+            throw new TypeError("elementAt requires an integer index.");
+        return certain(b >= 0 && b < a.length && Object.hasOwn(a, b) ? a[b] : undefined);
+    }
     if (kind === "in" || kind === "contains") {
         const array = kind === "in" ? b : a,
             value = kind === "in" ? a : b;
@@ -122,6 +139,7 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
         if (!Array.isArray(array)) throw new TypeError("Membership requires a list.");
         return certain(array.some((v) => equalValues(v, value)));
     }
+    if (kind === "matches") return certain(typeof a === "string" && regex(b).test(a));
     if (kind === "like" || kind === "ilike") return certain(matchPattern(a, b, kind === "ilike"));
     if (kind === "concat") {
         if (values.some((v) => typeof v !== "string"))

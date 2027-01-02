@@ -1,7 +1,7 @@
 import { linkTypeId, withoutDefaultIds } from "@party-stack/ontology-spec";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { Effect, Schema, Stream } from "effect";
-import { digestBytes } from "./blobs/bytes.js";
+import { Effect, Schema } from "effect";
+import { digestText } from "./blobs/bytes.js";
 import { encodeValue } from "./storage/values.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { FieldDef, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
@@ -46,8 +46,12 @@ function canonicalType(type: TypeDef): TypeDef {
                     })),
                 },
             };
+        case "stream":
         case "list":
-            return { ...type, value: { ...type.value, elementType: canonicalType(type.value.elementType) } };
+            return {
+                ...type,
+                value: { ...type.value, elementType: canonicalType(type.value.elementType) },
+            } as TypeDef;
         case "map":
             return {
                 ...type,
@@ -93,6 +97,7 @@ const decodeDefinition = (ir: OntologyIR): OntologyIR => {
     const definition = withoutDefaultIds(decodeStrict(ir));
     return {
         ...defined(definition),
+        ...(definition.user ? { user: canonicalType(definition.user) } : {}),
         ...(definition.context?.type === undefined
             ? {}
             : { context: { ...definition.context, type: canonicalType(definition.context.type) } }),
@@ -159,26 +164,10 @@ const contractField = (field: FieldDef): unknown => ({
 });
 function contractType(type: TypeDef): unknown {
     switch (type.kind) {
-        case "string": {
-            const constraint = type.value.constraint;
-            return {
-                ...type,
-                value: {
-                    constraint:
-                        constraint?.kind === "enum"
-                            ? {
-                                  ...constraint,
-                                  value: {
-                                      ...constraint.value,
-                                      options: constraint.value.options.map((option) => ({
-                                          value: option.value,
-                                      })),
-                                  },
-                              }
-                            : constraint,
-                },
-            };
-        }
+        case "string":
+            // Suggestions are presentation. The predicate (including any
+            // literal membership set) is the portable contract.
+            return { ...type, value: defined({ checks: type.value.checks }) };
         case "struct":
             return { ...type, value: { ...type.value, fields: type.value.fields.map(contractField) } };
         case "union":
@@ -192,6 +181,7 @@ function contractType(type: TypeDef): unknown {
                     })),
                 },
             };
+        case "stream":
         case "list":
             return { ...type, value: { ...type.value, elementType: contractType(type.value.elementType) } };
         case "map":
@@ -225,16 +215,28 @@ const contractQuery = (query: QueryDocument) => ({
 });
 
 /** Execution/wire identity, excluding presentation and provider ids on explicit definition nodes.
- * Retains action logic/defaults, policy expressions, literal values, provider
+ * Retains replica predictions, defaults, policy expressions, literal values, provider
  * metadata and all type constraints. This is not a schema migration policy.
  */
 export function ontologyDefinitionContractSignature(ir: OntologyIR): string {
-    return memoize(contractSignatures, ir, () => contractSignature(ir));
+    return memoize(contractSignatures, ir, () => contractSignature(decodeDefinition(ir)));
 }
-function contractSignature(ir: OntologyIR): string {
-    const definition = decodeDefinition(ir);
+
+/** For replicas that need both identities. Validate and sort only once, then
+ * release the normalized tree. The individual accessors share these caches. */
+export function ontologyDefinitionSignatures(ir: OntologyIR) {
+    let normalized: OntologyIR | undefined;
+    const definition = () => (normalized ??= decodeDefinition(ir));
+    return {
+        signature: memoize(signatures, ir, () => encodeValue(definition())),
+        contractSignature: memoize(contractSignatures, ir, () => contractSignature(definition())),
+    };
+}
+function contractSignature(definition: OntologyIR): string {
     return encodeValue({
         ...contractNode(definition),
+        // The root ID names the logical contract. Nested provider IDs may vary by deployment.
+        ...(definition.id === undefined ? {} : { id: definition.id }),
         types: definition.types.map((type) => ({ ...contractNode(type), type: contractType(type.type) })),
         objectTypes: definition.objectTypes.map((object) => ({
             ...contractNode(object),
@@ -245,16 +247,24 @@ function contractSignature(ir: OntologyIR): string {
             source: contractNode(link.source),
             target: contractNode(link.target),
         })),
-        actionTypes: definition.actionTypes.map((action) => ({
-            ...contractNode(action),
-            parameters: action.parameters.map(contractField),
-            returnType: action.returnType && contractType(action.returnType),
-        })),
+        // A local definition can share the server's program. Its projected
+        // counterpart only has the client edits. They must agree on the
+        // prediction, even if the server uses a different implementation.
+        actionTypes: definition.actionTypes.map(({ program, prediction, ...action }) => {
+            const local = prediction ?? program;
+            return {
+                ...contractNode(action),
+                ...(local && { prediction: local }),
+                parameters: action.parameters.map(contractField),
+                returnType: action.returnType && contractType(action.returnType),
+            };
+        }),
         functions: definition.functions.map((query) => ({
             ...contractNode(query),
             parameters: query.parameters.map(contractField),
             returnType: contractType(query.returnType),
         })),
+        user: definition.user && contractType(definition.user),
         context: definition.context && {
             ...definition.context,
             type: definition.context.type && contractType(definition.context.type),
@@ -281,9 +291,7 @@ const cachedHash = (cache: WeakMap<object, string>, ir: OntologyIR, signature: (
         const cached = cache.get(ir);
         if (cached !== undefined) return Effect.succeed(cached);
         return Effect.try({ try: () => signature(ir), catch: (cause) => cause }).pipe(
-            Effect.flatMap((text) =>
-                digestBytes({ type: "application/json", stream: Stream.make(new TextEncoder().encode(text)) })
-            ),
+            Effect.flatMap(digestText),
             Effect.tap((hash) => Effect.sync(() => cache.set(ir, hash)))
         );
     });

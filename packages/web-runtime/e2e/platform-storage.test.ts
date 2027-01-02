@@ -1,25 +1,8 @@
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
+import { browserFixture } from "./browserFixture.js";
+import type { Page } from "playwright";
 
-let server: ViteDevServer;
-let browser: Browser;
-let origin: string;
-beforeAll(async () => {
-    server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        server: { host: "127.0.0.1", port: 0 },
-        logLevel: "error",
-    });
-    await server.listen();
-    origin = server.resolvedUrls!.local[0]!;
-    browser = await chromium.launch();
-}, 30_000);
-afterAll(async () => {
-    await browser?.close();
-    await server?.close();
-});
+const fixture = browserFixture();
 
 async function run(page: Page, method: string, ...args: unknown[]) {
     return page.evaluate(
@@ -34,12 +17,12 @@ async function run(page: Page, method: string, ...args: unknown[]) {
     );
 }
 async function page(test: (page: Page) => Promise<void>) {
-    const context = await browser.newContext();
+    const context = await fixture.newContext();
     const current = await context.newPage();
     const errors: string[] = [];
     current.on("pageerror", (error) => errors.push(error.message));
     try {
-        await current.goto(`${origin}e2e/tab.html?scope=${crypto.randomUUID()}`);
+        await current.goto(`${fixture.origin}e2e/tab.html?scope=${crypto.randomUUID()}`);
         await current.waitForFunction(() => Reflect.has(window, "persistenceTest"));
         await test(current);
         expect(errors).toEqual([]);

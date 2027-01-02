@@ -1,12 +1,14 @@
 import {
-    createLiveOntology,
-    o,
+    createOntologyReplica,
+    Type,
+    Expression,
+    ObjectEdit,
     type OntologyIR,
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
-import { eq, queryOnce, type Collection } from "@tanstack/db";
 import { Effect } from "effect";
 import {
     makeSQLiteTestBackend,
@@ -16,6 +18,7 @@ import {
 } from "./sqliteBackend.js";
 
 const conformanceIR: OntologyIR = {
+    user: Type.string({}),
     types: [],
     objectTypes: [
         {
@@ -24,16 +27,16 @@ const conformanceIR: OntologyIR = {
             pluralDisplayName: "Notes",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "owner",
                     displayName: "Owner",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
         },
@@ -43,11 +46,11 @@ const conformanceIR: OntologyIR = {
             pluralDisplayName: "Assets",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
         },
@@ -58,46 +61,47 @@ const conformanceIR: OntologyIR = {
             name: "createNote",
             displayName: "Create note",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
                 {
                     name: "owner",
                     displayName: "Owner",
-                    type: o.string({}),
-                    defaultValue: o.Expression.contextReference({
-                        name: "user",
-                    }),
+                    type: Type.string({}),
+                    defaultValue: Expression.user(),
                 },
             ],
-            logic: [
-                o.ActionLogicStep.createObject({
-                    objectType: "Note",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: o.Expression.inputReference({
-                                name: "id",
-                            }),
-                        },
-                        {
-                            property: ["title"],
-                            value: o.Expression.inputReference({
-                                name: "title",
-                            }),
-                        },
-                        {
-                            property: ["owner"],
-                            value: o.Expression.inputReference({
-                                name: "owner",
-                            }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Note",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({
+                                    name: "id",
+                                }),
+                            },
+                            {
+                                property: ["title"],
+                                value: Expression.inputReference({
+                                    name: "title",
+                                }),
+                            },
+                            {
+                                property: ["owner"],
+                                value: Expression.inputReference({
+                                    name: "owner",
+                                }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
         {
             name: "renameNote",
@@ -106,46 +110,48 @@ const conformanceIR: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
                 {
                     name: "title",
                     displayName: "Title",
-                    type: o.string({}),
+                    type: Type.string({}),
                 },
             ],
-            logic: [],
         },
         {
             name: "createAsset",
             displayName: "Create asset",
             parameters: [
-                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
                 {
                     name: "attachment",
                     displayName: "Attachment",
-                    type: o.attachment({}),
+                    type: Type.attachment({}),
                 },
             ],
-            logic: [
-                o.ActionLogicStep.createObject({
-                    objectType: "Asset",
-                    values: [
-                        {
-                            property: ["id"],
-                            value: o.Expression.inputReference({
-                                name: "id",
-                            }),
-                        },
-                        {
-                            property: ["attachment"],
-                            value: o.Expression.inputReference({
-                                name: "attachment",
-                            }),
-                        },
-                    ],
-                }),
-            ],
+            program: {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.createObject({
+                        objectType: "Asset",
+                        values: [
+                            {
+                                property: ["id"],
+                                value: Expression.inputReference({
+                                    name: "id",
+                                }),
+                            },
+                            {
+                                property: ["attachment"],
+                                value: Expression.inputReference({
+                                    name: "attachment",
+                                }),
+                            },
+                        ],
+                    }),
+                ],
+            },
         },
     ],
     functions: [
@@ -156,16 +162,16 @@ const conformanceIR: OntologyIR = {
                 {
                     name: "note",
                     displayName: "Note",
-                    type: o.objectReference({ objectType: "Note" }),
+                    type: Type.objectReference({ objectType: "Note" }),
                 },
             ],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
         {
             name: "currentUser",
             displayName: "Current user",
             parameters: [],
-            returnType: o.string({}),
+            returnType: Type.string({}),
         },
     ],
 };
@@ -182,19 +188,6 @@ function assertEqual(actual: unknown, expected: unknown, message: string): void 
     }
 }
 
-async function readObject(
-    collection: Collection<Record<string, unknown>>,
-    id: string
-): Promise<Record<string, unknown> | undefined> {
-    const rows = await queryOnce((query) =>
-        query
-            .from({ object: collection })
-            .where(({ object }) => eq(object.id, id))
-            .select(({ object }) => object)
-    );
-    return rows[0];
-}
-
 const mutators = {
     renameNote: async ({ tx, args }) => {
         await tx.mutate.Note!.update(args.note as string, {
@@ -205,13 +198,7 @@ const mutators = {
 
 const functions = {
     noteTitle: async ({ tx, args }) => {
-        const note = await tx.query<{ title: unknown } | undefined>((query, objects) =>
-            query
-                .from({ note: objects.Note! })
-                .where(({ note }) => eq(note.id, args.note))
-                .select(({ note }) => ({ title: note.title }))
-                .findOne()
-        );
+        const note = await tx.get("Note", args.note as string);
         return note?.title;
     },
     currentUser: ({ context }) => context.user,
@@ -233,7 +220,7 @@ async function runSchemaCreation(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -248,7 +235,17 @@ async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
             id: "note-1",
             title: "Hello",
         });
-        const note = await readObject(ontology.objects.Note!, "note-1");
+        const query = queryBuilder<{
+            objectTypes: {
+                Note: { primaryKey: "id"; properties: { id: string; title: string; owner: string } };
+            };
+            actionTypes: {};
+            functions: {};
+        }>();
+        const [note] = await ontology.query(
+            query.from({ note: "Note" }).where(({ note }) => eq(note.id, "note-1")),
+            { readFrom: "replica" }
+        );
         assertEqual(
             note && {
                 id: note.id,
@@ -264,7 +261,7 @@ async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runHandlers(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -301,7 +298,7 @@ async function runHandlers(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runInlineAttachments(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -406,7 +403,7 @@ async function runExternalAttachments(database: SQLiteDatabase): Promise<void> {
     const storage = {
         external: { bytes },
     } satisfies SQLiteAttachmentStorageOptions;
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -437,7 +434,7 @@ async function runExternalAttachments(database: SQLiteDatabase): Promise<void> {
     }
 
     const delayedBytes = new DelayedAttachmentBytesStore();
-    const delayed = await createLiveOntology({
+    const delayed = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,

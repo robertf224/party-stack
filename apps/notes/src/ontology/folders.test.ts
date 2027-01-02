@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { readObjects, BackendError } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -101,7 +101,7 @@ test("editing and deleting a folder preserves its notes in trash in one journal 
                     color: "#829bbc",
                     ownerId: "device",
                 });
-                const before = yield* backend.loadSubset(objectSubset("Notebook"));
+                const before = yield* readObjects(backend, objectSubset("Notebook"));
                 yield* backend.applyAction({
                     id: "delete",
                     name: "deleteNotebook",
@@ -178,7 +178,7 @@ test("a failure midway through folder deletion rolls back every note and the fol
                         yield* tx.put("Note", note("second"));
                     })
                 );
-                const before = yield* backend.loadSubset(objectSubset("Notebook"));
+                const before = yield* readObjects(backend, objectSubset("Notebook"));
                 const failed = yield* Effect.exit(
                     backend.applyAction({
                         id: "delete",

@@ -1,14 +1,17 @@
+import { validateChecks } from "../checks.js";
 import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
+import { valueChecks } from "./choices.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
-import { ImageMediaTypeOptions } from "./generated/constants.js";
-import { linkTypeId } from "./ids.js";
+import { actionParameterId, linkTypeId } from "./ids.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { Result } from "../utils/values.js";
 import type {
     ActionParameterDef,
     ActionTypeDef,
     Expression,
+    ObjectEdit,
     ObjectTypeDef,
     OntologyIR,
     PropertyAssignment,
@@ -20,72 +23,28 @@ import type {
 
 export type ValidationResult = Result<void, ValidationIssue[]>;
 
-// TODO: Replace this attachment-specific range validation with real numeric constraints in the meta ontology.
-function validateNonNegativeRange(
-    range: { min?: number; max?: number } | undefined,
-    path: (string | number)[]
-): ValidationIssue[] {
-    if (!range) return [];
-    const errors: ValidationIssue[] = [];
-    for (const bound of ["min", "max"] as const) {
-        const value = range[bound];
-        if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
-            errors.push({
-                message: `Range ${bound} must be a finite, non-negative number.`,
-                path: [...path, bound],
-            });
-        }
-    }
-    if (range.min !== undefined && range.max !== undefined && range.min > range.max) {
-        errors.push({
-            message: "Range min must be less than or equal to max.",
-            path,
-        });
-    }
-    return errors;
-}
-
-function validateAttachmentConstraints(type: Extract<TypeDef, { kind: "attachment" }>): ValidationIssue[] {
-    const constraint = type.value.constraint;
-    if (!constraint) return [];
-
-    const errors = validateNonNegativeRange(constraint.size, ["constraint", "size"]);
-    const content = constraint.content;
-    if (content?.kind !== "image") return errors;
-
-    for (const [index, mediaType] of (content.value.mediaTypes ?? []).entries()) {
-        if (!ImageMediaTypeOptions.some((option) => option.value === mediaType)) {
-            errors.push({
-                message: `Unsupported image media type: "${mediaType}".`,
-                path: ["constraint", "content", "value", "mediaTypes", index],
-            });
-        }
-    }
-    errors.push(
-        ...validateNonNegativeRange(content.value.dimensions?.width, [
-            "constraint",
-            "content",
-            "value",
-            "dimensions",
-            "width",
-        ]),
-        ...validateNonNegativeRange(content.value.dimensions?.height, [
-            "constraint",
-            "content",
-            "value",
-            "dimensions",
-            "height",
-        ])
-    );
-    return errors;
-}
-
+type TypeNames = { names: Set<string>; ir: OntologyIR };
 function validateTypeDef(
     type: TypeDef,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
+    if ((type.kind === "string" || type.kind === "attachment") && "constraint" in type.value)
+        return [
+            {
+                message: "Migrate the retired " + type.kind + " constraint to checks.",
+                path: [...path, "constraint"],
+            },
+        ];
+    const issues = validateChecks(
+        valueTypeNames.ir,
+        [{ name: "value", displayName: "Value", type }],
+        type.kind === "attachment" ? type.value.checks : valueChecks(type),
+        path,
+        type.kind === "attachment"
+    );
+    if (issues.length) return issues;
     switch (type.kind) {
         case "string":
         case "boolean":
@@ -95,15 +54,22 @@ function validateTypeDef(
         case "date":
         case "timestamp":
         case "geopoint":
+        case "subscription":
         case "unknown":
             return [];
 
         case "attachment":
-            return validateAttachmentConstraints(type).map((error) => ({
-                ...error,
-                path: [...path, ...(error.path ?? [])],
-            }));
+            return [];
 
+        case "egressReference":
+            return validEgressSlot(type.value.egress)
+                ? []
+                : [{ message: "Expected an egress binding name.", path: [...path, "egress"] }];
+        case "ontologyReference":
+            return type.value.ontology === undefined ||
+                (type.value.ontology && type.value.ontology.trim() === type.value.ontology)
+                ? []
+                : [{ message: "Expected a stable target ontology ID.", path: [...path, "ontology"] }];
         case "objectReference":
             return objectTypeNames.has(type.value.objectType)
                 ? []
@@ -114,6 +80,8 @@ function validateTypeDef(
                       },
                   ];
 
+        case "stream":
+            return [{ message: "A stream must be the outermost return type of a function.", path }];
         case "list":
             return validateTypeDef(
                 type.value.elementType,
@@ -168,8 +136,8 @@ function validateTypeDef(
                 ...validateTypeDef(type.value.errType, [...path, "errType"], valueTypeNames, objectTypeNames),
             ];
 
-        case "ref":
-            return valueTypeNames.has(type.value.name)
+        case "reference":
+            return valueTypeNames.names.has(type.value.name)
                 ? []
                 : [
                       {
@@ -183,7 +151,7 @@ function validateTypeDef(
 function validateStructFields(
     fields: Array<{ name: string; displayName: string; type: TypeDef }>,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const fieldNames = new Set<string>();
@@ -207,7 +175,7 @@ function validateStructFields(
 function validateUnionVariants(
     variants: Array<{ name: string; type: TypeDef }>,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const seen = new Set<string>();
@@ -236,7 +204,7 @@ function validateUnionVariants(
 function validateProperties(
     properties: PropertyDef[],
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const names = new Set<string>();
@@ -265,7 +233,7 @@ function resolveType(
     valueTypes: ReadonlyMap<string, TypeDef>,
     seen = new Set<string>()
 ): TypeDef | undefined {
-    if (type.kind !== "ref") {
+    if (type.kind !== "reference") {
         return type;
     }
 
@@ -282,9 +250,11 @@ function resolveType(
     return resolveType(resolved, valueTypes, new Set([...seen, name]));
 }
 
-function resolveFieldType(
+/** Follow only statically named fields. A capability selector obeys
+ * the same optional and named type rules as a program field access. */
+export function resolveFieldType(
     type: TypeDef,
-    path: string[],
+    path: readonly string[],
     valueTypes: ReadonlyMap<string, TypeDef>
 ): TypeDef | undefined {
     const resolvedType = resolveType(type, valueTypes);
@@ -315,7 +285,7 @@ function resolveFieldType(
 interface ActionScope {
     readonly valueTypes: ReadonlyMap<string, TypeDef>;
     readonly objectTypes: ReadonlyMap<string, ObjectTypeDef>;
-    readonly valueTypeNames: Set<string>;
+    readonly valueTypeNames: TypeNames;
     readonly objectTypeNames: Set<string>;
     readonly contextType: TypeDef | undefined;
     /** The definitions expressions read, in the shape query analysis takes. */
@@ -324,7 +294,12 @@ interface ActionScope {
 
 /** Actions and queries share one expression checker. Only execution-context
  * capabilities differ; provider compilation has its own target limitations. */
-function analyzeActionExpression(expression: Expression, inputs: ActionInputs, scope: ActionScope) {
+function analyzeActionExpression(
+    expression: Expression,
+    inputs: ActionInputs,
+    scope: ActionScope,
+    assignment = false
+) {
     const analysis = analyzeQueryDocument(
         scope.ir,
         {
@@ -332,6 +307,7 @@ function analyzeActionExpression(expression: Expression, inputs: ActionInputs, s
         },
         {
             execution: "action",
+            assignment,
             untypedContext: !scope.contextType,
             // The analyzed object types are `[...objectTypes.values()]`, so the map finds the same ones.
             objectTypes: scope.objectTypes,
@@ -383,6 +359,12 @@ function areValueTypesCompatible(
     )
         return true;
     if (targetType.kind !== sourceType.kind) return false;
+    if (targetType.kind === "egressReference" && sourceType.kind === "egressReference")
+        return targetType.value.egress === sourceType.value.egress;
+    if (targetType.kind === "ontologyReference" && sourceType.kind === "ontologyReference")
+        return (
+            targetType.value.ontology === undefined || targetType.value.ontology === sourceType.value.ontology
+        );
     if (targetType.kind === "objectReference" && sourceType.kind === "objectReference") {
         return targetType.value.objectType === sourceType.value.objectType;
     }
@@ -472,7 +454,7 @@ function validateActionPropertyAssignment(
     }
 
     const resolved = resolveFieldType(property.type, rest, valueTypes);
-    const analysis = analyzeActionExpression(assignment.value, inputs, scope);
+    const analysis = analyzeActionExpression(assignment.value, inputs, scope, true);
     const errors: ValidationIssue[] = analysis.issues.map((issue) => ({
         ...issue,
         path: [...path, "value", ...(issue.path?.slice(4) ?? [])],
@@ -503,8 +485,12 @@ function describeType(type: TypeDef): string {
                 return noun(type.value.type);
             case "list":
                 return `list of ${noun(type.value.elementType)} values`;
-            case "ref":
+            case "reference":
                 return type.value.name;
+            case "egressReference":
+                return `${type.value.egress} egress reference`;
+            case "ontologyReference":
+                return `${type.value.ontology ?? "dynamic"} ontology reference`;
             case "objectReference":
                 return `${type.value.objectType} reference`;
             default:
@@ -513,6 +499,21 @@ function describeType(type: TypeDef): string {
     };
     const words = noun(type);
     return `${/^[aeiou]/i.test(words) ? "an" : "a"} ${words}`;
+}
+
+/** A transaction embedded in a program sees the same schema and expression
+ * rules as an action. Its fields may include earlier, checked step results. */
+export function validateTransaction(ir: OntologyIR, action: ActionTypeDef) {
+    const valueTypes = new Map(ir.types.map((t) => [t.name, t.type]));
+    const objectTypes = new Map(ir.objectTypes.map((t) => [t.name, t]));
+    return validateAction(action, [], {
+        ir,
+        valueTypes,
+        objectTypes,
+        valueTypeNames: { names: new Set(valueTypes.keys()), ir },
+        objectTypeNames: new Set(objectTypes.keys()),
+        contextType: ir.context?.type,
+    });
 }
 
 function validateAction(
@@ -526,18 +527,28 @@ function validateAction(
     // Rebuilding the input map for each assignment is quadratic for wide actions.
     // Each expression still has its own lexical scopes, diagnostics and node budget.
     const fields = [...parameters.values()];
+    errors.push(...validateChecks(scope.ir, fields, action.checks, path));
     const inputs: ActionInputs = {
         fields,
         inputTypes: new Map(fields.map((field) => [field.name, field.type])),
         valueTypes,
         expanded: new Map(),
     };
+    const parameterIds = new Map<string, string>();
     const seenParameters = new Set<string>();
 
     for (let index = 0; index < action.parameters.length; index++) {
         const parameter = action.parameters[index]!;
         const parameterPath = [...path, "parameters", index];
 
+        const id = actionParameterId(parameter);
+        if (!id || (parameterIds.has(id) && parameterIds.get(id) !== parameter.name)) {
+            errors.push({
+                message: `Invalid or duplicate action parameter id: "${id}".`,
+                path: [...parameterPath, "id"],
+            });
+        }
+        parameterIds.set(id, parameter.name);
         if (seenParameters.has(parameter.name)) {
             errors.push({
                 message: `Duplicate action parameter name: "${parameter.name}".`,
@@ -574,79 +585,153 @@ function validateAction(
         }
     }
 
-    for (let index = 0; index < action.logic.length; index++) {
-        const step = action.logic[index]!;
-        const stepPath = [...path, "logic", index];
-
-        switch (step.kind) {
-            case "createObject": {
-                const objectType = objectTypes.get(step.value.objectType);
-                if (!objectType) {
-                    errors.push({
-                        message: `Unknown object type "${step.value.objectType}" in action "${action.name}".`,
-                        path: [...stepPath, "value", "objectType"],
-                    });
-                    continue;
+    function validateEdits(
+        edits: readonly ObjectEdit[],
+        at: (string | number)[],
+        inputs: ActionInputs,
+        depth = 0
+    ) {
+        if (depth > 64) {
+            errors.push({ message: "Action exceeds its conditional depth budget.", path: at });
+            return;
+        }
+        for (const [index, step] of edits.entries()) {
+            const stepPath = [...at, index];
+            switch (step.kind) {
+                case "forEach": {
+                    const { source, binding, edits: body } = step.value;
+                    const analysis = analyzeActionExpression(source, inputs, scope);
+                    const type = analysis.type && unwrapOptionalType(analysis.type, valueTypes);
+                    if (analysis.issues.length || type?.kind !== "list") {
+                        errors.push({
+                            message: analysis.issues[0]?.message ?? "Expected a list in forEach.",
+                            path: [...stepPath, "value", "source"],
+                        });
+                        continue;
+                    }
+                    if (!binding || inputs.locals?.has(binding) || !body?.length) {
+                        errors.push({
+                            message: "Expected a fresh binding and at least one edit in forEach.",
+                            path: stepPath,
+                        });
+                        continue;
+                    }
+                    const locals = new Map(inputs.locals);
+                    locals.set(binding, type.value.elementType);
+                    validateEdits(body, [...stepPath, "value", "edits"], { ...inputs, locals }, depth + 1);
+                    break;
                 }
-                for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
+                case "if": {
+                    const { condition, then: yes, else: no } = step.value;
+                    const conditionPath = [...stepPath, "value", "condition"];
+                    const analysis = analyzeActionExpression(condition, inputs, scope);
                     errors.push(
-                        ...validateActionPropertyAssignment(
-                            step.value.values[valueIndex]!,
-                            objectType,
-                            inputs,
-                            [...stepPath, "value", "values", valueIndex],
-                            scope
-                        )
+                        ...analysis.issues.map((issue) => ({
+                            ...issue,
+                            path: [...conditionPath, ...(issue.path?.slice(4) ?? [])],
+                        }))
                     );
+                    if (
+                        !analysis.issues.length &&
+                        (!analysis.type || resolveType(analysis.type, valueTypes)?.kind !== "boolean")
+                    )
+                        errors.push({ message: "Expected a boolean condition.", path: conditionPath });
+                    if (!Array.isArray(yes) || !Array.isArray(no) || !(yes.length || no.length)) {
+                        errors.push({
+                            message: "Expected conditional branches with at least one edit.",
+                            path: stepPath,
+                        });
+                        continue;
+                    }
+                    validateEdits(yes, [...stepPath, "value", "then"], inputs, depth + 1);
+                    validateEdits(no, [...stepPath, "value", "else"], inputs, depth + 1);
+                    break;
                 }
-                break;
-            }
-            case "updateObject": {
-                const target = validateActionObjectReference(
-                    step.value.object,
-                    parameters,
-                    [...stepPath, "value", "object"],
-                    valueTypes,
-                    objectTypes
-                );
-                errors.push(...target.errors);
-                if (!target.objectType) {
-                    continue;
+                case "createObject": {
+                    const objectType = objectTypes.get(step.value.objectType);
+                    if (!objectType) {
+                        errors.push({
+                            message: `Unknown object type "${step.value.objectType}" in action "${action.name}".`,
+                            path: [...stepPath, "value", "objectType"],
+                        });
+                        continue;
+                    }
+                    for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
+                        errors.push(
+                            ...validateActionPropertyAssignment(
+                                step.value.values[valueIndex]!,
+                                objectType,
+                                inputs,
+                                [...stepPath, "value", "values", valueIndex],
+                                scope
+                            )
+                        );
+                    }
+                    break;
                 }
-                for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
-                    errors.push(
-                        ...validateActionPropertyAssignment(
-                            step.value.values[valueIndex]!,
-                            target.objectType,
-                            inputs,
-                            [...stepPath, "value", "values", valueIndex],
-                            scope
-                        )
-                    );
-                }
-                break;
-            }
-            case "deleteObject":
-                errors.push(
-                    ...validateActionObjectReference(
+                case "updateObject": {
+                    const target = validateActionObjectReference(
                         step.value.object,
                         parameters,
                         [...stepPath, "value", "object"],
                         valueTypes,
                         objectTypes
-                    ).errors
-                );
-                break;
+                    );
+                    errors.push(...target.errors);
+                    if (!target.objectType) {
+                        continue;
+                    }
+                    for (let valueIndex = 0; valueIndex < step.value.values.length; valueIndex++) {
+                        errors.push(
+                            ...validateActionPropertyAssignment(
+                                step.value.values[valueIndex]!,
+                                target.objectType,
+                                inputs,
+                                [...stepPath, "value", "values", valueIndex],
+                                scope
+                            )
+                        );
+                    }
+                    break;
+                }
+                case "deleteObject":
+                    errors.push(
+                        ...validateActionObjectReference(
+                            step.value.object,
+                            parameters,
+                            [...stepPath, "value", "object"],
+                            valueTypes,
+                            objectTypes
+                        ).errors
+                    );
+                    break;
+                default:
+                    errors.push({ message: "Unknown atomic edit.", path: stepPath });
+            }
         }
     }
-
+    if (Object.hasOwn(action, "logic"))
+        errors.push({ message: "Use program or prediction for action edits.", path: [...path, "logic"] });
+    for (const role of ["program", "prediction"] as const) {
+        const body = action[role];
+        if (body === undefined) continue;
+        if (
+            body?.kind !== "atomic" ||
+            !Array.isArray(body.edits) ||
+            (role === "program" && !body.edits.length)
+        ) {
+            errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
+            continue;
+        }
+        validateEdits(body.edits, [...path, role, "edits"], inputs);
+    }
     return errors;
 }
 
 function validateFunction(
     fn: FunctionDef,
     path: (string | number)[],
-    valueTypeNames: Set<string>,
+    valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
     const errors: ValidationIssue[] = [];
@@ -669,7 +754,17 @@ function validateFunction(
         );
     }
 
-    errors.push(...validateTypeDef(fn.returnType, [...path, "returnType"], valueTypeNames, objectTypeNames));
+    const result = fn.returnType;
+    errors.push(
+        ...(result.kind === "stream"
+            ? validateTypeDef(
+                  result.value.elementType,
+                  [...path, "returnType", "elementType"],
+                  valueTypeNames,
+                  objectTypeNames
+              )
+            : validateTypeDef(result, [...path, "returnType"], valueTypeNames, objectTypeNames))
+    );
 
     return errors;
 }
@@ -682,17 +777,29 @@ export const INCOMPATIBLE_ASSIGNMENT = "IncompatibleAssignment";
 export function validate(ontology: OntologyIR): ValidationResult {
     const errors: ValidationIssue[] = nestedEncryptedIssues(ontology);
 
+    if (ontology.id !== undefined && (!ontology.id || ontology.id.trim() !== ontology.id)) {
+        errors.push({
+            message: "Ontology ID must be non-empty with no surrounding whitespace.",
+            path: ["id"],
+        });
+    }
+
     // Collect value type names for ref resolution
-    const valueTypeNames = new Set<string>();
+    const valueTypeNames = { names: new Set<string>(), ir: ontology };
     for (let i = 0; i < ontology.types.length; i++) {
         const vt = ontology.types[i]!;
-        if (valueTypeNames.has(vt.name)) {
+        if (vt.nominal && !ontology.id)
+            errors.push({
+                message: "A nominal type requires an ontology ID.",
+                path: ["types", i, "nominal"],
+            });
+        if (valueTypeNames.names.has(vt.name)) {
             errors.push({
                 message: `Duplicate value type name: "${vt.name}".`,
                 path: ["types", i, "name"],
             });
         }
-        valueTypeNames.add(vt.name);
+        valueTypeNames.names.add(vt.name);
     }
 
     const objectTypeNames = new Set<string>();
@@ -725,11 +832,40 @@ export function validate(ontology: OntologyIR): ValidationResult {
             linkTypes: [...ontology.linkTypes],
             actionTypes: [],
             functions: [],
+            user: ontology.user,
             context: ontology.context?.type ? { type: ontology.context.type } : undefined,
         },
     };
 
+    if (ontology.user) {
+        errors.push(...validateTypeDef(ontology.user, ["user"], valueTypeNames, objectTypeNames));
+        const user = resolveType(ontology.user, valueTypes);
+        const target = user?.kind === "optional" ? resolveType(user.value.type, valueTypes) : user;
+        if (target && !["string", "integer", "objectReference"].includes(target.kind))
+            errors.push({ message: "Expected a user identifier or an object reference.", path: ["user"] });
+        if (target?.kind === "objectReference") {
+            const object = objectTypes.get(target.value.objectType);
+            const key = object?.properties.find((p) => p.name === object.primaryKey);
+            const scalar = key && resolveType(key.type, valueTypes);
+            if (scalar && scalar.kind !== "string" && scalar.kind !== "integer")
+                errors.push({
+                    message: "A user object requires a string or integer primary key.",
+                    path: ["user"],
+                });
+        }
+    }
     if (ontology.context?.type) {
+        const contextType = resolveType(ontology.context.type, valueTypes);
+        if (ontology.user && contextType?.kind !== "struct")
+            errors.push({
+                message: "Session inputs alongside user must be a record.",
+                path: ["context", "type"],
+            });
+        if (contextType?.kind === "struct" && contextType.value.fields.some((field) => field.name === "user"))
+            errors.push({
+                message: "Declare user on the ontology, outside context.",
+                path: ["context", "type", "user"],
+            });
         errors.push(
             ...validateTypeDef(ontology.context?.type, ["context", "type"], valueTypeNames, objectTypeNames)
         );
@@ -746,6 +882,16 @@ export function validate(ontology: OntologyIR): ValidationResult {
         const ot = ontology.objectTypes[i]!;
         const otPath = ["objectTypes", i] as (string | number)[];
 
+        for (const [op, action] of Object.entries(ot.lifecycle ?? {})) {
+            if (
+                !["create", "update", "delete"].includes(op) ||
+                !ontology.actionTypes.some((a) => a.name === action)
+            )
+                errors.push({
+                    message: "Unknown lifecycle action for " + ot.name + "." + op + ".",
+                    path: [...otPath, "lifecycle", op],
+                });
+        }
         // Validate properties
         errors.push(
             ...validateProperties(ot.properties, [...otPath, "properties"], valueTypeNames, objectTypeNames)

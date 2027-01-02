@@ -45,6 +45,9 @@ export const DeliveryMetadataSchema = Schema.Struct({
     generation: Schema.Int,
     revision: Schema.Int,
     cursor: Schema.optional(Schema.String),
+    /** A restricted view grants only its current membership. Evict values that
+     * leave that selection, including on a switch to another query. */
+    retention: Schema.optional(Schema.Literal("selection")),
     coverage: Schema.Array(
         Schema.Struct({
             subset: CompiledSubsetSchema,
@@ -71,6 +74,11 @@ export type DeliveryMetadata = Schema.Schema.Type<typeof DeliveryMetadataSchema>
 const Counter = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 export const DeliveryPositionSchema = Schema.Struct({ streamId: Schema.NonEmptyString, sequence: Counter });
 export type DeliveryPosition = Schema.Schema.Type<typeof DeliveryPositionSchema>;
+/** Request a new observation from an installed position when an independent
+ * action read-back has advanced the client past any buffered target. */
+export interface DeliveryResume extends DeliveryPosition {
+    readonly refresh?: boolean;
+}
 export const DeliveryFrameSchema = Schema.Struct({
     ...DeliveryPositionSchema.fields,
     sequence: Counter.check(Schema.isGreaterThan(0)),
@@ -96,6 +104,8 @@ export interface IncomingDelivery {
     ) => Effect.Effect<void, BackendError>;
 }
 export interface DeliveryPolicy {
+    /** Send replacement snapshots on the same subscription. Reconnect starts fresh. */
+    readonly snapshotOnly?: boolean;
     readonly maxRecords?: number;
     readonly maxBytes?: number;
     readonly frameBytes?: number;
@@ -267,14 +277,19 @@ export const collectDeliveryGarbage = Effect.fn("Delivery.collectGarbage")(funct
 export const acknowledgeDelivery = Effect.fn("Delivery.acknowledge")(function* (
     tables: TablesService,
     namespace: string,
-    position: DeliveryPosition
+    position: DeliveryPosition,
+    binding?: string
 ) {
     yield* boundary(
         tables.transaction((tx) =>
             Effect.gen(function* () {
                 const table = sessionTable(namespace);
                 const session = yield* tx.get(table, position.streamId);
-                if (!session || session.expiresAt < (yield* Clock.currentTimeMillis))
+                if (
+                    !session ||
+                    (binding !== undefined && session.binding !== binding) ||
+                    session.expiresAt < (yield* Clock.currentTimeMillis)
+                )
                     return yield* failure("Delivery expired.", "HistoryExpired");
                 if (
                     !Number.isSafeInteger(position.sequence) ||
@@ -323,16 +338,19 @@ export interface DeliveryOpenOptions {
     readonly renew?: (tx: Transaction) => Effect.Effect<void, BackendError>;
     readonly policy?: DeliveryPolicy;
     readonly binding: string;
+    /** Previously captured bytes may no longer be authorized on reconnect.
+     * Require a new baseline if delivery was interrupted before the ACK. */
+    readonly revalidateOnResume?: boolean;
     readonly identity: string;
     /** Stable selected rows, excluding action interests and local generations. */
     readonly rowSelection?: string;
-    readonly resume?: DeliveryPosition;
+    readonly resume?: DeliveryResume;
 }
 export interface DeliveryManager {
     readonly open: (
         options: DeliveryOpenOptions
     ) => Effect.Effect<DeliverySubscription, BackendError, Scope.Scope>;
-    readonly acknowledge: (position: DeliveryPosition) => Effect.Effect<void, BackendError>;
+    readonly acknowledge: (position: DeliveryPosition, binding?: string) => Effect.Effect<void, BackendError>;
     readonly collectGarbage: Effect.Effect<number, BackendError>;
     /**
      * The source's definition changed and these object types' rows changed shape (`"all"`:
@@ -395,14 +413,20 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
     const clearLegacy = Effect.fnUntraced(function* (tx: Transaction, stream: string) {
         for (const part of ["records", "patches"]) yield* deleteStreamRows(tx, legacy(part), stream);
     });
-    const acknowledge = Effect.fn("Delivery.acknowledgeLocal")(function* (position: DeliveryPosition) {
-        yield* acknowledgeDelivery(tables, namespace, position);
+    const acknowledge = Effect.fn("Delivery.acknowledgeLocal")(function* (
+        position: DeliveryPosition,
+        binding?: string
+    ) {
+        yield* acknowledgeDelivery(tables, namespace, position, binding);
         const memory = memories.get(position.streamId);
         if (memory) yield* Queue.offer(memory.acknowledgments, undefined);
     });
     const open = Effect.fn("Delivery.open")(function* (
         options: DeliveryOpenOptions
     ): Effect.fn.Return<DeliverySubscription, BackendError, Scope.Scope> {
+        const { snapshotOnly, ...policy } = options.policy ?? {};
+        // A replacement stream must never replay a retained patch.
+        const resume = snapshotOnly ? undefined : options.resume;
         const limits = {
             maxRecords: 10_000,
             maxBytes: 16 * 1024 * 1024,
@@ -411,7 +435,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
             maxSubscriptions: 32,
             ackTimeoutMs: 30_000,
             heartbeatMs: 15_000,
-            ...options.policy,
+            ...policy,
             retentionMs: options.policy?.retentionMs ?? 60_000,
         };
         if (Object.values(limits).some((n) => !Number.isSafeInteger(n) || n < 1))
@@ -423,7 +447,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                 if (closed) return yield* failure("Delivery owner closed.", "HistoryExpired");
                 yield* prune();
                 const gone = yield* Deferred.make<never, BackendError>();
-                const priorMemory = options.resume && memories.get(options.resume.streamId);
+                const priorMemory = resume && memories.get(resume.streamId);
                 const configure = Effect.gen(function* () {
                     const outcome = yield* boundary(
                         tables.transaction((tx) =>
@@ -440,18 +464,19 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                     yield* clearLegacy(tx, String(expired.key));
                                     yield* tx.delete(sessions, expired.key);
                                 }
-                                let streamId = options.resume?.streamId ?? crypto.randomUUID();
-                                if (options.resume) {
+                                let streamId = resume?.streamId ?? crypto.randomUUID();
+                                if (resume) {
                                     const prior = yield* tx.get(sessions, streamId);
                                     if (!prior || prior.expiresAt <= now || prior.binding !== options.binding)
                                         return yield* failure("Delivery history expired.", "HistoryExpired");
                                     if (
+                                        (options.revalidateOnResume && prior.pending) ||
                                         prior.format !== 3 ||
                                         !priorMemory ||
                                         (prior.pending &&
                                             priorMemory.pending?.sequence !== prior.pending.sequence)
                                     ) {
-                                        // A lost owner cannot reconstruct its target hashes. Retire
+                                        // A lost owner or unsafe pending frame requires a fresh capture. Retire
                                         // only this binding-matched session, then report expiry after
                                         // commit so a bounded fresh snapshot can take its slot.
                                         yield* clearLegacy(tx, streamId);
@@ -459,14 +484,14 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         return { kind: "expired" as const, streamId };
                                     }
                                     if (
-                                        priorMemory.redefined &&
+                                        (priorMemory.redefined || resume.refresh) &&
                                         prior.pending &&
-                                        options.resume.sequence === prior.installed
+                                        resume.sequence === prior.installed
                                     ) {
-                                        // The client never installed a frame captured under the
-                                        // previous definition. Drop it instead of replaying it, and
-                                        // blank its rows' witnesses: the next capture puts the ones
-                                        // that exist and removes the rest.
+                                        // An uninstalled target predates a definition change or a
+                                        // client read-back. Recheck only its touched witnesses and
+                                        // keep the installed baseline. Restricted sessions that
+                                        // cannot reuse pending identities expired above.
                                         for (const encoded of priorMemory.pending?.changes ?? []) {
                                             const ref = refOf(encoded);
                                             if (ref)
@@ -493,7 +518,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         };
                                     }
                                     if (prior.identity === options.identity) {
-                                        const position = options.resume.sequence;
+                                        const position = resume.sequence;
                                         if (position < prior.installed || position > prior.expected)
                                             return yield* failure(
                                                 "Delivery position cannot resume.",
@@ -517,7 +542,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         prior.pending &&
                                         prior.rowSelection !== undefined &&
                                         prior.rowSelection === options.rowSelection &&
-                                        options.resume.sequence === prior.installed
+                                        resume.sequence === prior.installed
                                     ) {
                                         // Action interests may change while a data target is still
                                         // in flight. Replay its immutable bytes before capturing the
@@ -537,9 +562,9 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         };
                                     }
                                     if (
-                                        options.resume.sequence > 0 &&
-                                        options.resume.sequence === prior.expected &&
-                                        (!prior.pending || prior.pending.sequence === options.resume.sequence)
+                                        resume.sequence > 0 &&
+                                        resume.sequence === prior.expected &&
+                                        (!prior.pending || prior.pending.sequence === resume.sequence)
                                     ) {
                                         // The client proves it installed the target, even with a
                                         // lost ACK. Diff the new membership against that target;
@@ -549,8 +574,8 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                             identity: options.identity,
                                             rowSelection: options.rowSelection,
                                             producer,
-                                            acknowledged: options.resume.sequence,
-                                            installed: options.resume.sequence,
+                                            acknowledged: resume.sequence,
+                                            installed: resume.sequence,
                                             signature: prior.pending?.nextSignature ?? prior.signature,
                                             pending: undefined,
                                             expiresAt: now + activeRetentionMs,
@@ -611,8 +636,8 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                         );
                     }
                     if (closed) return yield* failure("Delivery owner closed.", "HistoryExpired");
-                    if (options.resume && options.resume.streamId !== outcome.streamId)
-                        yield* forget(options.resume.streamId, "SessionReplaced");
+                    if (resume && resume.streamId !== outcome.streamId)
+                        yield* forget(resume.streamId, "SessionReplaced");
                     if (outcome.kind !== "fresh")
                         yield* Deferred.fail(
                             outcome.memory.gone,
@@ -640,6 +665,10 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                         Effect.gen(function* () {
                             const session = yield* tx.get(sessions, streamId);
                             if (session?.producer !== producer) return;
+                            if (snapshotOnly) {
+                                yield* tx.delete(sessions, streamId);
+                                return;
+                            }
                             const expiresAt = (yield* Clock.currentTimeMillis) + limits.retentionMs;
                             yield* tx.put(sessions, streamId, { ...session, expiresAt });
                             return expiresAt;
@@ -647,10 +676,12 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                     )
                 ).pipe(
                     Effect.tap((expiresAt) =>
-                        Effect.sync(() => {
-                            if (expiresAt !== undefined && memory.producer === producer)
-                                memory.expiresAt = expiresAt;
-                        })
+                        snapshotOnly && memory.producer === producer
+                            ? forget(streamId)
+                            : Effect.sync(() => {
+                                  if (expiresAt !== undefined && memory.producer === producer)
+                                      memory.expiresAt = expiresAt;
+                              })
                     ),
                     Effect.catch(() => Effect.void),
                     Effect.ensuring(
@@ -759,7 +790,8 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         }
                                         const sequence = installed + 1;
                                         const witnesses = new Map(memory.witnesses);
-                                        const patches = new Map<string, DeliveryChange>();
+                                        const outgoing = new Map<string, DeliveryChange>();
+                                        let modified = false;
                                         const seen = new Map<string, number>();
                                         let count = 0;
                                         let bytes = 0;
@@ -783,9 +815,11 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                                 { concurrency: 128 }
                                             );
                                             for (const { ref, record, hash } of hashed) {
-                                                if (witnesses.get(ref)?.hash === hash) continue;
-                                                witnesses.set(ref, { ref: deliveryRef(record), hash });
-                                                patches.set(ref, { kind: "put", record });
+                                                if (witnesses.get(ref)?.hash !== hash) {
+                                                    modified = true;
+                                                    witnesses.set(ref, { ref: deliveryRef(record), hash });
+                                                } else if (!snapshotOnly) continue;
+                                                outgoing.set(ref, { kind: "put", record });
                                             }
                                         });
                                         let hasActions = false;
@@ -870,12 +904,14 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         const nextSignature = valueCodec.encode(identity);
                                         for (const [ref, witness] of witnesses) {
                                             if (seen.has(ref)) continue;
-                                            patches.set(ref, { kind: "remove", ref: witness.ref });
+                                            modified = true;
+                                            if (!snapshotOnly)
+                                                outgoing.set(ref, { kind: "remove", ref: witness.ref });
                                             witnesses.delete(ref);
                                         }
-                                        const order = patches.size;
+                                        const order = outgoing.size;
                                         const pending =
-                                            installed && order === 0 && signature === nextSignature
+                                            installed && !modified && signature === nextSignature
                                                 ? undefined
                                                 : { sequence, metadata, nextSignature, count: order };
                                         yield* Effect.annotateCurrentSpan({
@@ -893,9 +929,11 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                             pending,
                                             expected: pending ? sequence : installed,
                                         });
-                                        const payload = [...patches.values()].map((change) =>
-                                            valueCodec.encode(change)
-                                        );
+                                        const payload = pending
+                                            ? [...outgoing.values()].map((change) =>
+                                                  valueCodec.encode(change)
+                                              )
+                                            : [];
                                         prepared = {
                                             witnesses,
                                             expiresAt,
@@ -993,7 +1031,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                         sequence: next.sequence,
                                         previous: head.installed,
                                         part: part++,
-                                        kind: head.installed ? "patch" : "snapshot",
+                                        kind: head.installed && !snapshotOnly ? "patch" : "snapshot",
                                         changes,
                                         end,
                                         ...(end ? { metadata: next.metadata } : {}),
@@ -1069,7 +1107,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
             }).pipe(Stream.interruptWhen(Deferred.await(gone))),
             acknowledge: (position) =>
                 position.streamId === streamId
-                    ? acknowledge(position)
+                    ? acknowledge(position, options.binding)
                     : Effect.fail(failure("Invalid delivery acknowledgment.", "Conflict")),
         };
     });
@@ -1242,6 +1280,13 @@ export const makeDeliveryReceiver = Effect.fnUntraced(function* (options: {
                   ? { streamId: current.streamId, sequence: current.sequence }
                   : undefined
         ),
+        // Drop only incomplete bytes. The committed position and all its
+        // membership evidence remain valid for the next differential capture.
+        discardPartial: gate.withPermit(
+            Effect.sync(() => {
+                pending = undefined;
+            })
+        ),
         forget: gate.withPermit(
             Effect.uninterruptibleMask((restore) =>
                 restore(
@@ -1276,11 +1321,7 @@ export const makeDeliveryReceiver = Effect.fnUntraced(function* (options: {
                     end: frame.end,
                     changes: frame.changes.length,
                 });
-                if (
-                    frame.previous !== frame.sequence - 1 ||
-                    (frame.kind === "snapshot" && frame.sequence !== 1) ||
-                    (!frame.end && frame.metadata)
-                )
+                if (frame.previous !== frame.sequence - 1 || (!frame.end && frame.metadata))
                     return yield* failure("Invalid delivery frame metadata or sequence.", "InvalidResponse");
                 const buffered = yield* Effect.try({
                     try: () => {
@@ -1324,7 +1365,6 @@ export const makeDeliveryReceiver = Effect.fnUntraced(function* (options: {
                             frame.previous === 0 &&
                             current?.streamId !== frame.streamId;
                         const follows =
-                            frame.kind === "patch" &&
                             current?.streamId === frame.streamId &&
                             frame.sequence === current.sequence + 1 &&
                             frame.previous === current.sequence;

@@ -106,20 +106,23 @@ test("Dropping an index removes its definition and exact and folded entries from
         ).pipe(Effect.provideService(IndexedDb.IndexedDb, platform))
     );
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(databaseName, 1);
+        const request = indexedDB.open(databaseName);
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
     });
     try {
         const read = <A>(make: (tx: IDBTransaction) => IDBRequest<A>) =>
             new Promise<A>((resolve, reject) => {
-                const request = make(db.transaction(["definitions", "entries"], "readonly"));
+                const request = make(db.transaction(["definitions", "rows"], "readonly"));
                 request.onsuccess = () => resolve(request.result);
                 request.onerror = () => reject(request.error);
             });
         const entries = (index: string) =>
             read((tx) =>
-                tx.objectStore("entries").count(IDBKeyRange.bound([rows.name, index], [rows.name, index, []]))
+                tx
+                    .objectStore("rows")
+                    .index("projections")
+                    .count(IDBKeyRange.bound([rows.name, index], [rows.name, index, []]))
             );
         const definitions = await read(
             (tx) => tx.objectStore("definitions").getAll() as IDBRequest<{ readonly name: string }[]>

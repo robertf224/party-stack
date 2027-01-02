@@ -7,12 +7,12 @@ import { readFileSync } from "node:fs";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Schema, Scope, Tracer } from "effect";
-import { createOntologyClient } from "../lib/client.js";
-import { createLiveOntology } from "../lib/live/LiveOntology.js";
+import { createOntologyServerClient } from "../lib/client.js";
+import { createOntologyReplica } from "../lib/live/OntologyReplica.js";
 import { localClient } from "../lib/local.js";
 
 const spans = new Map();
@@ -37,17 +37,17 @@ const raw = JSON.parse(readFileSync(process.argv[2], "utf8"));
 let started = now();
 const ir = Schema.decodeUnknownSync(OntologyIRSchema)(raw);
 console.log("decode IR", (now() - started).toFixed(0), "ms");
-const context = { userId: "bench-user" };
+const context = { user: "bench-user" };
 const platformScope = Effect.runSync(Scope.make());
 const platform = await Effect.runPromise(
-    Layer.buildWithScope(Runtimes.layer(MemoryRuntime.layer), platformScope)
+    Layer.buildWithScope(Platform.layer(MemoryRuntime.layer), platformScope)
 );
 // Keep the memory drivers alive between server instances, like durable storage.
 await Effect.runPromise(
     Effect.gen(function* () {
-        const runtimes = yield* Runtimes;
-        yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
-        yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "host" });
+        const platform = yield* Platform;
+        yield* platform.acquire({ owner: "replica-registry", namespace: "default" });
+        yield* platform.acquire({ owner: replicaOwner(context), namespace: "host" });
     }).pipe(Effect.provideContext(platform), Scope.provide(platformScope))
 );
 const backendScope = Effect.runSync(Scope.make());
@@ -80,11 +80,11 @@ const server = makeOntologyServer({
 }).pipe(Effect.provideContext(platform), Effect.withTracer(tracer));
 
 for (const run of ["first launch", "restart"]) {
-    const client = await createOntologyClient(localClient(server).pipe(Effect.withTracer(tracer)));
+    const client = await createOntologyServerClient(localClient(server).pipe(Effect.withTracer(tracer)));
     for (const view of ["view", "second view"]) {
         spans.clear();
         started = now();
-        const live = await createLiveOntology({ client, ontology: "host" });
+        const live = await createOntologyReplica({ client, ontology: "host" });
         console.log(`${run} ${view}: ${(now() - started).toFixed(0)} ms`);
         if (process.env.SPANS)
             for (const [name, s] of [...spans].sort((a, b) => b[1].ms - a[1].ms).slice(0, 12))

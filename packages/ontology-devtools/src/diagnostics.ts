@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PerformanceSpan } from "./traceWaterfall.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
-export type Diagnostics = NonNullable<LiveOntology["diagnostics"]>;
+export type Diagnostics = NonNullable<OntologyReplica["diagnostics"]>;
 export type Status = NonNullable<ReturnType<Diagnostics["replica"]["getSnapshot"]>["status"]>;
 export type Demand = Status["demands"][number];
 export type Load = Status["loads"][number];
@@ -19,7 +19,7 @@ export function useReplicaStatus(diagnostics?: Diagnostics) {
         noSnapshot
     ) as ReturnType<Diagnostics["replica"]["getSnapshot"]>;
 }
-export type Usage = Awaited<ReturnType<LiveOntology["system"]["functions"]["replicaUsage"]>>;
+export type Usage = Awaited<ReturnType<OntologyReplica["system"]["functions"]["replicaUsage"]>>;
 /**
  * What a replica stores and has room for. `measure` runs when `source` changes and again on
  * `refresh`, never continuously: measuring reads sizes from storage.
@@ -49,7 +49,7 @@ export function useReplicaUsage(source: unknown, measure: () => Promise<Usage>) 
     }, [source, request]);
     return { ...state, refresh: () => setRequest((value) => value + 1) };
 }
-export function useTraceSpans(store?: LiveOntology["traces"]) {
+export function useTraceSpans(store?: OntologyReplica["traces"]) {
     return useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noSpans, noSpans);
 }
 export function diagnosticTargets(diagnostics?: Diagnostics) {

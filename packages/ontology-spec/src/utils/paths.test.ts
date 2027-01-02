@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { getAtPath, setAtPath, unsetAtPath } from "./paths.js";
+import { getAtPath, patchAtPath, setAtPath, unsetAtPath } from "./paths.js";
 
 describe("property paths", () => {
+    it("clears optional fields without creating missing structures or touching the prototype", () => {
+        const before = { profile: { name: "Ada", deadline: 10 } };
+        expect(patchAtPath(before, ["profile", "deadline"], undefined)).toStrictEqual({
+            profile: { name: "Ada" },
+        });
+        expect(patchAtPath(before, ["missing", "deadline"], undefined)).toStrictEqual(before);
+        expect(patchAtPath(before, ["__proto__", "deadline"], undefined)).toStrictEqual(before);
+        expect(patchAtPath(before, ["profile", "deadline"], 0).profile.deadline).toBe(0);
+        expect(before.profile.deadline).toBe(10);
+    });
     it("gets nested values and returns undefined for missing paths", () => {
         const value = { profile: { name: "Ada" } };
 

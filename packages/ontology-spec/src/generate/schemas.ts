@@ -1,10 +1,13 @@
-import { pascalCase } from "change-case";
-import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { compileCheck } from "../checks.js";
+import { valueChecks, allowedValues } from "../ir/choices.js";
+import { attachmentMediaTypes } from "../ir/choices.js";
+import { modelNames } from "./utils/modelNames.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 export interface GenerateEffectSchemasOpts {
     /** Generated Effect-facing models (Result uses effect/Result). */
     typesImportPath?: string;
+    outputTypeName?: string;
     /** Portable models that determine the codec's encoded representation. */
     encodedTypesImportPath?: string;
     valuesImportPath?: string;
@@ -13,6 +16,7 @@ export interface GenerateEffectSchemasOpts {
 /** Generate validators from the ontology IR, without loading Effect in the generator. */
 export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchemasOpts = {}): string {
     const schemas = new Map<string, string>();
+    const aliases = modelNames(ir, opts.outputTypeName ?? "GeneratedOntology");
     const objects = new Map(ir.objectTypes.map((object) => [object.name, object]));
     const named = new Set([...ir.types.map((type) => type.name), ...objects.keys()]);
     const literal = JSON.stringify;
@@ -31,19 +35,18 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
     };
 
     const render = (type: TypeDef, references: ReadonlySet<string> = new Set()): string => {
+        const members = allowedValues(type);
+        let schema = members ? "__Schema.Literals(" + literal(members) + ")" : base(type, references);
+        for (const check of valueChecks(type) ?? []) {
+            compileCheck(check);
+            schema += ".check(__Values.valueCheck(JSON.parse(" + literal(literal(check)) + ")))";
+        }
+        return schema;
+    };
+    const base = (type: TypeDef, references: ReadonlySet<string>): string => {
         switch (type.kind) {
-            case "string": {
-                const constraint = type.value.constraint;
-                if (constraint?.kind === "enum") {
-                    return `__Schema.Literals(${literal(constraint.value.options.map((option) => option.value))})`;
-                }
-                if (constraint?.kind === "regex") {
-                    // Validate the pattern during codegen; quote its source instead of interpolating regex syntax.
-                    new RegExp(constraint.value.regex);
-                    return `__Schema.String.check(__Schema.isPattern(new RegExp(${literal(constraint.value.regex)})))`;
-                }
+            case "string":
                 return "__Schema.String";
-            }
             case "boolean":
                 return "__Schema.Boolean";
             case "integer":
@@ -61,7 +64,9 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     { name: "lon", schema: "__Schema.Finite" },
                 ]);
             case "unknown":
-                return "__Schema.Unknown";
+                return "__Values.Unknown";
+            case "stream":
+                return render(type.value.elementType, references);
             case "list":
                 return `__Schema.mutable(__Schema.Array(${render(type.value.elementType, references)}))`;
             case "map":
@@ -94,10 +99,12 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                 return `__Values.Encrypted(${render(type.value.type, references)})`;
             case "optional":
                 return `__Schema.UndefinedOr(${render(type.value.type, references)})`;
-            case "ref":
+            case "reference":
                 if (!named.has(type.value.name))
                     throw new Error(`Unknown ontology type ${literal(type.value.name)}.`);
-                return schemaName(type.value.name);
+                return schemaName(
+                    aliases.types.get(type.value.name) ?? aliases.objects.get(type.value.name)!
+                );
             case "objectReference": {
                 const name = type.value.objectType;
                 if (references.has(name))
@@ -108,12 +115,17 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     throw new Error(`Cannot resolve primary key for object reference ${literal(name)}.`);
                 return render(key.type, new Set([...references, name]));
             }
+            case "subscription":
+                return "__Values.Subscription";
+            case "egressReference":
+                return `__Values.EgressReference(${literal(type.value.egress)})`;
+            case "ontologyReference":
+                return type.value.ontology === undefined
+                    ? "__Values.OntologyReference()"
+                    : `__Values.OntologyReference(${literal(type.value.ontology)})`;
             case "attachment": {
-                const content = type.value.constraint?.content;
-                const mediaType =
-                    content?.kind === "image"
-                        ? `__Schema.Literals(${literal(content.value.mediaTypes ?? ImageMediaTypeOptions.map((option) => option.value))})`
-                        : "__Schema.String";
+                const types = attachmentMediaTypes(type.value);
+                const mediaType = types ? `__Schema.Literals(${literal(types)})` : "__Schema.String";
                 return struct([
                     { name: "id", schema: "__Schema.String" },
                     { name: "type", schema: `__Schema.optional(${mediaType})` },
@@ -130,20 +142,26 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
         }
     };
 
-    const add = (name: string, expression: string) => {
+    const add = (name: string, expression: string, branded = false) => {
         const exported = schemaName(name);
         if (schemas.has(exported)) throw new Error(`Duplicate generated Effect schema ${literal(exported)}.`);
+        // A nominal identity has no runtime field. Narrow only at the named
+        // codec boundary, after constructing the underlying validator.
+        const codec = `__Schema.Codec<__Models.${name}, __Encoded.${name}>`;
         schemas.set(
             exported,
-            `export const ${exported}: __Schema.Codec<__Models.${name}, __Encoded.${name}> = __Schema.suspend(() => ${expression});`
+            `export const ${exported}: ${codec} = __Schema.suspend(() => ${expression})${branded ? " as " + codec : ""};`
         );
     };
-    for (const type of ir.types) add(type.name, render(type.type));
+    for (const type of ir.types) add(aliases.types.get(type.name)!, render(type.type), type.nominal === true);
     for (const object of ir.objectTypes)
-        add(object.name, render({ kind: "struct", value: { fields: object.properties } }));
+        add(
+            aliases.objects.get(object.name)!,
+            render({ kind: "struct", value: { fields: object.properties } })
+        );
     for (const action of ir.actionTypes) {
         add(
-            `${pascalCase(action.name)}Parameters`,
+            aliases.calls.get(action)!.parameters,
             struct(
                 action.parameters.map((parameter) => {
                     const optional = parameter.type.kind === "optional";
@@ -163,14 +181,14 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
         );
     }
     for (const action of ir.actionTypes) {
-        if (action.returnType) add(`${pascalCase(action.name)}Return`, render(action.returnType));
+        if (action.returnType) add(aliases.calls.get(action)!.result, render(action.returnType));
     }
     for (const query of ir.functions) {
         add(
-            `${pascalCase(query.name)}Parameters`,
+            aliases.calls.get(query)!.parameters,
             render({ kind: "struct", value: { fields: query.parameters } })
         );
-        add(`${pascalCase(query.name)}Return`, render(query.returnType));
+        add(aliases.calls.get(query)!.result, render(query.returnType));
     }
 
     const registry = (name: string, entries: { name: string; type: string }[]) =>
@@ -184,37 +202,37 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
         ...schemas.values(),
         registry(
             "namedSchemas",
-            ir.types.map((type) => ({ name: type.name, type: type.name }))
+            ir.types.map((type) => ({ name: type.name, type: aliases.types.get(type.name)! }))
         ),
         registry(
             "objectSchemas",
-            ir.objectTypes.map((object) => ({ name: object.name, type: object.name }))
+            ir.objectTypes.map((object) => ({ name: object.name, type: aliases.objects.get(object.name)! }))
         ),
         registry(
             "actionParameterSchemas",
             ir.actionTypes.map((action) => ({
                 name: action.name,
-                type: `${pascalCase(action.name)}Parameters`,
+                type: aliases.calls.get(action)!.parameters,
             }))
         ),
         registry(
             "actionReturnSchemas",
             ir.actionTypes
                 .filter((action) => action.returnType)
-                .map((action) => ({ name: action.name, type: `${pascalCase(action.name)}Return` }))
+                .map((action) => ({ name: action.name, type: aliases.calls.get(action)!.result }))
         ),
         registry(
             "functionParameterSchemas",
             ir.functions.map((query) => ({
                 name: query.name,
-                type: `${pascalCase(query.name)}Parameters`,
+                type: aliases.calls.get(query)!.parameters,
             }))
         ),
         registry(
             "functionReturnSchemas",
             ir.functions.map((query) => ({
                 name: query.name,
-                type: `${pascalCase(query.name)}Return`,
+                type: aliases.calls.get(query)!.result,
             }))
         ),
     ].join("\n\n");

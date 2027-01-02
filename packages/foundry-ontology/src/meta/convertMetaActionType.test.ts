@@ -1,4 +1,5 @@
 import { validate, type OntologyIR } from "@party-stack/ontology";
+import { stringChoices, patternCheck } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vite-plus/test";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
@@ -170,6 +171,21 @@ function omsTextRegex(regex: string): Record<string, unknown> {
 }
 
 describe("convertFoundryMetaActionType parameter validation", () => {
+    it("checks the action and parameter before taking a stable parameter ID", () => {
+        const action = actionType({ task: objectParameter("Task", true) });
+        const extra = omsIconMetadata("person", "blue");
+        const metadata = extra.actionType.metadata;
+        const rid = "stable-parameter";
+        expect(convertFoundryMetaActionType(action).parameters[0]?.id).toBe("task");
+        Object.assign(metadata, { parameters: { task: { id: "task", rid } } });
+        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe("task");
+        Object.assign(metadata, { rid: action.actionType.rid, apiName: action.actionType.apiName });
+        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe(rid);
+        Object.assign(metadata, { parameters: { task: { id: "other", rid } } });
+        expect(() => convertFoundryMetaActionType(action, extra)).toThrow("Conflicting parameter identity");
+        Object.assign(metadata, { rid: "unrelated" });
+        expect(() => convertFoundryMetaActionType(action, extra)).toThrow("Conflicting action identity");
+    });
     it("maps the Foundry action type RID to the runtime metadata ID", () => {
         expect(convertFoundryMetaActionType(actionType({}))).toMatchObject({
             id: "ri.actions.main.action-type.example",
@@ -290,15 +306,10 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            { value: "open", label: "Open" },
-                            { value: "closed", label: "Closed" },
-                        ],
-                    },
-                },
+                ...stringChoices([
+                    { value: "open", label: "Open" },
+                    { value: "closed", label: "Closed" },
+                ]),
             },
         });
     });
@@ -363,10 +374,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "regex",
-                            value: { regex: "^\\d{5}$" },
-                        },
+                        checks: [patternCheck("^\\d{5}$")],
                     },
                 },
             },
@@ -396,12 +404,12 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         );
 
         expect(result.parameters[0]?.type).toEqual({
-            kind: "ref",
+            kind: "reference",
             value: { name: "PostalCode" },
         });
     });
 
-    it("maps Foundry current user arguments to the canonical userId context", () => {
+    it("maps Foundry current user arguments to the canonical user context", () => {
         const metadata = actionType({});
         metadata.fullLogicRules = [
             {
@@ -416,7 +424,7 @@ describe("convertFoundryMetaActionType parameter validation", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toEqual([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toEqual([
             {
                 kind: "createObject",
                 value: {
@@ -425,10 +433,8 @@ describe("convertFoundryMetaActionType parameter validation", () => {
                         {
                             property: ["createdBy"],
                             value: {
-                                kind: "contextReference",
-                                value: {
-                                    name: "userId",
-                                },
+                                kind: "user",
+                                value: {},
                             },
                         },
                     ],
@@ -458,7 +464,7 @@ describe("convertFoundryMetaActionType mutation targets", () => {
             kind: "objectReference",
             value: { objectType: "HospitalSurveyDev" },
         });
-        expect(result.logic[0]).toMatchObject({
+        expect(result.prediction!.edits[0]).toMatchObject({
             kind: "updateObject",
             value: { object: { name: "survey" } },
         });
@@ -505,7 +511,10 @@ describe("convertFoundryMetaActionType mutation targets", () => {
             kind: "list",
             value: { elementType: { kind: "objectReference", value: { objectType: "HospitalSurveyDev" } } },
         });
-        expect(result.logic[0]).toEqual({ kind: "deleteObject", value: { object: { name: "surveys" } } });
+        expect(result.prediction!.edits[0]).toEqual({
+            kind: "deleteObject",
+            value: { object: { name: "surveys" } },
+        });
     });
 
     it("leaves an already-required mutation target unchanged", () => {
@@ -675,7 +684,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
         });
         metadata.fullLogicRules = [rule as never];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 kind: expectedKind,
                 value: {
@@ -769,7 +778,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 value: {
                     values: [
@@ -862,7 +871,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
             } as never,
         ];
 
-        expect(convertFoundryMetaActionType(metadata).logic).toMatchObject([
+        expect(convertFoundryMetaActionType(metadata).prediction?.edits).toMatchObject([
             {
                 value: {
                     values: [
@@ -1093,7 +1102,7 @@ describe("convertFoundryMetaActionType list-of-object property arguments", () =>
                 })
             )
         );
-        const step = converted.logic[0]!;
+        const step = converted.prediction!.edits[0]!;
         expect(step.kind === "updateObject" && step.value.values).toEqual([
             {
                 property: ["facilityCodes"],
@@ -1188,15 +1197,10 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            { value: "US", label: "United States" },
-                            { value: "CA", label: "Canada" },
-                        ],
-                    },
-                },
+                ...stringChoices([
+                    { value: "US", label: "United States" },
+                    { value: "CA", label: "Canada" },
+                ]),
             },
         });
         expect(result.parameters[0]?.defaultValue).toEqual({
@@ -1324,17 +1328,12 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "enum",
-                            value: {
-                                options: [
-                                    {
-                                        value: "US",
-                                        label: "United States",
-                                    },
-                                ],
+                        ...stringChoices([
+                            {
+                                value: "US",
+                                label: "United States",
                             },
-                        },
+                        ]),
                     },
                 },
             },
@@ -1363,9 +1362,7 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
                 elementType: {
                     kind: "string",
                     value: {
-                        constraint: {
-                            kind: "enum",
-                        },
+                        checks: [{ test: { kind: "in" } }],
                     },
                 },
             },
@@ -1388,10 +1385,7 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toEqual({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "regex",
-                    value: { regex: "^\\d{5}$" },
-                },
+                checks: [patternCheck("^\\d{5}$")],
             },
         });
     });
@@ -1426,17 +1420,12 @@ describe("convertFoundryMetaActionType OMS string constraints", () => {
         expect(result.parameters[0]?.type).toMatchObject({
             kind: "string",
             value: {
-                constraint: {
-                    kind: "enum",
-                    value: {
-                        options: [
-                            {
-                                value: "public",
-                                label: "Public option",
-                            },
-                        ],
+                ...stringChoices([
+                    {
+                        value: "public",
+                        label: "Public option",
                     },
-                },
+                ]),
             },
         });
     });
@@ -1508,7 +1497,7 @@ describe("convertFoundryMetaActionType OMS struct field validations", () => {
                     value: {
                         type: {
                             kind: "string",
-                            value: { constraint: { kind: "enum", value: { options } } },
+                            value: { ...stringChoices(options) },
                         },
                     },
                 },
@@ -1550,7 +1539,7 @@ describe("convertFoundryMetaActionType OMS struct field validations", () => {
                 type: {
                     kind: "string",
                     value: {
-                        constraint: { kind: "regex", value: { regex: "^[A-Z]+$" } },
+                        checks: [patternCheck("^[A-Z]+$")],
                     },
                 },
             },

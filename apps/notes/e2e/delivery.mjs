@@ -1,7 +1,7 @@
 // Run against the local Notes preview. Only this probe's disposable folder is archived.
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
@@ -18,7 +18,7 @@ if (fixturePath) {
     assert.equal(typeof sharedFixture?.name, "string");
     assert.equal(typeof sharedFixture?.notes?.[0], "string");
 }
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? "http://127.0.0.1:5173/api/ontology/rpc"),
 });
 const browser = await chromium.launch(

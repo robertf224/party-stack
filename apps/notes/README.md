@@ -2,7 +2,7 @@
 
 A TanStack Start app with regular notes, encrypted secure notes and saved logins,
 embedded attachments, folders, pins and trash. TipTap edits Markdown. Component
-fragments use generated collection descriptors and native TanStack DB includes.
+fragments use the generated query builder. The app reads live results with native ontology hooks.
 
 ```sh
 pnpm exec vp run @party-stack/notes#build
@@ -23,8 +23,8 @@ It is not a shared API or the final outbox encryption design.
 Useful entry points:
 
 - `src/notes/NotesViews.tsx`: persistent workspace, pane layout and folder inventory query.
-- `src/notes/FolderNotes.tsx`: selected-folder root query and relation composition.
-- `src/notes/NoteList.tsx`: list fragment, independent pagination and keyboard navigation.
+- `src/notes/NotesListQuery.tsx` checks the selected folder against the sidebar inventory.
+- `src/notes/NoteList.tsx` owns the ordered window and keyboard navigation.
 - `src/notes/FolderLink.tsx`, `FolderTitle.tsx`: sidebar and heading fragments.
 - `src/notes/NotePreview.tsx` and `NoteEditor.tsx`: component-local fragments composed by their parents.
 - `src/notes/downloadFolder.ts`: the named folder download graph, including attachment bytes.
@@ -39,23 +39,18 @@ held full-collection query also covers local filters and windows; redundant
 filtered demands do not replace its live delivery subscription. Development
 query attribution is enabled through the devtools Vite plugin.
 
-The selected-folder query composes a folder fragment, which includes the list via
-`objects.Notebook.links.notes(folder)`. The list owns active/deleted filters,
-pin-first ordering, search and preview fragments. It reads its native included
-collection with `useListFragment`, which then re-roots the same selection over its
-original sources with the concrete folder binding. Windows start at 50 notes;
-Load more widens that reader's native infinite query without changing the parent.
-Counts show `50+` while another page exists. The included page stays visible during
-initial root acquisition. The fragment adapter retains query metadata, not another
-row cache. Current grouped includes can still acquire more source data than their
-output limit; this is not yet bounded upstream pagination.
-The header controls stay mounted and reflect folder selection immediately. The list
-projects its live count into that header with a portal; opening a menu while the
-folder loads does not lose its state. React prepares the next live
-query in a deferred render; the previous list is hidden and inert until it is
-replaced. This avoids both stale folder contents and the 300ms fallback throttle
-observed with a newly keyed Suspense boundary. No row cache or direct collection
-lookup is used for rendering.
+The folder inventory supplies heading, link and menu fragments. The selected
+list uses `useLiveSuspenseQuery` for one notebook or the trash. Its projection
+includes the preview, menu and share fragments. Each fragment declares fields
+with `query.fragment` and receives its selected value as a typed prop. Opening
+a menu does not start another live query for that note.
+
+The list asks for 51 rows to display 50 and a `50+` count. Load more grows
+the limit in a transition, and switching folders or filters resets the window.
+The header stays mounted. Its count comes from the list through a portal. A
+folder change marks the list busy and dims the previous heading and rows
+until the new query is ready. The sidebar indicates the requested destination
+immediately. Only the selected folder owns a list subscription.
 
 Keyboard navigation keeps focus in the note list, including for empty notes.
 Press Right Arrow to enter the selected editor. New Note requests editor focus
@@ -79,8 +74,7 @@ queues setPanelWidths in the same outbox as note edits. Tabs keep their sidebar
 open/closed state in memory; ⌘J (Ctrl+J) toggles the folders sidebar. Each folder
 has a download button in its header. Yellow means downloading (click to cancel),
 green means available offline (click to remove). The sidebar shows a green
-indicator only for completed downloads. Status uses ordinary live queries and a
-join to the typed pin collection. The retired whole-device Settings pin is cleared
+indicator only for completed downloads. The sidebar matches the typed pin entries to its live folder rows. The retired whole-device Settings pin is cleared
 on startup; independent named folder downloads remain intact.
 
 On phones, Search opens a dialog and the + menu inserts editor blocks. Navigation
@@ -132,9 +126,8 @@ and scrolling, and unopened attachment reads offline.
 The fragment check creates a 55-note folder and exercises child-owned pagination,
 keyboard focus, relationship moves, folder navigation, offline optimistic creation
 and delivery between two tabs in one browser context. It reports phase timings and
-archives its disposable folders. Library browser tests also check that pagination
-keeps query identity, avoids parent rebuilds/Suspense remounts, resets on argument
-changes, and releases readers on unmount.
+archives its disposable folders. Library browser tests check that equivalent
+query handles share one producer and release readers on unmount.
 
 Keep loading boundaries close to the data they need. Closed menus do not load
 folder choices; opening the Move to submenu starts that query inside its own

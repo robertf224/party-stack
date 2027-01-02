@@ -1,13 +1,12 @@
-import { useAttachmentMetadata, useAttachmentUrl } from "@party-stack/ontology-react";
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useAttachmentMetadata, useAttachmentUrl, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { eq } from "@party-stack/ontology/query";
 import { CatchBoundary } from "@tanstack/react-router";
 import Image from "@tiptap/extension-image";
 import { NodeSelection } from "@tiptap/pm/state";
 import { NodeViewWrapper, ReactNodeViewRenderer, type Editor, type NodeViewProps } from "@tiptap/react";
 import { Download, FileText } from "lucide-react";
 import { Suspense } from "react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 
 export const AttachmentImage = Image.extend({
     draggable: false,
@@ -63,12 +62,12 @@ function DocumentAttachment({ node, editor, getPos }: NodeViewProps) {
 function AttachmentContent({ node, editor, getPos }: Pick<NodeViewProps, "node" | "editor" | "getPos">) {
     const src = String(node.attrs.src ?? "");
     const id = src.startsWith("attachment:") ? src.slice(11) : "";
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ item: objects.NoteAttachment })
+    const { data } = useLiveSuspenseQuery(
+        query
+            .from({ item: "NoteAttachment" })
             .where(({ item }) => eq(item.id, id))
             .select(({ item }) => ({ file: item.file }))
-            .findOne()
+            .first()
     );
     const url = useAttachmentUrl(data?.file, { enabled: !!id });
     const metadata = useAttachmentMetadata(data?.file, {

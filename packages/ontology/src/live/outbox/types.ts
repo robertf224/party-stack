@@ -1,5 +1,5 @@
+import type { LiveQuery } from "../OntologyReplica.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
-import type { Collection } from "@tanstack/db";
 
 export type OntologyOutboxStatus = import("@party-stack/ontology-backend/protocol").PendingAction["state"];
 
@@ -30,8 +30,9 @@ export interface OntologyOutboxEntry {
      * `dropped`: not reflected locally. Either the latest replay failed (for example,
      * newer data changed what it reads; `predictionError` says why) and the action is
      * still pending and will be sent, or the queue is stopped at a blocked action (this
-     * one or an earlier one) until it is retried or removed. `none`: it was never predicted here, either because its visibility is
-     * `confirmed` or because a parent replica predicts it. */
+     * one or an earlier one) until it is retried or removed. `none` means there was no
+     * local prediction. Visibility may be `confirmed`, the local implementation may be
+     * absent, or a parent replica may be responsible for predicting the action. */
     prediction?: "applied" | "dropped" | "none";
     /** Why the prediction was dropped. */
     predictionError?: import("@party-stack/ontology-backend").BackendError;
@@ -46,7 +47,9 @@ export interface EnqueuedOntologyAction<Result = unknown> {
 }
 
 export interface OntologyOutbox {
-    readonly collection: Collection<OntologyOutboxEntry, string>;
+    /** The owning view's full pending requests, including blocked edits. For
+     * redacted summaries from its parent query system.PendingAction instead. */
+    readonly entries: LiveQuery<OntologyOutboxEntry[]>;
     enqueue<Result = unknown>(
         request: Omit<OntologyActionRequest, "idempotencyKey"> & {
             idempotencyKey?: string;
@@ -55,7 +58,7 @@ export interface OntologyOutbox {
             visibility?: "confirmed" | "optimistic";
         }
     ): Promise<EnqueuedOntologyAction<Result>>;
-    /** Resolves when the owner accepts the edit; the collection updates through replication. */
+    /** Resolves when the owner accepts the edit; entries update through replication. */
     edit(id: string, update: (request: OntologyActionRequest) => void): Promise<void>;
     /** Drops an action unless it is being sent or awaiting confirmation. If its last send may
      * have committed (`lastError.actionOutcome === "unknown"`), removal does not undo that;

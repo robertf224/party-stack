@@ -1,7 +1,8 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { readModuleState } from "@party-stack/ontology-storage/module";
+import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -22,10 +23,10 @@ const legacyConnectOntology = {
             displayName: "Installation",
             pluralDisplayName: "Installations",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "providerId", displayName: "Provider", type: o.string({}) },
-                { name: "instanceUrl", displayName: "URL", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "providerId", displayName: "Provider", type: Type.string({}) },
+                { name: "instanceUrl", displayName: "URL", type: Type.string({}) },
             ],
         },
         {
@@ -34,11 +35,11 @@ const legacyConnectOntology = {
             displayName: "Connector",
             pluralDisplayName: "Connectors",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "installation", displayName: "Installation", type: o.string({}) },
-                { name: "flow", displayName: "Flow", type: o.string({}) },
-                { name: "clientId", displayName: "Client", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "installation", displayName: "Installation", type: Type.string({}) },
+                { name: "flow", displayName: "Flow", type: Type.string({}) },
+                { name: "clientId", displayName: "Client", type: Type.string({}) },
             ],
         },
         {
@@ -47,20 +48,20 @@ const legacyConnectOntology = {
             displayName: "Connection",
             pluralDisplayName: "Connections",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "title", displayName: "Title", type: o.string({}) },
-                { name: "connector", displayName: "Connector", type: o.string({}) },
-                { name: "providerSubjectId", displayName: "User", type: o.string({}) },
-                { name: "status", displayName: "Status", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "title", displayName: "Title", type: Type.string({}) },
+                { name: "connector", displayName: "Connector", type: Type.string({}) },
+                { name: "providerSubjectId", displayName: "User", type: Type.string({}) },
+                { name: "status", displayName: "Status", type: Type.string({}) },
                 {
                     name: "accessToken",
                     displayName: "Access token",
-                    type: o.optional({ type: o.encrypted({ type: o.string({}) }) }),
+                    type: Type.optional({ type: Type.encrypted({ type: Type.string({}) }) }),
                 },
                 {
                     name: "accessTokenExpiresAt",
                     displayName: "Expires",
-                    type: o.optional({ type: o.timestamp({}) }),
+                    type: Type.optional({ type: Type.timestamp({}) }),
                 },
             ],
         },
@@ -359,6 +360,66 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                 expect((yield* reopened.store.get("OAuthConnection", "alice"))?.accessToken).toEqual(
                     replacement
                 );
+            })
+        )
+    );
+});
+
+test("adopting the unversioned v4 inventory keeps the existing ciphertext, lease, and module generation", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const namespace = "saved";
+                const storage = JSON.stringify([namespace, "connect", 4]);
+                const values = makeEncryptedValues(namespace, yield* makeMemoryEncryptionKeyring());
+                const refreshToken = yield* values.encrypt(Schema.String, "opaque-before-adoption");
+                const lease = Temporal.Instant.fromEpochMilliseconds(60_000);
+                const saved = {
+                    id: "alice",
+                    userId: "alice",
+                    title: "Alice",
+                    status: "active",
+                    application: "app",
+                    refreshToken,
+                    operationId: "interrupted",
+                    operationExpiresAt: lease,
+                };
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const legacy = yield* ownedFixture({
+                            tables: runtime.tables,
+                            namespace: storage,
+                            ir: connectOntology,
+                            mutators: {},
+                        });
+                        yield* legacy.storage.transaction((tx) => tx.put("OAuthConnection", saved));
+                    })
+                );
+                expect(yield* readModuleState(runtime.tables, storage)).toBeUndefined();
+                const open = Effect.scoped(
+                    Effect.gen(function* () {
+                        const { backend, store } = yield* makeConnectPersistence({ runtime, namespace });
+                        const connection = yield* store.get("OAuthConnection", "alice");
+                        expect(connection).toMatchObject(saved);
+                        expect(yield* values.decrypt(Schema.String, connection!.refreshToken!)).toBe(
+                            "opaque-before-adoption"
+                        );
+                        const { state, changed } = backend.installation!;
+                        expect(state.indexes.map((index) => index.name)).toContain("refreshDeadline");
+                        expect(JSON.stringify(state)).not.toContain(refreshToken.ciphertext);
+                        return { state, changed };
+                    })
+                );
+                const adopted = yield* open;
+                expect(adopted.state.adoptedRevision).toBeDefined();
+                const reopened = yield* open;
+                expect(reopened.changed).toBe(false);
+                expect(reopened.state).toEqual(adopted.state);
             })
         )
     );

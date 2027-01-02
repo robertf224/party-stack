@@ -11,7 +11,7 @@ type AttachmentMetadataValues<Type extends string> = {
 
 export type AttachmentMetadataField<Type extends string = string> =
     | Exclude<keyof AttachmentMetadataValues<Type>, "dimensions">
-    | ([Type] extends [GeneratedImageMediaType] ? "dimensions" : never);
+    | ([Type] extends [GeneratedImageMediaType | "video/mp4" | "video/quicktime"] ? "dimensions" : never);
 
 export type AttachmentMetadataSelection<Type extends string = string> = ReadonlyArray<
     AttachmentMetadataField<Type>

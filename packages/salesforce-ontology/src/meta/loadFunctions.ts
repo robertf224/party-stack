@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { classifySalesforceStandardAction } from "../standardActions.js";
 import { convertSalesforceMetaStandardFunction } from "./convertMetaFunction.js";
 import { matchesMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
+import { describeActions } from "./loadEntities.js";
 import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 import type { Query } from "@party-stack/ontology-storage";
@@ -13,26 +14,6 @@ import type {
     SalesforceInvocableActionSummary,
     SalesforceSObjectDescribe,
 } from "@party-stack/salesforce-client";
-
-/** Describe standard actions in Composite Batch requests, or one at a time where Composite isn't available. */
-const describeStandardActions = (
-    client: SalesforceClientService,
-    names: readonly string[]
-): Effect.Effect<ReadonlyArray<SalesforceInvocableActionDescribe | undefined>> =>
-    names.length === 0
-        ? Effect.succeed([])
-        : client
-              .describeInvocableActions(names.map((apiName) => ({ kind: "standard" as const, apiName })))
-              .pipe(
-                  Effect.catch(() =>
-                      Effect.forEach(
-                          names,
-                          (name) =>
-                              client.describeStandardAction(name).pipe(Effect.orElseSucceed(() => undefined)),
-                          { concurrency: "unbounded" }
-                      )
-                  )
-              );
 
 export const loadSalesforceFunctions = Effect.fnUntraced(function* (
     opts: { client: SalesforceClientService; standardFunctionNames?: string[] },
@@ -68,9 +49,10 @@ export const loadSalesforceFunctions = Effect.fnUntraced(function* (
                   limit === undefined ? undefined : offset + Math.max(0, Math.trunc(limit))
               )
     ).map((candidate) => candidate.name);
-    const describes = (yield* describeStandardActions(opts.client, names)).filter(
-        (describe): describe is SalesforceInvocableActionDescribe => Boolean(describe)
-    );
+    const describes = (yield* describeActions(
+        opts.client,
+        names.map((apiName) => ({ kind: "standard" as const, apiName }))
+    )).filter((describe): describe is SalesforceInvocableActionDescribe => Boolean(describe));
     const sObjectNames = new Set<string>();
     for (const describe of describes) {
         for (const parameter of [...(describe.inputs ?? []), ...(describe.outputs ?? [])]) {

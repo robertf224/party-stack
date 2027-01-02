@@ -1,11 +1,13 @@
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { inputPath } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { makeReplica } from "../testing.js";
+import { withProgress } from "./progress.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 
 // Oracle: the source's own history. Under any interleaving of source edits, clock
@@ -18,7 +20,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 // at once when the queue is stopped at a blocked action at or ahead of it, and in any
 // case once everything is released.
 
-const ir: OntologyIR = {
+export const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
@@ -29,10 +31,10 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "version", displayName: "Version", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "version", displayName: "Version", type: Type.integer({}) },
             ],
         },
     ],
@@ -40,8 +42,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
-            logic: [],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -130,6 +131,7 @@ const scenario = <Op extends Schema.Top>(operation: Op, settings: Schema.Struct.
         operations: Schema.Array(operation).check(Schema.isMinLength(6), Schema.isMaxLength(24)),
     });
 const Scenario = Schema.Struct({
+    hydrate: Schema.optional(Schema.Boolean),
     stale: Schema.Boolean,
     poll: Schema.Boolean,
     // The reference: every load and install under the sync gate.
@@ -150,6 +152,8 @@ const Scenario = Schema.Struct({
     // The source deduplicates a resent action by its id, so the replica retries an
     // unknown outcome instead of blocking it.
     idempotent: Schema.optional(Schema.Boolean),
+    concurrent: Schema.optional(Schema.Boolean),
+    capacity: Schema.optional(Schema.Literals([1, 2, 3, 6])),
     // During the liveness window, a covered read of every subset is made at each step.
     lookups: Schema.optional(Schema.Boolean),
     operations: Schema.Array(Operation),
@@ -287,6 +291,7 @@ export const RestartScenario = scenario(
         ops.increment,
     ]),
     {
+        hydrate: Schema.Boolean,
         stale: Schema.Boolean,
         poll: Schema.Boolean,
         serial: Schema.Boolean,
@@ -311,6 +316,7 @@ export const LivenessScenario = scenario(
         ops.failFetch,
     ]),
     {
+        hydrate: Schema.Boolean,
         stale: Schema.Boolean,
         poll: Schema.Literal(true),
         serial: Schema.Literal(false),
@@ -426,10 +432,17 @@ export const run = (scenario: typeof Scenario.Type) =>
             setTime: (timestamp) => source.setTime(timestamp),
             withLive: (effect) => source.withLive(effect),
         };
-        return yield* simulate(scenario, source, device).pipe(Effect.provideService(Clock.Clock, clock));
+        return yield* withProgress((progress) => simulate(scenario, source, device, progress)).pipe(
+            Effect.provideService(Clock.Clock, clock)
+        );
     });
 
-const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: { skew: number }) =>
+const simulate = (
+    scenario: typeof Scenario.Type,
+    source: Clock.Clock,
+    device: { skew: number },
+    progress: Effect.Effect<void>
+) =>
     Effect.scoped(
         Effect.gen(function* () {
             const bound = scenario.stale ? maxStaleAgeMs : maxCoverageAgeMs;
@@ -468,14 +481,40 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
             let timeoutNextAction = false;
             let hangNextAction = false;
             let terminalInjected = false;
+            let active = 0;
+            let peak = 0;
+            // Measure inside the physical provider, independently of admission.
+            const track = <A, E>(eff: Effect.Effect<A, E>) =>
+                Effect.acquireUseRelease(
+                    Effect.sync(() => {
+                        peak = Math.max(peak, ++active);
+                    }),
+                    () => eff,
+                    () =>
+                        Effect.sync(() => {
+                            active--;
+                        })
+                );
             const backend = makeOntologyBackend({
+                maxConcurrentRequests: scenario.capacity,
                 ir,
                 name: "stale-oracle",
                 sourceId: "stale-oracle",
                 supportsIdempotency: scenario.idempotent ?? false,
+                ...(scenario.concurrent && {
+                    actionCapabilities: [
+                        {
+                            name: "increment",
+                            supportsIdempotency: scenario.idempotent ?? false,
+                            validate: false,
+                            resolveParameters: false,
+                            access: { reads: [], writes: [{ objectType: "Item", key: inputPath("id") }] },
+                        },
+                    ],
+                }),
                 executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
-                loadSubset: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         // The first primary-key list request after a commit is its read-back.
@@ -514,7 +553,8 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             yield* Deferred.await(held);
                         }
                         return { complete: true, rows: early ?? read() };
-                    }),
+                    }).pipe(track)
+                ),
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         const id = String(request.parameters.id);
@@ -559,17 +599,57 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             outcome: "committed" as const,
                             affected: row ? [{ objectType: "Item", keys: [id] }] : [],
                         };
-                    }),
+                    }).pipe(track),
             });
+            // The browser can be handed the same, increasingly old page on
+            // every reopen. Only the first, empty store can consume its rows.
+            const hydrate = scenario.hydrate
+                ? yield* Effect.scoped(
+                      Effect.gen(function* () {
+                          const request = yield* makeReplica({
+                              namespace: "page",
+                              ir,
+                              tables: yield* Memory.make(),
+                              backend: makeOntologyBackend({
+                                  ir,
+                                  name: "page",
+                                  sourceId: backend.sourceId,
+                                  supportsIdempotency: false,
+                                  executeFunction: () => Effect.void,
+                                  applyAction: () => Effect.die("unexpected"),
+                                  execute: objectExecutor(() =>
+                                      Effect.succeed({
+                                          complete: true,
+                                          rows: [...server.values()].map((value) => ({
+                                              key: value.id,
+                                              value,
+                                          })),
+                                      })
+                                  ),
+                              }),
+                              startSync: false,
+                              objectCacheGc: false,
+                              execute: () => Effect.void,
+                          });
+                          yield* request.demand(subsets.whole!);
+                          yield* request.syncOnce;
+                          const frame = yield* request.dehydrate(subsets.whole!);
+                          if (!frame) return yield* Effect.die("Missing page");
+                          return frame;
+                      })
+                  )
+                : undefined;
             const tables = yield* Memory.make();
             const open = Effect.gen(function* () {
                 const scope = yield* Scope.make();
                 const replica = yield* makeReplica({
                     namespace: "stale-oracle",
+                    hydrate,
                     ir,
                     tables,
                     backend,
                     startSync: scenario.background,
+                    outbox: { maxConcurrentActions: scenario.concurrent ? 3 : 1 },
                     objectCacheGc: false,
                     ...(scenario.serial ? { scheduling: "serial" as const } : {}),
                     demand: {
@@ -733,13 +813,6 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                             fail(`${id}: ${entry.invocation.id} applied twice over version ${row.version}`);
                 }
             });
-            // Let forked reads, passes and background fibers run at the current instant.
-            const progress = Effect.gen(function* () {
-                for (let step = 0; step < 40; step++) {
-                    yield* TestClock.adjust(0);
-                    yield* Effect.yieldNow;
-                }
-            });
             // Each enqueued action's wait, as an application awaits it.
             const waits = new Map<string, Fiber.Fiber<unknown, BackendError>>();
             const judged = new Set<string>();
@@ -762,6 +835,13 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     ? []
                     : pending
                           .slice(blockedAt)
+                          // An independent sibling admitted before this rejection
+                          // still has to resolve its own outcome.
+                          .filter(
+                              (entry) =>
+                                  entry.state === "blocked" ||
+                                  (entry.state === "queued" && entry.failureOutcome !== "unknown")
+                          )
                           .map((entry) => entry.invocation.id)
                           .filter((id) => waits.has(id) && !waits.get(id)!.pollUnsafe());
             });
@@ -1062,6 +1142,8 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                         fail(`${name}: a covered read differs from the converged source`);
                 }
             }
+            if (peak > (scenario.capacity ?? 6))
+                return yield* Effect.fail(new Error("Shared request budget exceeded: " + peak));
             // A typed failure keeps the violated invariant in the shrunk report.
             if (violation) return yield* Effect.fail(new Error(violation));
             return true;

@@ -1,41 +1,222 @@
 # @party-stack/ontology-spec
 
-Typed queries come from `@party-stack/ontology-spec/query`:
-`query<Ontology>().from({ project: "Project" })`, with expressions such as `eq`, `count` and
-`related` as plain functions. The IR builders below are in `@party-stack/ontology-spec/query/ir`.
+## Author a typed definition
 
-Query sources follow declared links with `related(local("project"), "issues")`
-from `@party-stack/ontology-spec/query/ir`. `local(name)` constructs a
-`localReference` expression for a bound value, including query rows and map items;
-`field(name, property)` selects a property of that value. Related query sources
-currently require a local reference to an ancestor query binding.
-
-Relationship traversal uses `o.Expression.related({ source, link })`. Static
-validation derives an object for a to-one direction and an object list for a
-to-many direction; `map` bindings retain the target object type. Execution support
-is context-specific: the current action evaluator supports to-one traversal only.
-
-The complete descriptive model for Party Stack ontologies, shared by live clients,
-owned storage implementations, remote adapters, and tooling. Attachments, object
-references, links, actions, and functions remain first-class ontology types.
-This is an extraction of the existing ontology model, not another generic schema
-language below it.
+Use `schema` to build portable definitions. Each constructor carries its own value and
+input types, so TypeScript can check a query without recursively inferring the entire IR.
 
 ```ts
-import { defineOntology, o, type ObjectTypeDef } from "@party-stack/ontology-spec";
-import { encode, decode } from "@party-stack/ontology-spec/json";
+import { cast, now } from "@party-stack/ontology/expression";
+import { updateObject } from "@party-stack/ontology/program";
+import { queryBuilder } from "@party-stack/ontology/query";
+import * as s from "@party-stack/ontology/schema";
+import type { ObjectOf, PrimaryKeyOf } from "@party-stack/ontology";
+
+const status = s.oneOf(["open", "done"]);
+const definition = s.ontology({
+    id: "example.board",
+    types: { Status: status },
+    objectTypes: ({ reference }) => ({
+        Task: s.objectType({
+            primaryKey: "id",
+            properties: {
+                id: s.integer(),
+                status: reference("Status"),
+                priority: { type: s.integer(), id: "rank" },
+                updatedAt: s.timestamp(),
+            },
+        }),
+    }),
+    actionTypes: ({ objectReference }) => ({
+        edit: s.actionType({
+            parameters: {
+                task: objectReference("Task"),
+                text: s.string(),
+                at: { type: s.timestamp(), defaultValue: now() },
+            },
+            program: ({ task, text, at }) => [
+                updateObject(task, { priority: cast(text, "integer"), updatedAt: at }),
+            ],
+        }),
+    }),
+});
+type App = typeof definition.Type;
+type Status = typeof definition.Types.Status; // "open" | "done"
+type Task = ObjectOf<App, "Task">;
+type TaskId = PrimaryKeyOf<App, "Task">; // number
+const query = queryBuilder<App>();
+const tasks = query.from({ t: "Task" }).select(({ t }) => ({ id: t.id, status: t.status }));
 ```
 
-The main entry exports IR types/builders, inference helpers, structural IR
-validation, lenses, `OntologyDefinition`, `OntologyObject`, and shared validation
-results. It does not import TanStack collections, live runtimes, Node APIs, or
-code generation. Dates remain `Temporal.PlainDate`; timestamps remain
-`Temporal.Instant`. `ObjectTypeDef` and related definitions retain their existing
-meaning; no new storage schema or migration API is introduced by the extraction.
+Import individual constructors from `@party-stack/ontology/schema` or use a namespace.
+The underlying spec package exports them from `@party-stack/ontology-spec/author`.
+Use `id` for a stable public contract name. Two installations of `example.board` can
+use different provider IDs, revisions, local aliases and data. An anonymous schema can
+adopt an ID on upgrade. Once assigned, the ID survives patches and migrations. A
+pull retains the contract ID even when it omits provider IDs. Avoid secrets in IDs.
+
+`definition` is ordinary ontology IR. Both authored and generated definitions carry
+type-only `Type` (the application model) and `Types` (named values). Each entry in
+`App["objectTypes"]` pairs the primary key name with its properties. Declare relationships
+in the top-level `linkTypes` array. The SDK groups the resulting link names by source type.
+
+Declare reusable values in `types`. Object, action and function callbacks receive
+a scoped `reference("Status")`. For nested declarations use `s.reference(baseTypes, "Status")`
+and spread the same base declarations into the final map. Use
+`s.namedType(s.string(), { nominal: true })` to distinguish validated values in TypeScript.
+Brands survive code generation without adding a field to stored values.
+Use `checkType(definition, "UserId", input)` from `@party-stack/ontology-spec/effect` to
+validate an SDK input against that definition. It throws on invalid input and returns
+the SDK representation, including nested results. Generated Effect codecs also return
+branded values after validation. Identity is the pair of ontology ID and public name.
+Provider IDs are omitted from portable snapshots by default. Renaming the type changes
+its TypeScript identity. Assign a stable ontology ID when opting in. For separate
+fragments use `s.reference(types, "UserId", "example.board")`. Scoped callbacks
+supply the ID automatically. Always revalidate untrusted or older data.
+Registration is explicit even for unused declarations and nested references. A bare type
+is sufficient for a property or parameter. Add metadata with `{ type, displayName, id }`.
+Only action parameters accept a `defaultValue`. A `functionSignature` declares the parameters
+and return type that a module implements. An object reference carries the target object's primary key.
+The action callback infers its type from the object declaration. Elsewhere, specify
+`s.objectReference("Task", "integer")` for a numeric key or `s.objectReference("User", reference("UserId"))`
+for a branded key. Schema assembly checks it.
+
+Use `s.ontologyReference(schema)` for an instance of a known ontology. The schema needs
+a stable ID, and the reference retains the schema's model for typed clients. Use
+`s.ontologyReference()` when the target can vary by row. Both values carry a concrete
+`{ ontology, id }` handle. A dynamic field can store a typed handle. A typed
+field rejects a dynamic reference or a handle targeting another ontology.
+The linker infers providers from typed properties and, for dynamic properties, from
+concrete targets selected by `createOntology` or `instantiate` in action programs.
+
+Use `s.egressReference("directory")` for a property that holds access to a bound
+egress slot. In an action assignment, `deriveEgress("directory")` from
+`@party-stack/ontology-spec/program` requests a fresh approval for that slot.
+The deployment supplies the destination and permissions. The stored reference
+carries an opaque `grant` that must match the owning property when opened.
+Queries and parameter defaults cannot issue approvals.
+
+Use `checks` for deterministic predicates. Each check can supply a public `message`
+and a stable `code`. Value errors use the actual location in the input. Every check must pass. Use `or` within one
+check for alternatives that share a diagnostic.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { gte, lt, matches } from "@party-stack/ontology-spec/expression";
+
+const slot = s.integer({ checks: [{ test: (n) => gte(n, 0), message: "Choose a positive slot or zero." }] });
+const book = s.actionType({
+    parameters: {
+        room: s.string({ checks: [{ test: (v) => matches(v, "^[A-Z][0-9]+$") }] }),
+        from: slot,
+        to: slot,
+    },
+    checks: [
+        {
+            test: ({ from, to }) => lt(from, to),
+            code: "InvalidInterval",
+            message: "Choose an end after the start.",
+        },
+    ],
+});
+```
+
+`matches` searches for a literal RE2 pattern of up to 4096 characters. `oneOf`
+accepts a nonempty array of strings or 32-bit integers. It emits membership
+against a literal set. Both SDK generation and hand-authored models infer the
+literal union. String suggestions carry labels and do not close the set.
+To migrate raw string IR, replace the old enum constraint with `stringChoices(options)`
+or replace a regex with `checks: [patternCheck(pattern)]`. Regenerate pulled schemas.
+Attachment checks use the same `metadata(file)` expression as filters and projections.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { lte, metadata } from "@party-stack/ontology-spec/expression";
+
+const photo = s.attachment({
+    checks: [
+        { test: (file) => lte(metadata(file).size, 5_000_000), message: "Choose a file up to 5 MB." },
+        { test: (file) => lte(metadata(file).dimensions.width, 4096), message: "Check the image width." },
+    ],
+});
+```
+
+Queries can read `name`, `type`, `size`, `dimensions.width` and `dimensions.height`
+from a visible attachment property. Each field is optional. A caller-supplied handle
+alone gives no read access. The owned backend checks the metadata recorded for the
+uploaded bytes before committing an action. In a replica, a local-only query can
+use cached metadata even when it has no file bytes.
+
+Programs compile to an atomic block of object edits. The callback supplies `createObject`
+and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
+`@party-stack/ontology-spec/program` to choose a group of edits.
+
+```ts
+caseWhen(
+    { when: remove, then: () => [deleteObject(task)] },
+    { else: () => [updateObject(task, { done: true })] }
+);
+```
+
+The first matching branch runs in the same transaction as the surrounding
+edits. Omit `{ else }` to perform no edits when no condition matches.
+The query entry point exports a separate `caseWhen` for choosing a value.
+The [workflows library](../workflows/README.md) uses the same branch syntax
+for sequences of operations across transactions.
+
+Use `forEach({ item: items }, ({ item }) => [createObject("Item", { id: item.id })])`
+to bind a list element inside a transaction. An error in any iteration rolls back all
+edits. Use the expression `map` to compute a new list without writing objects.
+
+An owned backend executes `program`. A replica uses an explicit `prediction` first,
+then a registered local handler, then `program`. Set `prediction: false` to skip
+optimistic edits. Policy projection publishes only visible edits as a prediction.
+An updated prediction replays pending actions on open and preserves cached rows.
+Low-level tools use `{ kind: "atomic", edits: [...] }` for both.
+
+Use `policy` when a decision depends on the caller or other rows. Its callback
+builds queries and expressions against the declared schema. The `bind` fields
+come from the authority, even if the caller supplies another value.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { eq } from "@party-stack/ontology-spec/query";
+
+const notes = s.ontology({
+    user: s.string(),
+    objectTypes: {
+        Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), owner: s.string() } }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string(), owner: s.string() },
+            program: ({ id, owner }) => [createObject("Note", { id, owner })],
+        }),
+    }),
+    policy: ({ query, user }) => ({
+        objects: query
+            .from({ n: "Note" })
+            .where(({ n }) => eq(n.owner, user()))
+            .select(({ n }) => ({ id: n.id, owner: n.owner })),
+        actions: { add: () => ({ check: true, bind: { owner: user() } }) },
+    }),
+});
+```
+
+Generated union constructors are named after their union. Use `Type.list(Type.string())`,
+`Type.reference("Status")`, `Type.objectReference("Task")` or `Expression.now()` from
+`@party-stack/ontology/ir`. The same names work in type positions.
+`cast` accepts `string`, `boolean`, `integer`, `float`, `double`, `date` and `timestamp`.
+Dates use ISO text and timestamps require an offset or `Z`. An absent input propagates.
+Invalid text or integer overflow fails evaluation, including during a migration.
+
+The main entry exports ontology types, builders, structural validation, lenses,
+`OntologyDefinition` and `OntologyObject`. Dates use `Temporal.PlainDate` and timestamps
+use `Temporal.Instant`. The main entry has no dependency on a live runtime.
 
 | Entry             | Contents                                                                       |
 | ----------------- | ------------------------------------------------------------------------------ |
-| `.`               | Ontology types/builders, inference, validation, and lenses                     |
+| `.`               | Typed authoring, IR constructors, module types, validation and lenses          |
 | `/values`         | Type-only value primitives, including Temporal and attachment handles          |
 | `/utils`          | Pure type/path/link/target helpers                                             |
 | `/query`          | Structural query types and pure low-level construction helpers                 |
@@ -58,6 +239,20 @@ selections use `field`, `sub` and recursively branching `selectCase`. Flat joins
 are deferred. Query execution, semantic validation and
 authorization are still being implemented; these constructors alone do not enforce
 permissions. The `/query` entry does not require Effect.
+
+## Edit a definition
+
+`applyOntologyPatch(ir, edits)` returns an independent draft. Use `create`, `update` and
+`remove` on object types, actions, links, functions or named value types. Supply complete
+changed rows to `update` and IDs to `remove`. A rename needs a stable ID. Omitting a
+collection leaves it alone. Set a top-level descriptor such as `description` to `null`
+to clear it. Unknown, duplicate and conflicting edits throw a `TypeError`. The helper
+runs `validate` on the combined result so references can change in the same batch.
+
+See [the field addition and release example](../ontology-backend/MODULES.md#edit-one-definition).
+The [writable metadata backend](../ontology-backend/MODULES.md#administrative-metadata)
+exposes the same edits as the `patchOntology` action with an `expectedVersion` guard.
+Building and deploying a module are separate operations.
 
 ## Code generation and bootstrap
 
@@ -171,7 +366,7 @@ values and nanosecond-precision timestamps. Temporal schemas use this package's
 `temporal-polyfill` instances, matching existing ontology value types.
 
 Generated codecs cover all current TypeDef kinds, including recursive named
-models, tagged unions/results, string-key records, enum/regex constraints,
+models, tagged unions/results, string-key records, expression checks,
 attachments, and object references. Integers validate as signed 32-bit numbers;
 float/double values must be finite JS numbers (no float32 rounding is performed).
 Attachment schemas validate handle shape and declared media types, not byte size,
@@ -201,6 +396,7 @@ and ordinary spec entry points and codegen do not load the Effect runtime.
 exports through this package. Existing live installations, backends, actions,
 attachments, and generated live factories remain in `ontology`.
 
-Richer lenses/casts, migration history, and the future pull/action/receipt backend
-protocol can build on these definitions. This checkpoint does not change storage
-layouts, action transaction semantics, or the backend adapter contract.
+See the [module guide](../ontology-backend/MODULES.md) for the migration compiler,
+compatible reads and local deployment. A lens is a record projection for which the
+system can prove a reverse mapping. General expressions can still migrate values even
+when a reverse read is unavailable.

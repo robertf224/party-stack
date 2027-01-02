@@ -1,9 +1,10 @@
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
 import type { DeliveryRecord } from "@party-stack/ontology-backend/delivery";
@@ -21,12 +22,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Counters",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 const execute = Effect.fnUntraced(function* (tx: OwnedTransaction) {
     const previous = yield* tx.get("Counter", "one");
@@ -92,7 +93,7 @@ const fixture = Effect.fnUntraced(function* () {
     const delivery = Effect.fnUntraced(function* () {
         // Bind test frames to a real client session and the current action selection.
         const connection = yield* Scope.fork(yield* Effect.scope);
-        const opened = yield* Scope.provide(child.openParentDelivery(source), connection);
+        const opened = yield* Scope.provide(child.openParentDelivery(testSessions(source)), connection);
         const pull = yield* Scope.provide(Stream.toPull(opened.subscription.frames), connection);
         const metadata = (yield* pull)[0]!.metadata!;
         yield* Scope.close(connection, Exit.void);

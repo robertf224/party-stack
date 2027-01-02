@@ -2,9 +2,38 @@
 
 ## Status
 
-Proposed. Not built, apart from the parts listed under "Done on the way". Apps that open a
-replica over a large Ontology can select the definitions they use today (`select` on a dynamic
-definition); this spec is about making a replica cheap without that.
+Partly implemented. Applications can still scope dynamic definitions with `select`.
+The original measurements and proposals below describe the starting point.
+Use [the public seed package](../../packages/ontology-seed/README.md#replay-a-query-on-an-isolated-backend)
+to reproduce the workloads with synthetic data or an application's own definition.
+
+### December 20 update
+
+- Replicas validate and sort the definition once for both signatures. The
+  complete definition stays in the cache header for compatibility checks and
+  migrations. Delivery cursors, acknowledgements and action sequences use
+  a separate row. A reset replaces that row and invalidates old checkpoints.
+  Metadata is still loaded and compiled when opening a dynamic definition.
+- Primary keys are enforced on writes. Small key filters can read candidates
+  by row key. Secondary indexes are built on demand. PostgreSQL pre-registers
+  table versions in one batch so concurrent first writes can proceed.
+- The owned storage service validates its definition against a transactional
+  change token. Point reads no longer decode the entire stored model on
+  every transaction with a tracking driver. Custom drivers can still read
+  the full stamp. Endpoint lookup hashes the route, kind and caller and
+  compares all settings on a match.
+
+For a local Node and SQLite run at 1,200 types (seed 42), first open took
+1.87 s and reopen took 0.96 s, down from 2.65 s and 1.46 s respectively
+(medians of three runs, time to a usable view). The median of nine repeated
+point queries on 50 rows took 0.41 ms after adding change tracking, down
+from 3.69 ms. These timings are specific to the desktop harness. The
+phone measurements below still need a new device run.
+
+Remaining work includes loading only the metadata reachable from a query,
+avoiding a full catalog pass on restart, and reducing refresh traffic. Any
+per-type validation must account for transitive dependencies and changes to
+access policy. Keep a full definition available to migrations.
 
 ## BLUF
 

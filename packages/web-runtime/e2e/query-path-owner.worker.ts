@@ -1,7 +1,12 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import * as BrowserIndexedDb from "@effect/platform-browser/IndexedDb";
 import * as IndexedDb from "@party-stack/indexeddb-ontology-storage/tables";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    readObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
@@ -10,7 +15,7 @@ import { eq, field } from "@party-stack/ontology-storage/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Cause, Effect, Exit, Fiber, Scope, Tracer } from "effect";
 import { makeReplicaKernel } from "../../ontology-replica/lib/engine.js";
-import { replicaStateSource } from "../../ontology-replica/lib/parent.js";
+import { kernelSessions } from "../../ontology-replica/lib/parent.js";
 import { execute, ir, count, subsets, targetId } from "./query-path-fixture.js";
 
 const control = await new Promise<MessagePort>((resolve) => {
@@ -61,7 +66,7 @@ Effect.runFork(
                 name: "benchmark-visible-read-only",
                 sourceId: parent.sourceId,
                 supportsIdempotency: false,
-                loadSubset: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const began = performance.now();
@@ -72,8 +77,9 @@ Effect.runFork(
                             durationMs: performance.now() - began,
                         });
                         return snapshot;
-                    }),
-                watchSubset: () => parent.subscribeChanges,
+                    })
+                ),
+                watch: () => parent.subscribeChanges,
                 applyAction: () =>
                     Effect.fail(
                         new BackendError({
@@ -96,8 +102,12 @@ Effect.runFork(
             });
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
-                source: replicaStateSource(parent),
-                backend: visibleReader,
+                backend: {
+                    ...visibleReader,
+                    sourceId: parent.sourceId,
+                    supportsIdempotency: true,
+                    ...kernelSessions(parent),
+                },
                 ir,
                 authorize: () => Effect.void,
             }).pipe(Effect.provide(BrowserWorkerRunner.layerMessagePort(rpcPort)));
@@ -120,7 +130,8 @@ Effect.runFork(
                           })
                         : command === "summary"
                           ? Effect.gen(function* () {
-                                const committed = yield* authority.loadSubset(
+                                const committed = yield* readObjects(
+                                    authority,
                                     objectSubset("Note", {
                                         where: eq(field("id"), targetId),
                                     })

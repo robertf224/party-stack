@@ -1,4 +1,4 @@
-import { o } from "../ir/generated/builders.js";
+import { Expression as IRExpression } from "../ir/generated/builders.js";
 import { validateQueryDocument } from "./validate.js";
 import type { Expression, FieldDef, OntologyIR } from "../ir/generated/types.js";
 import type { ValidationIssue } from "../utils/validation.js";
@@ -21,42 +21,11 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
         for (const issue of validateQueryDocument(ir, document, { mode, inputs }))
             issues.push({ ...issue, path: [...prefix, ...(issue.path ?? [])] });
     };
-    if (ir.context?.partition) {
-        const paths = ir.context.partition;
-        if (
-            !paths.length ||
-            paths.some(
-                (p) => !p.length || p.some((s) => !s || ["__proto__", "constructor", "prototype"].includes(s))
-            ) ||
-            new Set(paths.map((p) => JSON.stringify(p))).size !== paths.length
-        )
-            add("Partition paths must be nonempty, distinct property paths.", ["context", "partition"]);
-        if (!ir.context.type)
-            add("Partition paths require a declared context type.", ["context", "partition"]);
-        else
-            for (const [index, path] of paths.entries())
-                validate(
-                    {
-                        select: [
-                            {
-                                kind: "field",
-                                value: {
-                                    name: "partition",
-                                    expression:
-                                        path.length === 1
-                                            ? o.Expression.contextReference({ name: path[0]! })
-                                            : o.Expression.getAt({
-                                                  source: o.Expression.contextReference({ name: path[0]! }),
-                                                  path: path.slice(1),
-                                              }),
-                                },
-                            },
-                        ],
-                    },
-                    ["context", "partition", index],
-                    "projection"
-                );
-    }
+    if (ir.context && Object.hasOwn(ir.context, "partition"))
+        add(
+            "context.partition was removed. Bind each authority through a deployment or ontology reference.",
+            ["context", "partition"]
+        );
     if (!policy) return issues;
     validate(policy.objects, ["policy", "objects"], "entity");
     const seen = new Set<string>();
@@ -68,7 +37,7 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
             continue;
         }
         seen.add(rule.actionType);
-        const check: Expression = o.Expression.not({ expression: rule.check });
+        const check: Expression = IRExpression.not({ expression: rule.check });
         validate(
             { select: [{ kind: "field", value: { name: "check", expression: check } }] },
             path,
@@ -87,8 +56,8 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
                             kind: "field",
                             value: {
                                 name: "binding",
-                                expression: o.Expression.eq({
-                                    left: o.Expression.inputReference({ name: binding.parameter }),
+                                expression: IRExpression.eq({
+                                    left: IRExpression.inputReference({ name: binding.parameter }),
                                     right: binding.expression,
                                 }),
                             },
@@ -146,7 +115,7 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
                 select: [
                     {
                         kind: "field",
-                        value: { name: "check", expression: o.Expression.not({ expression: rule.check }) },
+                        value: { name: "check", expression: IRExpression.not({ expression: rule.check }) },
                     },
                 ],
             },

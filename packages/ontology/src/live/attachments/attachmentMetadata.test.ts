@@ -1,11 +1,11 @@
-import { defineOntology, o, type Infer, type OntologyIR } from "@party-stack/ontology-spec";
+import { schema as s, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
-import { createLiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
+import { createOntologyReplicaAttachments } from "./createOntologyReplicaAttachments.js";
 import type { BlobManagerService } from "../../../../ontology-replica/lib/attachments/manager.js";
-import type { LiveOntology } from "../LiveOntology.js";
-import type { LiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
+import type { OntologyReplica } from "../OntologyReplica.js";
+import type { OntologyReplicaAttachments } from "./createOntologyReplicaAttachments.js";
 import type { AttachmentMetadataField } from "./types.js";
 import type * as v from "@party-stack/ontology-spec/values";
 
@@ -19,12 +19,15 @@ const testAttachments = async (options: { ir: OntologyIR; blobManager: BlobManag
     const attachments = await Effect.runPromise(
         Scope.provide(makeReplicaAttachments({ ir: options.ir, manager: options.blobManager }), scope)
     );
-    return createLiveOntologyAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
+    return createOntologyReplicaAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
 };
 
 describe("attachment metadata", () => {
-    it("only exposes dimensions for image selections", () => {
+    it("exposes dimensions for supported image and video selections", () => {
         expectTypeOf<AttachmentMetadataField<"application/pdf">>().toEqualTypeOf<"size" | "type" | "name">();
+        expectTypeOf<AttachmentMetadataField<"video/mp4">>().toEqualTypeOf<
+            "size" | "type" | "name" | "dimensions"
+        >();
         expectTypeOf<AttachmentMetadataField<"image/png">>().toEqualTypeOf<
             "size" | "type" | "name" | "dimensions"
         >();
@@ -34,9 +37,12 @@ describe("attachment metadata", () => {
         type TestOntology = {
             objectTypes: {
                 Document: {
-                    image: v.attachment<"image/png" | "image/jpeg">;
-                    images: Array<v.attachment<"image/png">>;
-                    title: string;
+                    primaryKey: "id";
+                    properties: {
+                        image: v.attachment<"image/png" | "image/jpeg">;
+                        images: Array<v.attachment<"image/png">>;
+                        title: string;
+                    };
                 };
             };
             actionTypes: {
@@ -47,7 +53,7 @@ describe("attachment metadata", () => {
                 };
             };
         };
-        const attachments = undefined as unknown as LiveOntologyAttachments<TestOntology>;
+        const attachments = undefined as unknown as OntologyReplicaAttachments<TestOntology>;
 
         const check = async () => {
             const image = await attachments.create(new Blob(), {
@@ -84,56 +90,28 @@ describe("attachment metadata", () => {
     });
 
     it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
-        const png = o.attachment({
-            constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+        const png = s.image(["image/png"]);
+        const ir = s.ontology({
+            types: { Page: png },
+            functions: ({ reference }) => ({
+                scan: s.functionSignature({
+                    parameters: {
+                        pages: s.list(reference("Page")),
+                        cover: s.optional(
+                            s.struct({
+                                id: s.string(),
+                                child: s.optional(s.struct({ id: s.string(), page: reference("Page") })),
+                            })
+                        ),
+                    },
+                    returnType: reference("Page"),
+                }),
+            }),
         });
-        const ir = defineOntology({
-            types: [{ name: "Page", type: png }],
-            objectTypes: [],
-            linkTypes: [],
-            actionTypes: [],
-            functions: [
-                {
-                    name: "scan",
-                    displayName: "Scan",
-                    parameters: [
-                        {
-                            name: "pages",
-                            displayName: "Pages",
-                            type: o.list({ elementType: o.ref({ name: "Page" }) }),
-                        },
-                        {
-                            name: "cover",
-                            displayName: "Cover",
-                            type: o.optional({
-                                type: o.struct({
-                                    fields: [
-                                        { name: "id", displayName: "ID", type: o.string({}) },
-                                        {
-                                            name: "child",
-                                            displayName: "Child",
-                                            type: o.optional({
-                                                type: o.struct({
-                                                    fields: [
-                                                        { name: "id", displayName: "ID", type: o.string({}) },
-                                                        { name: "page", displayName: "Page", type: png },
-                                                    ],
-                                                }),
-                                            }),
-                                        },
-                                    ],
-                                }),
-                            }),
-                        },
-                    ],
-                    returnType: png,
-                },
-            ],
-        });
-        type Definition = Infer<typeof ir>;
+        type Definition = typeof ir.Type;
         type Page = v.attachment<"image/png">;
         expectTypeOf<Definition["functions"]["scan"]["parameters"]["pages"]>().toEqualTypeOf<Page[]>();
-        const check = async (live: LiveOntology<Definition>, file: File, blob: Blob) => {
+        const check = async (live: OntologyReplica<Definition>, file: File, blob: Blob) => {
             const page = await live.attachments.create(file, {
                 target: { kind: "functionParameter", function: "scan", parameter: "pages" },
             });

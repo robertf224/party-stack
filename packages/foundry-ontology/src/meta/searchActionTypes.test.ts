@@ -1,3 +1,4 @@
+import { readObjects } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { and, eq, field, ilike, like, or } from "@party-stack/ontology-storage";
@@ -120,7 +121,7 @@ function load(query: Query) {
     const backend = makeFoundryMetadataBackend({ client });
     return Effect.runPromise(
         Effect.gen(function* () {
-            const raw = yield* backend.loadSubset(requested);
+            const raw = yield* readObjects(backend, requested);
             const resolved = yield* resolveSubsetSnapshot(metaOntology, requested, raw);
             return { ...resolved, raw, backend };
         })
@@ -237,9 +238,9 @@ describe("windowed Foundry action type search", () => {
         const backend = makeFoundryMetadataBackend({ client });
         const run = () =>
             Effect.runPromise(
-                backend
-                    .loadSubset(requested)
-                    .pipe(Effect.flatMap((raw) => resolveSubsetSnapshot(metaOntology, requested, raw)))
+                readObjects(backend, requested).pipe(
+                    Effect.flatMap((raw) => resolveSubsetSnapshot(metaOntology, requested, raw))
+                )
             );
 
         const first = await run();

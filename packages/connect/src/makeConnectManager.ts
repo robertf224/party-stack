@@ -5,6 +5,7 @@ import { makeConnectBackend, connectBackendError } from "./core/backend.js";
 import { runtimeCredentialValues } from "./oauth/storage.js";
 import { makeServiceConnections } from "./serviceConnections.js";
 import type { ConnectActionHandler } from "./core/backend.js";
+import type { ConnectSchedule } from "./core/maintenance.js";
 import type { ServiceConnector } from "./ServiceConnector.js";
 import type { OAuthApplicationRecord, ServiceInstanceRecord } from "./spec/index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -33,13 +34,11 @@ export interface ConnectServiceConfiguration {
     readonly connector: ServiceConnector;
     readonly instances?: readonly ConnectInstanceConfiguration[];
 }
-export interface ConnectManagerOptions {
+export interface ConnectManagerOptions extends ConnectSchedule {
     readonly ir?: OntologyIR;
     readonly actionHandlers?: Readonly<Record<string, ConnectActionHandler>>;
     readonly namespace?: string;
     readonly services: readonly ConnectServiceConfiguration[];
-    /** Start the scoped credential expiry sweep. Storage GC follows the runtime scheduler. */
-    readonly startMaintenance?: boolean;
     readonly maintenance?: { readonly intervalMs?: number };
 }
 export const makeConnectManager = Effect.fn("ConnectManager.make")(function* (
@@ -100,6 +99,7 @@ export const makeConnectManager = Effect.fn("ConnectManager.make")(function* (
         services: options.services.map((entry) => entry.connector),
         maintenance: options.maintenance,
         startMaintenance: options.startMaintenance,
+        autoRefresh: options.autoRefresh,
     });
     yield* authority.store
         .transaction(

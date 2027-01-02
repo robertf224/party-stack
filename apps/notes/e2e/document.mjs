@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { eq, field } from "@party-stack/ontology-storage/tables";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
-import { Effect } from "effect";
+import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const ids = [crypto.randomUUID(), crypto.randomUUID()];
 const attachmentId = crypto.randomUUID();
 let attachmentCreated = false;
@@ -20,19 +18,11 @@ async function persisted(id, title) {
     const deadline = Date.now() + 10_000;
     let last;
     do {
-        // Read the authority explicitly; queryOnce over the fixture SDK may
-        // legitimately return its own already-cached copy of the created row.
-        const note = await Effect.runPromise(
-            Effect.scoped(
-                Effect.gen(function* () {
-                    const client = yield* httpClient("http://127.0.0.1:5173/api/ontology/rpc");
-                    const remote = yield* client.ontology();
-                    const snapshot = yield* remote.backend.loadSubset(
-                        objectSubset("Note", { where: eq(field("id"), id) })
-                    );
-                    return snapshot.rows[0]?.value;
-                })
-            )
+        // A finite query reads the authority even if the tab already shows its edit.
+        const [note] = await sdk.query(
+            queryBuilder()
+                .from({ row: "Note" })
+                .where(({ row }) => eq(row.id, id))
         );
         last = note;
         if (note?.title === title && typeof note.bodyMarkdown === "string" && note.bodyMarkdown)
@@ -51,7 +41,7 @@ async function persisted(id, title) {
 }
 try {
     for (const id of ids)
-        await sdk.actions.createNote({ id, title: "", kind: "note", notebookId: "device:personal" });
+        await sdk.actions.createNote({ id, title: "", kind: "note", notebookId: "device:notes" });
     await page.goto(new URL(`/notes/${ids[0]}`, base).href);
     await editor.waitFor();
     assert.equal(await editor.locator("[data-placeholder]").count(), 0);

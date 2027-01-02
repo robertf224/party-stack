@@ -214,3 +214,145 @@ the supplied resources consistently; updating a generated resource manually can
 be undone by a later deployment. The first transition away from the default must
 also preserve its existing v1 key/resource until its ciphertext is retired. Use
 Alchemy's resource move/retention mechanisms when changing infrastructure ownership.
+
+## Host a module leaf
+
+Use `@party-stack/durable-object-runtime/hosting` to place a single owned module
+behind a private Durable Object binding. The calling Worker runs the
+[host](../ontology-host/README.md). A verified caller opens the library and
+follows a readable pad reference. The host computes the partition and calls
+`getByName(partition.namespace)`. Two editors of one tenant's document reach
+the same object. Another document or tenant gets a different object.
+
+1. Build the owned release with `buildModule`. Declare the public leaf with
+   `adapter(implementOntology(pad, { imports }), "pad")` and supply its
+   dependencies with `provide`. For a contract with ID `"pad"`, register
+   `providers: [adapterProvider("pad", durableObjectProvider(env.PADS, release))]` on the host.
+   Pass the same module release that the object serves. The host verifies
+   it, pins its ID and shows the function and action imports during review.
+   For an action with `runAs`, authenticate the installation as that same
+   service account on both ends. The issuing Worker resolves property grants
+   from the verified action name. The guest cannot supply an account ID.
+   An object handler can call
+   `providerEnvironment({ imports })`, then `open(env.upstream)`.
+   Each fixed import has a request-scoped RPC capability. Opening the object
+   leaves its private imports idle until a handler uses them. The handler
+   can also call `open(row.notes)` on a stored reference. The host
+   verifies the source property using the object's current read transaction,
+   so a handler does not wait on a second request to its own object.
+2. In the object constructor, use `state.blockConcurrencyWhile` for the local
+   installation. Keep the Effect scope for the object's lifetime. Pass
+   `{ objectId: state.id.toString(), storage: state.storage, release }` to
+   `makeDurableObjectEndpoint`. Install on cold start even if the first event is
+   an alarm. Have `alarm()` run the returned `alarm` effect.
+3. Forward the private `ontology(request, invocation)` RPC to the endpoint.
+   Only trusted Workers may supply the invocation. Never build it from public
+   headers. The endpoint checks the object ID, release, contract and
+   declared dependency contracts and versions, including targets selected by
+   a row. It applies its own policy to each caller. Deploy compatible Worker
+   and object versions together. An older object rejects a different release ID.
+
+Enable [`enable_abortsignal_rpc`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#pass-abortsignal-over-rpc)
+when required by your compatibility date. Forwarding the streaming Request
+over Workers RPC includes the abort signal.
+
+A trusted module function in the object can use the same egress references
+as a local function. Supply a fixed grant at assembly time with
+`request: { imports: { directory }, run }` on the owned implementation or
+`adapter(reader, "remote", { imports: { directory } })` on the hosting Worker.
+For access through a stored account, declare `egressReference("saved")` on the
+property and bind that slot to a provider that checks the account. Use the
+inventory policy and projection to limit which handles are visible to the caller.
+The calling
+Worker owns the destination, credentials and request limits.
+
+```ts
+// Inside the object's module function
+if (mode === "fixed") {
+    const directory = await ctx.egress.open(ctx.env.directory);
+    return (await directory.fetch("/api/profile", { method: "POST", body: "hello" })).text();
+}
+const inventory = await ctx.open(ctx.env.inventory);
+const [account] = await inventory.query(accounts);
+if (!account) return "No account";
+const client = await inventory.egress.open(account.egress);
+return (await client.fetch("/api/profile")).text();
+```
+
+The private RPC sends the original path to the host for validation. Each use
+rechecks the source through the caller’s ordinary read policy, even when the
+function has extra read access. The handle expires with the function.
+Public ontology sessions can read authorized properties. Only trusted handlers
+can use them for egress. With `webSocket: true` on a binding, the Worker
+keeps the socket and forwards text and binary frames over private RPC. Deploy the Worker and Durable Object together when adding this capability.
+See the [function](test/egressFixture.ts) and [host setup](test/hostingEgress.test.ts).
+
+See the [contract and owned implementation](test/pad.ts), the complete
+[Durable Object](test/hosted.ts) and the [workerd tests](test/hosting.test.ts)
+for eviction, cold alarms, tenant isolation and rejected calls. The workspace
+test also exposes one public binding while its editor and read cache share a
+private, document-keyed object.
+
+## Activate subscriptions
+
+Pass the authenticated installer ID as `installedBy` to `makeDurableObjectEndpoint`
+when deploying a release with managed objects. A cold start of the same release
+can reuse the saved ID. Each subscription runs as its creator. A workflow uses
+the account that submitted its action. The host checks policy on reads and
+writes. Only the account ID survives a wake. Declare `user` as an object
+reference to require a live account, and read its current permissions in policy.
+
+Expose `openExport(workflowOntology, verifiedUserId)` to trusted server code for a read-only
+view of the user's runs. The endpoint installs its sources before starting
+the scheduler, including on an alarm wake. Return the endpoint's `alarm`
+effect from the object's alarm handler and await completion.
+The [hosted example](test/hosted.ts) uses a service identity to install a
+subscription that calls an action interactive callers cannot invoke.
+
+## Open upstream WebSockets
+
+Use `workerWebSocket()` on a Workers platform approved for a specific origin.
+The host restricts the request to the released grant, checks access and supplies
+authentication. The transport upgrades the HTTPS request with manual redirects.
+
+```ts
+import { workerWebSocket } from "@party-stack/durable-object-runtime";
+import { egress } from "@party-stack/ontology-spec";
+
+const network = {
+    version: "1",
+    allow: [egress("https://events.example/api", { webSocket: true })],
+    createWebSocket: workerWebSocket(),
+};
+```
+
+Pass `egress: network` to `Platform.layer`. Keep the socket inside the
+instance that owns it and close it on the last watch. Cloudflare supports
+[hibernation for incoming WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+An outbound subscription needs active compute while connected. Store durable
+progress separately and arrange for a webhook or alarm if the object must
+resume after eviction.
+
+## Isolate JavaScript
+
+A hosting Worker can provide a loader to execute bundled handlers and adapters.
+For example, set `"worker_loaders": [{ "binding": "LOADER" }]` in the Worker
+configuration. The [workerd test](test/isolated.test.ts) also enables
+`nodejs_compat` and `enable_abortsignal_rpc`.
+
+```ts
+import { workerExecutor } from "@party-stack/durable-object-runtime";
+import { MemoryRuntime, Platform } from "@party-stack/runtime";
+
+const platform = Platform.layer(MemoryRuntime.layer, {
+    executor: workerExecutor({ loader: env.LOADER, compatibilityDate: "2026-08-27" }),
+});
+```
+
+Choose storage separately. Each invocation gets an isolated worker without
+ambient outbound access. Only the provided ontology and egress calls cross
+the boundary. Defaults are 100 ms of CPU, 15 seconds for a finite call or
+opening and closing a stream, 32 callbacks and 1 MiB per transfer. The callback
+budget renews when the consumer takes a stream item. Outstanding requests and
+unread response bodies still count against the limit. Release the scope when
+finished to close outstanding calls, sockets and the worker. Use a trusted loader only for code that may run in the host.

@@ -13,6 +13,10 @@ export class UniqueConstraint extends Schema.TaggedError<UniqueConstraint>()("Un
     table: Schema.String,
     index: Schema.String,
 }) {}
+export class ManagedObjectConflict extends Schema.TaggedError<ManagedObjectConflict>()(
+    "ManagedObjectConflict",
+    ReasonFields
+) {}
 export class SchemaMismatch extends Schema.TaggedError<SchemaMismatch>()("SchemaMismatch", {
     ...ReasonFields,
     table: Schema.String,
@@ -46,6 +50,7 @@ export const OntologyStorageErrorReason = Schema.Union([
     CodecError,
     BlobStorageError,
     UniqueConstraint,
+    ManagedObjectConflict,
     SchemaMismatch,
     DefinitionMismatch,
     IndexError,

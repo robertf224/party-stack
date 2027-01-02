@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { o } from "../ir/index.js";
+import { Type } from "../ir/index.js";
 import {
     avg,
     count,
@@ -34,11 +34,11 @@ const ir: OntologyIR = {
             pluralDisplayName: "Tasks",
             primaryKey: "id",
             properties: [
-                property("id", o.string({})),
-                property("status", o.string({})),
-                property("estimate", o.optional({ type: o.double({}) })),
-                property("tags", o.list({ elementType: o.string({}) })),
-                property("createdAt", o.timestamp({})),
+                property("id", Type.string({})),
+                property("status", Type.string({})),
+                property("estimate", Type.optional({ type: Type.double({}) })),
+                property("tags", Type.list({ elementType: Type.string({}) })),
+                property("createdAt", Type.timestamp({})),
             ],
         },
     ],

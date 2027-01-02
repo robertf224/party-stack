@@ -1,14 +1,14 @@
 // Exercise quick multi-note creation/deletion through the actual app UI.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? "http://127.0.0.1:5173/api/ontology/rpc"),
 });
 const browser = await chromium.launch();
@@ -119,7 +119,7 @@ try {
             return inspectTab(ids);
         }, ids);
         await writeFile("/tmp/party-notes-deletion-tab.json", JSON.stringify(tab, null, 2));
-        console.error("Tab sources:", JSON.stringify(tab.sources));
+        console.error("Mounted consumers:", JSON.stringify(tab.consumers));
         if (deleting) {
             try {
                 await page

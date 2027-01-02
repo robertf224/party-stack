@@ -83,6 +83,7 @@ const invocableResult = Effect.fnUntraced(function* (value: unknown, operation: 
 
 export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")(function* (opts: {
     client: SalesforceClientService;
+    requestBudget?: import("@party-stack/ontology-backend").RequestBudget;
     ir: OntologyIR;
     context?: Record<string, unknown>;
 }) {
@@ -253,6 +254,7 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
 
     return makeSalesforceBackend({
         client: opts.client,
+        requestBudget: opts.requestBudget,
         context,
         ir: opts.ir,
         decodeObject: (objectType, object) => codec.decodeObject(objectType, object),

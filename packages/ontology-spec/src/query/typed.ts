@@ -1,8 +1,16 @@
-import { o } from "../ir/generated/builders.js";
-import type { ConstTypeDef, InferType, MutableDeep } from "../infer.js";
+import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
+import { moduleInput, referenceTarget } from "../ir/ontologyReference.js";
+import { isContentSelection, type ContentSelection } from "../slice.js";
+import { validEgressSlot } from "../utils/handleTypes.js";
+import { queryBrand } from "./brand.js";
+import { resolveQuerySource } from "./sources.js";
+import type { Value } from "../author.js";
+import type { ModuleReference, TypedModuleSignature } from "../composition.js";
 import type {
     Expression,
+    AttachmentField,
     FieldDef,
+    OntologyIR,
     Query,
     QueryDocument,
     QueryOrder,
@@ -11,7 +19,10 @@ import type {
     TimeBucketExpression,
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
-import type { date, timestamp } from "../utils/values.js";
+import type { ProvidedInputs } from "../utils/moduleInputs.js";
+import type { attachment, date, timestamp, EgressReference, OntologyReference } from "../utils/values.js";
+import type { CastSource, CastTarget, Scalar } from "./conversions.js";
+import type { ObjectQuerySource } from "./ir.js";
 
 /**
  * Where an expression may appear. `row` expressions read one input row: filters, keys, the order
@@ -21,8 +32,8 @@ import type { date, timestamp } from "../utils/values.js";
 export type ExprScope = "row" | "group";
 
 /** Where a typed expression keeps its IR. A symbol, so it never hides a property of that name. */
-export const exprIr: unique symbol = Symbol("party-stack.query.ir");
-const exprInputs: unique symbol = Symbol("party-stack.query.inputs");
+export const exprIr: unique symbol = Symbol.for("@party-stack/ontology-spec/query/v1/ir");
+const exprInputs: unique symbol = Symbol.for("@party-stack/ontology-spec/query/v1/inputs");
 /** Phantom keys: they exist only in types. */
 export declare const exprType: unique symbol;
 export declare const exprScope: unique symbol;
@@ -62,7 +73,7 @@ class TypedExpr {
         this[exprInputs] = inputs;
     }
 }
-const isExpr = (value: unknown): value is TypedExpr => value instanceof TypedExpr;
+const isExpr = queryBrand(TypedExpr.prototype, "expression");
 const mergeInput = (inputs: Map<string, FieldDef>, name: string, definition: FieldDef) => {
     const existing = inputs.get(name);
     if (existing && JSON.stringify(existing) !== JSON.stringify(definition))
@@ -85,8 +96,8 @@ const expr = <T, S extends ExprScope, I>(ir: Expression, ...parts: unknown[]): E
 export type Operand<T, S extends ExprScope = never, I = never> = Expr<T, S, I> | T;
 /** An operand of any scope, reading any inputs. Results combine its scope and inputs. */
 type AnyOperand<T> = Operand<T, ExprScope, unknown>;
-const lower = (value: unknown): Expression =>
-    isExpr(value) ? value[exprIr] : o.Expression.literal({ value });
+export const lower = (value: unknown): Expression =>
+    isExpr(value) ? value[exprIr] : IRExpression.literal({ value });
 const irOf = (value: Expr<unknown, ExprScope, unknown>): Expression => value[exprIr];
 
 // References: a row, a group's keys, a list element, or one of their struct fields.
@@ -107,7 +118,7 @@ type Fields<T, S extends ExprScope> = [NonNullable<T>] extends [never]
 export type Ref<T, S extends ExprScope = "row"> = Expr<T, S> & Fields<T, S>;
 /** One object type's row. It also records the type, so `related` can follow its links. */
 export type RowRef<O extends OntologyDefinition, N extends string, S extends ExprScope = "row"> = Ref<
-    O["objectTypes"][N],
+    O["objectTypes"][N]["properties"],
     S
 > & { readonly [rowOf]?: { readonly ontology: O; readonly objectType: N } };
 
@@ -115,19 +126,27 @@ export type RowRef<O extends OntologyDefinition, N extends string, S extends Exp
  * A reference: any property read returns a reference one level deeper. Symbols reach the
  * expression underneath, so object properties never clash with it.
  */
-const refOf = (ir: Expression): never =>
+// Preserve declaration information when a builder traverses an object
+// parameter. This never enters the expression, the wire value or a receipt.
+type Declaration = { readonly module?: TypedModuleSignature; readonly lookupFields?: Record<string, Value> };
+const fieldSchema = Symbol.for("@party-stack/ontology-spec/query/v1/field");
+export const declarationOf = (ref: object): Declaration | undefined => Reflect.get(ref, fieldSchema);
+export const refOf = (ir: Expression, field?: Value, fields?: Record<string, Value>): never =>
     new Proxy(new TypedExpr(ir, new Map()), {
         get: (target, key) =>
             typeof key === "string"
                 ? refOf(
                       ir.kind === "getAt"
-                          ? o.Expression.getAt({ ...ir.value, path: [...ir.value.path, key] })
-                          : o.Expression.getAt({ source: ir, path: [key] })
+                          ? IRExpression.getAt({ ...ir.value, path: [...ir.value.path, key] })
+                          : IRExpression.getAt({ source: ir, path: [key] }),
+                      fields?.[key]
                   )
-                : Reflect.get(target, key),
+                : key === fieldSchema
+                  ? field
+                  : Reflect.get(target, key),
     }) as never;
-const local = (name: string) => o.Expression.localReference({ name });
-const single = <V>(record: Record<string, V>, where: string): [string, V] => {
+const local = (name: string) => IRExpression.localReference({ name });
+export const single = <V>(record: Record<string, V>, where: string): [string, V] => {
     const entries = Object.entries(record);
     if (entries.length !== 1) throw new Error(`${where} takes one named source, like { issue: "Issue" }.`);
     return entries[0]!;
@@ -141,20 +160,20 @@ const binary =
         left: Expr<T, S, I>,
         right: R
     ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: irOf(left), right: lower(right) }), left, right);
+        expr(IRExpression[kind]({ left: irOf(left), right: lower(right) }), left, right);
 const arithmetic =
     (kind: "add" | "subtract" | "multiply" | "divide") =>
     <const L extends AnyOperand<number | Nullish>, const R extends AnyOperand<number | Nullish>>(
         left: L,
         right: R
-    ): Expr<number | undefined, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: lower(left), right: lower(right) }), left, right);
+    ): Expr<Converted<ValueOf<L> | ValueOf<R>, number>, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
+        expr(IRExpression[kind]({ left: lower(left), right: lower(right) }), left, right);
 const variadic =
     (kind: "and" | "or") =>
     <const E extends readonly AnyOperand<boolean | Nullish>[]>(
         ...expressions: E
     ): Expr<boolean, ScopeOf<E[number]>, InputsOf<E[number]>> =>
-        expr(o.Expression[kind]({ expressions: expressions.map(lower) }), ...expressions);
+        expr({ kind, value: { expressions: expressions.map(lower) } }, ...expressions);
 
 /** Equality. A missing value is not equal to `null`: compare with `undefined` for presence. */
 export const eq = binary("eq");
@@ -172,7 +191,7 @@ export const or = variadic("or");
 export const not = <const E extends AnyOperand<boolean | Nullish>>(
     expression: E
 ): Expr<boolean, ScopeOf<E>, InputsOf<E>> =>
-    expr(o.Expression.not({ expression: lower(expression) }), expression);
+    expr(IRExpression.not({ expression: lower(expression) }), expression);
 /** Whether `value` is one of `values`. */
 export const inArray = <
     T,
@@ -183,7 +202,7 @@ export const inArray = <
     value: Expr<T, S, I>,
     values: R
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-    expr(o.Expression.in({ left: irOf(value), right: lower(values) }), value, values);
+    expr(IRExpression.in({ left: irOf(value), right: lower(values) }), value, values);
 /** Whether a list contains an item. */
 export const contains = <
     T,
@@ -194,26 +213,56 @@ export const contains = <
     list: Expr<readonly T[] | Nullish, S, I>,
     item: R
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-    expr(o.Expression.contains({ left: irOf(list), right: lower(item) }), list, item);
+    expr(IRExpression.contains({ left: irOf(list), right: lower(item) }), list, item);
+/** The item at a zero-based integer index. Negative and past-end indices return undefined. */
+export const elementAt = <
+    T,
+    S extends ExprScope = never,
+    I = never,
+    const R extends AnyOperand<number | Nullish> = never,
+>(
+    list: Expr<readonly T[] | Nullish, S, I>,
+    index: R
+): Expr<T | undefined, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(IRExpression.elementAt({ left: irOf(list), right: lower(index) }), list, index);
 const pattern =
     (kind: "like" | "ilike") =>
     <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
         value: Expr<string | Nullish, S, I>,
         pattern: R
     ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
-        expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
+        expr(IRExpression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
 /**
  * Whether `value` matches `pattern`: `%` matches any run of characters and `_` exactly one. A
  * backslash makes the character after it literal (`\%`, `\_`, `\\`); `escapeLike(text)`
  * matches `text` as typed. `ilike` compares lowercased.
  */
 export const like = pattern("like");
+/** Each accessed field emits one scalar read, so a size check never asks
+ * the provider for dimensions. Missing facts remain absent. */
+export function metadata<S extends ExprScope, I>(value: Expr<attachment | Nullish, S, I>) {
+    const field = <T>(field: AttachmentField) =>
+        expr<T | undefined, S, I>(IRExpression.metadata({ expression: irOf(value), field }), value);
+    return {
+        size: field<number>("size"),
+        type: field<string>("type"),
+        name: field<string>("name"),
+        dimensions: { width: field<number>("width"), height: field<number>("height") },
+    };
+}
 /** `like`, comparing lowercased. */
 export const ilike = pattern("ilike");
+/** Search a string with a literal RE2 pattern. Anchor with ^ and $ for a full match. */
+export function matches<S extends ExprScope, I>(
+    value: Expr<string | Nullish, S, I>,
+    pattern: string
+): Expr<boolean, S, I> {
+    return expr(IRExpression.matches({ left: irOf(value), right: lower(pattern) }), value);
+}
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E
 ): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>
-    expr(o.Expression.concat({ expressions: values.map(lower) }), ...values);
+    expr(IRExpression.concat({ expressions: values.map(lower) }), ...values);
 /** The first present value. */
 export const coalesce = <
     T,
@@ -224,11 +273,22 @@ export const coalesce = <
     value: Expr<T, S, I>,
     ...fallbacks: E
 ): Expr<T, S | ScopeOf<E[number]>, I | InputsOf<E[number]>> =>
-    expr(o.Expression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
+    expr(IRExpression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
+type Converted<A, B> = B | (Extract<A, Nullish> extends never ? never : undefined);
+/** Standard scalar conversions are strict. */
+export const cast = <
+    T extends CastTarget,
+    A extends CastSource<NoInfer<T>> | Nullish,
+    S extends ExprScope,
+    I,
+>(
+    value: Expr<A, S, I>,
+    target: T
+): Expr<Converted<A, Scalar[T]>, S, I> => expr(IRExpression.cast({ expression: irOf(value), target }), value);
 /** Elements in a list or code units in a string. */
 export const length = <S extends ExprScope = never, I = never>(
     value: Expr<string | readonly unknown[] | Nullish, S, I>
-): Expr<number | undefined, S, I> => expr(o.Expression.length({ expression: irOf(value) }), value);
+): Expr<number | undefined, S, I> => expr(IRExpression.length({ expression: irOf(value) }), value);
 type ValueOf<V> = V extends Expr<infer T, ExprScope, unknown> ? T : V;
 type CaseBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: unknown };
 type CaseElse = { readonly else: unknown };
@@ -240,7 +300,7 @@ type CaseValue<A> = A extends readonly [...infer B extends readonly CaseBranch[]
       : never;
 type CaseOperands<P> = P extends CaseBranch ? P["when"] | P["then"] : P extends CaseElse ? P["else"] : never;
 /** Splits case arguments into their branches and the trailing `{ else }`, checking the order. */
-const caseArgs = <B extends { readonly when: unknown }, E extends { readonly else: unknown }>(
+export const caseArgs = <B extends { readonly when: unknown }, E extends { readonly else: unknown }>(
     args: readonly (B | E)[],
     name: string
 ): { readonly branches: readonly B[]; readonly otherwise?: E } => {
@@ -269,7 +329,7 @@ export const caseWhen = <const A extends CaseArgs>(
 ): Expr<CaseValue<A>, ScopeOf<CaseOperands<A[number]>>, InputsOf<CaseOperands<A[number]>>> => {
     const { branches, otherwise } = caseArgs<CaseBranch, CaseElse>(args, "caseWhen");
     return expr(
-        o.Expression.case({
+        IRExpression.case({
             branches: branches.map((branch) => ({
                 condition: lower(branch.when),
                 result: lower(branch.then),
@@ -280,23 +340,176 @@ export const caseWhen = <const A extends CaseArgs>(
         otherwise?.else
     );
 };
-/** A literal value, for when a plain value would be ambiguous. */
-export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal({ value }));
+/** A constant for this invocation. Its type is fixed by the enclosing ontology. */
+export const user = <T extends string | number | undefined = string | number | undefined>(): Expr<T> =>
+    expr(IRExpression.user());
+export const now = (): Expr<timestamp> => expr(IRExpression.now());
+
+/** Issue a fresh approval for the deployment's bound slot when the action commits. */
+export function deriveEgress<const N extends string>(slot: N): Expr<EgressReference<N>> {
+    if (!validEgressSlot(slot)) throw new TypeError("Expected an egress binding name.");
+    return expr(IRExpression.deriveEgress(slot));
+}
+
+type ParametersOfInstance<P> = P extends { readonly parameters: infer F }
+    ? F
+    : P extends { readonly upstream: string; readonly bindings: { readonly upstream: infer U } }
+      ? ParametersOfInstance<U>
+      : {};
+type InstanceArgument<V> = V extends { readonly ir: { readonly kind: "egressReference" } }
+    ? EgressReference
+    : V extends Value
+      ? V["Type"]
+      : never;
+type InstanceArguments<P> = ProvidedInputs<{
+    [K in keyof ParametersOfInstance<P>]: AnyOperand<InstanceArgument<ParametersOfInstance<P>[K]>>;
+}>;
+/** Allocate from a schema or a provider in an action. Only the provider
+ * describes typed instance inputs. The program carries the inputs and
+ * target ID. Opening the reference starts the deployed implementation. */
+export function createOntology<
+    const Id extends string,
+    Model extends OntologyDefinition = OntologyDefinition,
+>(target: OntologyIR & { readonly id?: Id; readonly Type?: Model }): Expr<OntologyReference<Id, Model>>;
+export function createOntology<
+    const P extends { readonly ontology: OntologyIR },
+    const A extends InstanceArguments<P>,
+>(
+    provider: P,
+    ...args: keyof InstanceArguments<P> extends never
+        ? []
+        : [inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<P>>, never>]
+): Expr<
+    OntologyReference<
+        P["ontology"]["id"] & string,
+        P["ontology"] extends { readonly Type: infer O extends OntologyDefinition } ? O : OntologyDefinition
+    >
+>;
+export function createOntology(
+    target: OntologyIR | { readonly ontology: OntologyIR },
+    inputs?: Readonly<Record<string, unknown>>
+): Expr<OntologyReference> {
+    if (!target || typeof target !== "object")
+        throw new TypeError("Expected an ontology schema or provider.");
+    if ("signature" in target || exprIr in target) throw new TypeError("Select a module with instantiate().");
+    const provider = "ontology" in target;
+    if (inputs && !provider) throw new TypeError("Instance inputs require an ontology provider.");
+    return allocate(referenceTarget(provider ? target.ontology : target), inputs);
+}
+function allocate(
+    ontology: string,
+    inputs?: Readonly<Record<string, unknown>>,
+    group?: object
+): Expr<OntologyReference> {
+    const instruction = IRExpression.createOntology({
+        ontology,
+        ...(inputs && {
+            inputs: IRExpression.struct({
+                fields: Object.entries(inputs).map(([name, value]) => ({ name, value: lower(value) })),
+            }),
+        }),
+    });
+    if (group) allocations.set(instruction, group);
+    return expr(instruction, ...Object.values(inputs ?? {}));
+}
+
+type OutputReference<O extends string | OntologyIR> = Expr<
+    OntologyReference<
+        O extends OntologyIR ? O["id"] & string : O & string,
+        O extends { readonly Type: infer D extends OntologyDefinition } ? D : OntologyDefinition
+    >
+>;
+type Instance<M extends TypedModuleSignature> = {
+    readonly [K in keyof M["exports"]]: OutputReference<M["exports"][K]["target"]>;
+};
+
+/** A pin chooses a release. One invocation creates an instance whose named
+ * outputs are ordinary ontology references. Only used outputs are allocated. */
+export function instantiate<const M extends TypedModuleSignature, const A extends InstanceArguments<M>>(
+    provider: Expr<ModuleReference<M>, "row">,
+    ...args: keyof InstanceArguments<M> extends never
+        ? []
+        : [inputs: A & Record<Exclude<keyof A, keyof InstanceArguments<M>>, never>]
+): Instance<M> {
+    const signature = declarationOf(provider)?.module;
+    if (!signature) throw new TypeError("Expected a module reference field.");
+    const inputs = args[0] ?? {};
+    const group = {};
+    return Object.fromEntries(
+        Object.entries(signature.exports).map(([name, output]) => {
+            const id = referenceTarget(output.target);
+            const key = moduleInput(id);
+            if (Object.hasOwn(inputs, key)) throw new TypeError("Conflicting module input.");
+            return [name, allocate(id, { ...inputs, [key]: provider }, group)];
+        })
+    ) as Instance<M>;
+}
+
+// Authoring identity must survive serialization, while compiling the same
+// program twice must yield identical release bytes. Number only allocations
+// actually used, in first-use order within the enclosing atomic program.
+const allocations = new WeakMap<object, object>();
+export function numberInstances<T>(tree: T): T {
+    const instances = new Map<object, number>();
+    function visit(node: unknown): unknown {
+        if (!node || typeof node !== "object" || ("kind" in node && node.kind === "literal")) return node;
+        const group = allocations.get(node);
+        if (group) {
+            if (!instances.has(group)) instances.set(group, instances.size);
+            const { value } = node as Extract<Expression, { kind: "createOntology" }>;
+            return IRExpression.createOntology({
+                ...(visit(value) as typeof value),
+                instance: instances.get(group)!,
+            });
+        }
+        let result = node;
+        for (const [name, child] of Object.entries(node)) {
+            const next = visit(child);
+            if (next === child) continue;
+            if (result === node) result = Array.isArray(node) ? [...node] : { ...node };
+            Reflect.set(result, name, next);
+        }
+        return result;
+    }
+    return visit(tree) as T;
+}
+/** The expression describes an allocation. Only the committing action issues the handle. */
+export const subscribe = (
+    definition: import("../subscriptions.js").SubscriptionDefinition | Expr<unknown, "row">
+): Expr<import("../utils/values.js").Subscription, "row"> =>
+    expr(IRExpression.subscribe(lower(definition)), definition);
+export const uuid = (): Expr<string> => expr(IRExpression.uuid());
+export const literal = <const T>(value: T): Expr<T> => expr(IRExpression.literal({ value }));
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
  * type requires the value. Declared with `query({ inputs })`.
  */
-const input = <const Name extends string, const Type extends ConstTypeDef>(
-    name: Name,
-    type: Type
-): Expr<InferType<MutableDeep<Type>>, never, { readonly [K in Name]: InferType<MutableDeep<Type>> }> =>
+type InputSpec = Value | FieldDef["type"];
+const input = (name: string, spec: InputSpec): Expr<unknown> =>
     new TypedExpr(
-        o.Expression.inputReference({ name }),
-        new Map([[name, { name, displayName: name, type: type as FieldDef["type"] }]])
-    ) as never;
+        IRExpression.inputReference(name),
+        new Map([[name, { name, displayName: name, type: "ir" in spec ? spec.ir : spec }]])
+    );
 
-type InputValue<Type> = InferType<MutableDeep<Type>>;
+// Raw scalar inputs can still be declared by tag. For composite inputs
+// the schema builder carries the type, including nested named values.
+type ScalarValue<T> = T extends { kind: "string" }
+    ? string
+    : T extends { kind: "integer" | "float" | "double" }
+      ? number
+      : T extends { kind: "boolean" }
+        ? boolean
+        : T extends { kind: "date" }
+          ? date
+          : T extends { kind: "timestamp" }
+            ? timestamp
+            : unknown;
+type InputValue<T> = T extends Value
+    ? T["Type"]
+    : T extends { kind: "optional"; value: { type: infer U } }
+      ? ScalarValue<U> | undefined
+      : ScalarValue<T>;
 /** Declared inputs as references, readable in any query built from their `from`. */
 type InputRefs<Types> = {
     readonly [K in keyof Types & string]: Expr<
@@ -327,7 +540,7 @@ export const timeBucket = <
     }
 ): Expr<T, S | ScopeOf<Z> | ScopeOf<R>, I | InputsOf<Z> | InputsOf<R>> =>
     expr(
-        o.Expression.timeBucket({
+        IRExpression.timeBucket({
             expression: irOf(value),
             unit: options.unit,
             ...(options.step !== undefined ? { step: options.step } : {}),
@@ -339,7 +552,7 @@ export const timeBucket = <
         options.origin
     );
 
-type ElementOf<L> =
+export type ElementOf<L> =
     L extends Expr<infer List, ExprScope, unknown>
         ? NonNullable<List> extends readonly (infer E)[]
             ? E
@@ -369,7 +582,7 @@ export const map = <
 > => {
     const [binding, list] = single(source, "map");
     const value = body({ [binding]: refOf(local(binding)) } as never);
-    return expr(o.Expression.map({ source: irOf(list), binding, body: irOf(value) }), list, value);
+    return expr(IRExpression.map({ source: irOf(list), binding, body: irOf(value) }), list, value);
 };
 
 // Aggregates: they read rows and produce a group's value.
@@ -393,10 +606,10 @@ export function count(
 ): Expr<number, "group", unknown> {
     if (!isExpr(value)) {
         const rows = value as Where<RowFilter> | undefined;
-        return expr(o.Expression.count({ ...filter(rows) }), rows?.where);
+        return expr(IRExpression.count({ ...filter(rows) }), rows?.where);
     }
     return expr(
-        o.Expression.count({
+        IRExpression.count({
             expression: value[exprIr],
             ...(options?.distinct ? { distinct: true } : {}),
             ...filter(options),
@@ -411,14 +624,14 @@ const numeric =
         value: V,
         options?: Where<W>
     ): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
-        expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
+        expr(IRExpression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 const ordered =
     (kind: "min" | "max") =>
     <T, I = never, const W extends RowFilter = never>(
         value: Expr<T, "row", I>,
         options?: Where<W>
     ): Expr<NonNullable<T> | undefined, "group", I | InputsOf<W>> =>
-        expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
+        expr(IRExpression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 export const sum = numeric("sum");
 export const avg = numeric("avg");
 export const min = ordered("min");
@@ -433,7 +646,7 @@ export const percentile = <
     options?: Where<W>
 ): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
     expr(
-        o.Expression.percentile({ expression: irOf(value), fraction, ...filter(options) }),
+        IRExpression.percentile({ expression: irOf(value), fraction, ...filter(options) }),
         value,
         options?.where
     );
@@ -448,7 +661,7 @@ export interface Related<N extends string> {
 type LinksOf<R> = R extends {
     readonly [rowOf]?: { readonly ontology: infer O; readonly objectType: infer N };
 }
-    ? O extends { links?: infer L }
+    ? O extends { linkTypes?: infer L }
         ? N extends keyof NonNullable<L>
             ? NonNullable<L>[N]
             : never
@@ -489,6 +702,7 @@ const isPlain = (value: unknown): boolean => {
     return tag === "Temporal.Instant" || tag === "Temporal.PlainDate";
 };
 type SelectionValue<S extends ExprScope> =
+    | ContentSelection<unknown>
     | Expr<unknown, S, unknown>
     | AnyTypedQuery
     | Plain
@@ -500,29 +714,50 @@ interface Selection<S extends ExprScope> {
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 /** One selected value's result. Distributes over a union, so a bad selection can't recurse into the IR. */
 type ValueResult<V> =
-    V extends Expr<infer T, ExprScope, unknown>
-        ? T
-        : V extends TypedQuery<infer R, unknown>
-          ? R
-          : V extends Plain | undefined
-            ? V
-            : ResultOf<V>;
+    V extends ContentSelection<infer C>
+        ? ValueResult<C>
+        : V extends Expr<infer T, ExprScope, unknown>
+          ? T
+          : V extends TypedQuery<infer R, unknown>
+            ? R
+            : V extends Plain | undefined
+              ? V
+              : ResultOf<V>;
 type ValueInputs<V> =
-    V extends Expr<unknown, ExprScope, unknown>
-        ? InputsOf<V>
-        : V extends TypedQuery<unknown, infer I>
-          ? I
-          : V extends Plain | undefined
-            ? never
-            : SelectionInputs<V>;
+    V extends ContentSelection<infer C>
+        ? ValueInputs<C>
+        : V extends Expr<unknown, ExprScope, unknown>
+          ? InputsOf<V>
+          : V extends TypedQuery<unknown, infer I>
+            ? I
+            : V extends Plain | undefined
+              ? never
+              : SelectionInputs<V>;
 type ValueScope<V> =
-    V extends Expr<unknown, ExprScope, unknown>
-        ? ScopeOf<V>
-        : V extends AnyTypedQuery | Plain | undefined
-          ? never
-          : SelectionScope<V>;
+    V extends ContentSelection<infer C>
+        ? ValueScope<C>
+        : V extends Expr<unknown, ExprScope, unknown>
+          ? ScopeOf<V>
+          : V extends AnyTypedQuery | Plain | undefined
+            ? never
+            : SelectionScope<V>;
 /** A selection's result. A selection with `selectCase` spreads is a union: one object per arm. */
 type ResultOf<Sel> = Sel extends unknown ? { -readonly [K in keyof Sel]: ValueResult<Sel[K]> } : never;
+/** Plain data passed to the component that declared this selection. */
+export type FragmentData<F extends (...args: never[]) => unknown> = ResultOf<ReturnType<F>>;
+type FragmentSelection = {
+    readonly [key: string]:
+        | Expr<unknown, "row", unknown>
+        | ContentSelection<unknown>
+        | Plain
+        | undefined
+        | FragmentSelection;
+};
+export type Fragment<
+    O extends OntologyDefinition,
+    N extends keyof O["objectTypes"] & string,
+    S extends FragmentSelection,
+> = (row: RowRef<O, N>) => S;
 /** The inputs a selection reads, from its expressions and its nested queries. */
 type SelectionInputs<Sel> = Sel extends unknown
     ? { [K in keyof Sel]-?: ValueInputs<Sel[K]> }[keyof Sel]
@@ -539,7 +774,17 @@ class SelectCase {
         readonly otherwise?: Record<string, unknown>
     ) {}
 }
-let selectCases = 0;
+const isSelectCase = queryBrand(SelectCase.prototype, "case");
+// Each spread needs a unique key, including when the spreads originate in
+// separate bundles. Only anonymous cases use symbols in a selection.
+const casesOf = (record: Record<string, unknown>) => {
+    const cases: SelectCase[] = [];
+    for (const key of Object.getOwnPropertySymbols(record)) {
+        const value: unknown = Object.getOwnPropertyDescriptor(record, key)?.value;
+        if (isSelectCase(value)) cases.push(value);
+    }
+    return cases;
+};
 type SelectBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: Selection<ExprScope> };
 type SelectElse = { readonly else: Selection<ExprScope> };
 type SelectArgs = readonly SelectBranch[] | readonly [...SelectBranch[], SelectElse];
@@ -585,14 +830,14 @@ type SelectOperands<P> = P extends SelectBranch ? P["when"] : never;
  * ```
  *
  * Its type is the arms' fields, as a union, so spreads combine like any object spread. At runtime
- * it is one hidden key, as TanStack DB spreads a row.
+ * each spread contributes a unique symbol. Cases compile in spread order after named fields.
  */
 export const selectCase = <const A extends SelectArgs>(
     ...args: A
 ): SelectArms<A, ScopeOf<SelectOperands<A[number]>>, InputsOf<SelectOperands<A[number]>>> => {
     const { branches, otherwise } = caseArgs<SelectBranch, SelectElse>(args, "selectCase");
     return {
-        [`~selectCase${++selectCases}`]: new SelectCase(
+        [Symbol("selectCase")]: new SelectCase(
             branches.map((branch) => [branch.when, branch.then] as const),
             otherwise?.else
         ),
@@ -631,6 +876,7 @@ export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
     : { -readonly [K in keyof Intersection<InputUnion<Q>>]: Intersection<InputUnion<Q>>[K] };
 
 type Callback<Result> = (refs: never) => Result;
+type Aliases = ReadonlyMap<string, QuerySource | undefined>;
 interface State {
     readonly alias: string;
     readonly source: QuerySource;
@@ -642,19 +888,77 @@ interface State {
     }[];
     readonly limit?: number;
     readonly offset?: number;
+    readonly after?: { readonly values: readonly unknown[]; readonly key: string | number };
+    readonly afterRow?: () => Record<string, unknown>;
     readonly groupBy?: { readonly keys: Callback<Record<string, Expr<unknown, "row">>> };
     readonly approximate?: boolean;
-    readonly inputs: Readonly<Record<string, ConstTypeDef>>;
+    readonly inputs: Readonly<Record<string, InputSpec>>;
 }
 interface Compiled {
     readonly query: Query;
     readonly inputs: Map<string, FieldDef>;
 }
 
+// A query built outside an SDK has no runtime primary-key information.
+// Lower a row to a cursor only where a definition is available. The rest
+// of the row (potentially a large object) never becomes part of the IR.
+type Definitions = Readonly<Record<string, OntologyIR>>;
+const rowCursor = (
+    state: State,
+    row: Record<string, unknown>,
+    orderBy: QueryOrder[],
+    scope: Aliases,
+    ir?: OntologyIR,
+    sources?: Definitions
+) => {
+    if (!ir)
+        throw new TypeError(
+            "Pass { ir } to compileQuery for after(row), or provide afterCursor({ values, key })."
+        );
+    const parents = new Map<string, ObjectQuerySource>();
+    if (state.source.related)
+        for (const [binding, source] of scope)
+            if (source)
+                parents.set(binding, resolveQuerySource(ir, { binding, source }, parents, sources).source);
+    const { objectType: type, ontology } = resolveQuerySource(
+        ir,
+        { binding: state.alias, source: state.source },
+        parents,
+        sources
+    ).source;
+    const schema = ontology ? sources?.[ontology] : ir;
+    const primaryKey = schema?.objectTypes.find((object) => object.name === type)?.primaryKey;
+    const key = primaryKey !== undefined && Object.hasOwn(row, primaryKey) ? row[primaryKey] : undefined;
+    if (typeof key !== "string" && !(typeof key === "number" && Number.isFinite(key)))
+        throw new TypeError(
+            "after(row) requires a whole " +
+                type +
+                " row with its primary key. Use afterCursor for a projected result."
+        );
+    const values = orderBy.map(({ expression }) => {
+        if (
+            expression.kind !== "getAt" ||
+            expression.value.source.kind !== "localReference" ||
+            expression.value.source.value.name !== state.alias
+        )
+            throw new TypeError("Use afterCursor({ values, key }) for computed orders.");
+        let current: unknown = row;
+        for (const name of expression.value.path)
+            current =
+                current !== null && typeof current === "object" && Object.hasOwn(current, name)
+                    ? Reflect.get(current, name)
+                    : undefined;
+        return current;
+    });
+    return { key, values };
+};
+
 const compile = (
     state: State,
     select: Callback<Selection<ExprScope>>,
-    scope: ReadonlySet<string>
+    scope: Aliases,
+    ir?: OntologyIR,
+    sources?: Definitions
 ): Compiled => {
     const { alias } = state;
     // The IR binds a group by name; typed queries read its keys by their own names instead.
@@ -691,7 +995,7 @@ const compile = (
                   ...Object.fromEntries(
                       (keys ?? []).map(({ name }) => [
                           name,
-                          refOf(o.Expression.getAt({ source: local(group), path: [name] })),
+                          refOf(IRExpression.getAt({ source: local(group), path: [name] })),
                       ])
                   ),
                   ...env,
@@ -704,16 +1008,28 @@ const compile = (
         ...(order.direction ? { direction: order.direction } : {}),
         ...(order.nulls ? { nulls: order.nulls } : {}),
     }));
+    const after = state.afterRow
+        ? rowCursor(state, state.afterRow(), orderBy, scope, ir, sources)
+        : state.after;
+    if (after) {
+        if (group) throw new TypeError("Cursor windows require source rows, before grouping.");
+        if (state.offset !== undefined) throw new TypeError("Cursor and offset windows cannot be combined.");
+        if (after.values.length !== orderBy.length)
+            throw new TypeError("Supply one cursor value per orderBy, in declaration order.");
+    }
     const page = {
+        ...(after && { after: { values: [...after.values], key: after.key } }),
         ...(state.limit !== undefined ? { limit: state.limit } : {}),
         ...(state.offset !== undefined ? { offset: state.offset } : {}),
     };
-    const select$ = selections(select(refs), new Set([...scope, alias, ...(group ? [group] : [])]), inputs);
+    const nested = new Map(scope).set(alias, state.source);
+    if (group) nested.set(group, undefined);
+    const select$ = selections(select(refs), nested, inputs, ir, sources);
     return {
         query: {
             from: { source: state.source, binding: alias },
             ...(where.length
-                ? { where: where.length === 1 ? where[0]! : o.Expression.and({ expressions: where }) }
+                ? { where: where.length === 1 ? where[0]! : IRExpression.and({ expressions: where }) }
                 : {}),
             ...(keys && group ? { groupBy: { binding: group, keys } } : {}),
             ...(state.approximate ? { accuracy: "approximate" as const } : {}),
@@ -725,54 +1041,106 @@ const compile = (
     };
 };
 /** A plain object in a selection is a struct of its values. */
-const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): Expression => {
-    return o.Expression.struct({
+const struct = (
+    value: Record<string, unknown>,
+    inputs: Map<string, FieldDef>
+): import("../records.js").RecordExpression => {
+    if (casesOf(value).length) throw new Error("selectCase goes in a query's selection, not in a struct.");
+    return IRExpression.struct({
         fields: Object.entries(value).map(([name, field]) => {
-            if (field instanceof Builder)
+            if (isBuilder(field))
                 throw new Error("A struct field cannot be a query; select the query itself.");
-            if (field instanceof SelectCase)
-                throw new Error("selectCase goes in a query's selection, not in a struct.");
-            if (isPlain(field)) return { name, value: o.Expression.literal({ value: field }) };
+            if (isContentSelection(field))
+                throw new Error("ensureContent must be a terminal query selection.");
+            if (isPlain(field) || Array.isArray(field))
+                return { name, value: IRExpression.literal({ value: field }) };
             if (!isExpr(field)) return { name, value: struct(field as Record<string, unknown>, inputs) };
             for (const [input, definition] of field[exprInputs]) mergeInput(inputs, input, definition);
             return { name, value: field[exprIr] };
         }),
     });
 };
+/** References shared by closed projections and action programs. */
+export function inputReferences<Row>(
+    names: readonly string[],
+    declarations?: Record<string, Value>
+): Ref<Row> {
+    const fields = names.map((name) => ({ name, value: IRExpression.inputReference(name) }));
+    const row = new TypedExpr(IRExpression.struct({ fields }), new Map());
+    for (const { name, value } of fields)
+        Object.defineProperty(row, name, { value: refOf(value, declarations?.[name]), enumerable: true });
+    return row as unknown as Ref<Row>;
+}
+/** Compile a query fragment against a closed record of named inputs.
+ * Properties are enumerable so a spread can carry unchanged fields. */
+export function projectRecord<Row>(
+    fields: readonly { readonly name: string }[],
+    select: (row: Ref<Row>) => Record<string, unknown>
+) {
+    const row = inputReferences<Row>(fields.map((f) => f.name));
+    const selection = select(row);
+    // A complete action input is already a closed struct. Keep its named
+    // assignments intact, while still rejecting scalar and open expressions.
+    const inputs = inputsOf(selection);
+    const projection = isExpr(selection) ? selection[exprIr] : struct(selection, inputs);
+    if (projection.kind !== "struct") throw new Error("Select a record of fields.");
+    if (inputs.size) throw new Error("A record projection cannot require external query inputs.");
+    return projection;
+}
 const selections = (
     selection: Record<string, unknown>,
-    scope: ReadonlySet<string>,
-    inputs: Map<string, FieldDef>
-): QuerySelection[] =>
-    Object.entries(selection).map(([name, value]) => {
-        if (value instanceof Builder) {
-            const compiled = value.compile(scope);
+    scope: Aliases,
+    inputs: Map<string, FieldDef>,
+    ir?: OntologyIR,
+    sources?: Definitions
+): QuerySelection[] => {
+    const fields = Object.entries(selection).map(([name, value]): QuerySelection => {
+        if (isBuilder(value)) {
+            const compiled = value.compile(scope, ir, sources);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
-            return o.QuerySelection.sub({
+            return IRQuerySelection.sub({
                 name,
                 query: compiled.query,
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
-        if (value instanceof SelectCase)
-            return o.QuerySelection.selectCase({
-                branches: value.branches.map(([condition, select]) => {
-                    for (const [input, definition] of inputsOf(condition))
-                        mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs) };
-                }),
-                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs) } : {}),
-            });
+        if (isContentSelection(value)) {
+            const file = value.value;
+            if (!isExpr(file))
+                return IRQuerySelection.field({
+                    name,
+                    ensureContent: true,
+                    expression: struct(file, inputs),
+                });
+            for (const [input, definition] of file[exprInputs]) mergeInput(inputs, input, definition);
+            return IRQuerySelection.field({ name, ensureContent: true, expression: file[exprIr] });
+        }
         if (isPlain(value))
-            return o.QuerySelection.field({ name, expression: o.Expression.literal({ value }) });
+            return IRQuerySelection.field({ name, expression: IRExpression.literal({ value }) });
         if (!isExpr(value))
-            return o.QuerySelection.field({
+            return IRQuerySelection.field({
                 name,
                 expression: struct(value as Record<string, unknown>, inputs),
             });
         for (const [input, definition] of value[exprInputs]) mergeInput(inputs, input, definition);
-        return o.QuerySelection.field({ name, expression: value[exprIr] });
+        return IRQuerySelection.field({ name, expression: value[exprIr] });
     });
+    for (const value of casesOf(selection))
+        fields.push(
+            IRQuerySelection.selectCase({
+                branches: value.branches.map(([condition, select]) => {
+                    for (const [input, definition] of inputsOf(condition))
+                        mergeInput(inputs, input, definition);
+                    return {
+                        condition: lower(condition),
+                        select: selections(select, scope, inputs, ir, sources),
+                    };
+                }),
+                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs, ir, sources) } : {}),
+            })
+        );
+    return fields;
+};
 
 /**
  * What every callback reads next to its rows: the declared inputs and the session's context. The
@@ -814,19 +1182,30 @@ export interface From<
     N extends string,
     I = never,
     E = QueryEnv<O>,
-> extends TypedQuery<Rows<O["objectTypes"][N], "many", false>, I> {
+    Order extends readonly unknown[] = readonly [],
+> extends TypedQuery<Rows<O["objectTypes"][N]["properties"], "many", false>, I> {
     /** At most one whole object: the first. */
-    first(): Selected<O["objectTypes"][N], "one", false, I>;
+    first(): Selected<O["objectTypes"][N]["properties"], "one", false, I>;
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
         predicate: (refs: RowRefs<O, A, N, E>) => P
-    ): From<O, A, N, I | InputsOf<P>, E>;
+    ): From<O, A, N, I | InputsOf<P>, E, Order>;
     orderBy<const B extends Expr<unknown, "row", unknown>>(
         by: (refs: RowRefs<O, A, N, E>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): From<O, A, N, I | InputsOf<B>, E>;
-    limit(limit: number): From<O, A, N, I, E>;
-    offset(offset: number): From<O, A, N, I, E>;
+    ): From<O, A, N, I | InputsOf<B>, E, readonly [...Order, ValueOf<B>]>;
+    limit(limit: number): From<O, A, N, I, E, Order>;
+    offset(offset: number): From<O, A, N, I, E, Order>;
+    /** Continue after a whole source row. The SDK extracts the primary key and
+     * the ordered properties, including nested fields, using the ontology definition. */
+    after(row: O["objectTypes"][N]["properties"]): From<O, A, N, I, E, Order>;
+    /** For computed orders or projected rows. Supply one value per orderBy in declaration
+     * order and the source primary key to break ties. Use a larger limit instead
+     * when an expanding list should keep the earlier rows in view. */
+    afterCursor(cursor: {
+        readonly values: Order;
+        readonly key: string | number;
+    }): From<O, A, N, I, E, Order>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
@@ -918,6 +1297,13 @@ class Builder {
     limit(limit: number) {
         return this.with({ limit });
     }
+    after(row: Record<string, unknown>) {
+        const saved = { ...row };
+        return this.with({ after: undefined, afterRow: () => saved });
+    }
+    afterCursor(cursor: NonNullable<State["after"]>) {
+        return this.with({ afterRow: undefined, after: { values: [...cursor.values], key: cursor.key } });
+    }
     offset(offset: number) {
         return this.with({ offset });
     }
@@ -940,26 +1326,72 @@ class Builder {
             this.cardinality === "many" ? "one" : this.cardinality
         );
     }
-    compile(scope: ReadonlySet<string> = new Set()): Compiled {
+    compile(scope: Aliases = new Map(), ir?: OntologyIR, sources?: Definitions): Compiled {
         if (!this.selection && this.state.groupBy)
             throw new Error("A grouped query selects what it returns: call select after groupBy.");
         // Without a selection, each row is the whole object, selected under one hidden name.
         const alias = this.state.alias;
         const whole = (refs: never) => ({ [wholeRow]: (refs as Record<string, unknown>)[alias] });
-        return compile(this.state, (this.selection ?? whole) as Callback<Selection<ExprScope>>, scope);
+        return compile(
+            this.state,
+            (this.selection ?? whole) as Callback<Selection<ExprScope>>,
+            scope,
+            ir,
+            sources
+        );
     }
     get ir(): Query {
         return this.compile().query;
     }
 }
 
+const isBuilder = queryBrand(Builder.prototype, "builder");
+
+/**
+ * True when the inner query has at least one row. Its filters can refer to the
+ * enclosing row. Pass a query before selecting or grouping its results.
+ *
+ * ```ts
+ * query.from({ task: "Task" }).where(({ task }) =>
+ *     exists(
+ *         query
+ *             .from({ project: related(task, "project") })
+ *             .where(({ project }) => eq(project.region, "West"))
+ *     )
+ * );
+ * ```
+ *
+ * The planner chooses which side of a link to read first. `flip: true` reads the
+ * related rows first and `flip: false` reads the enclosing rows first. Neither
+ * changes the result.
+ */
+export const exists = <
+    O extends OntologyDefinition,
+    A extends string,
+    N extends string,
+    I,
+    E,
+    Order extends readonly unknown[],
+>(
+    rows: From<O, A, N, I, E, Order>,
+    options: { readonly flip?: boolean } = {}
+): Expr<boolean, "row", I> => {
+    if (!isBuilder(rows) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")
+        throw new TypeError("Pass a row query to exists before selecting or grouping results.");
+    // An empty projection keeps the same predicate valid for entity reads such as pins.
+    const builder: Builder = rows;
+    const { query, inputs } = builder.select(() => ({})).compile();
+    const flip = options.flip === undefined ? {} : { flip: options.flip };
+    return new TypedExpr(IRExpression.exists({ query, ...flip }), inputs) as never;
+};
+
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */
 export const isTypedQuery = (value: unknown): value is AnyTypedQuery | Record<string, AnyTypedQuery> =>
-    value instanceof Builder ||
+    isBuilder(value) ||
     (typeof value === "object" &&
         value !== null &&
         Object.values(value).length > 0 &&
-        Object.values(value).every((query) => query instanceof Builder));
+        Object.values(value).every(isBuilder));
 
 /** The hidden name an unselected query selects its whole row under; unwrapping removes it. */
 const wholeRow = "~row";
@@ -1018,14 +1450,24 @@ export const compileQuery = (
          * object; a policy grant exposes only its primary key.
          */
         readonly entityMode?: boolean;
+        /** Resolve after(row) against the actual primary key. The SDK supplies this. */
+        readonly ir?: OntologyIR;
+        /** Primary keys for after(row) in named sources. */
+        readonly sources?: Definitions;
     }
-): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
-    const single = query instanceof Builder;
+): {
+    readonly document: QueryDocument;
+    readonly single: boolean;
+    readonly unwrap: (result: Record<string, unknown>) => unknown;
+} => {
+    const single = isBuilder(query);
     const inputs = new Map<string, FieldDef>();
     const compiled = selections(
         (single ? { [resultName]: query } : query) as Record<string, unknown>,
-        new Set(),
-        inputs
+        new Map(),
+        inputs,
+        options?.ir,
+        options?.sources
     );
     const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
     // Rows only need unwrapping when some query in the document is unselected.
@@ -1033,6 +1475,7 @@ export const compileQuery = (
         ? unwrapRows
         : (value: unknown) => value;
     return {
+        single,
         document: { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select },
         unwrap: single ? (result) => unwrap(result[resultName]) : (result) => unwrap(result),
     };
@@ -1059,7 +1502,9 @@ const contextRefs = new Proxy(
     {},
     {
         get: (_, key) =>
-            typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
+            typeof key === "string"
+                ? refOf(key === "user" ? IRExpression.user() : IRExpression.contextReference({ name: key }))
+                : undefined,
     }
 );
 const reserved: ReadonlySet<string> = new Set<Reserved>(["$inputs", "$context"]);
@@ -1085,19 +1530,29 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
  * that every query from it requires. Codegen exports one as `query`.
  */
 export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O> {
+    readonly user: NonNullable<O["context"]>["user"] extends string | number | undefined
+        ? () => Expr<NonNullable<O["context"]>["user"]>
+        : never;
+    /** A reusable row projection. Call it inside select (or another fragment).
+     * It compiles to ordinary fields of the enclosing query, with no independent
+     * subscription, registration or runtime object to dereference. */
+    fragment<const N extends keyof O["objectTypes"] & string, const S extends FragmentSelection>(
+        objectType: N,
+        select: (row: RowRef<O, NoInfer<N>>) => S
+    ): Fragment<O, N, S>;
     /**
      * Declares inputs: values supplied when a query runs. Callbacks read them as `$inputs`, next to
      * the rows, and every query from the returned `from` requires them all, read or not:
      *
      * ```ts
-     * const tasks = query({ inputs: { projectId: o.string({}) } })
+     * const tasks = query({ inputs: { projectId: string() } })
      *     .from({ task: "Task" })
      *     .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId))
      *     .select(({ task }) => ({ id: task.id }));
      * await ontology.query(tasks, { inputs: { projectId } });
      * ```
      */
-    <const Types extends Record<string, ConstTypeDef>>(options: {
+    <const Types extends Record<string, InputSpec>>(options: {
         readonly inputs: Types;
     }): QueryStart<O, DeclaredInputs<Types>, QueryEnv<O, Types>>;
 }
@@ -1117,7 +1572,9 @@ export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O
  * // rows: { status: string | undefined; count: number }[]
  * ```
  */
-export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
+export function queryBuilder<O extends OntologyDefinition>(ontology?: string): QueryBuilder<O> {
+    if (ontology !== undefined && (!ontology.trim() || ontology !== ontology.trim()))
+        throw new TypeError("Choose a non-empty name for the query source.");
     const from =
         (inputs: State["inputs"]): QueryStart<O, unknown, unknown>["from"] =>
         (sources) => {
@@ -1125,7 +1582,10 @@ export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
             if (reserved.has(alias)) throw new Error(`A row can't be named ${JSON.stringify(alias)}.`);
             return new Builder({
                 alias,
-                source: typeof source === "string" ? { objectType: source } : { related: source.related },
+                source:
+                    typeof source === "string"
+                        ? { ...(ontology && { ontology }), objectType: source }
+                        : { related: source.related },
                 where: [],
                 orderBy: [],
                 inputs,
@@ -1133,6 +1593,6 @@ export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
         };
     return Object.assign(
         (options: { readonly inputs: State["inputs"] }) => ({ from: from(options.inputs) }),
-        { from: from({}) }
+        { from: from({}), user, fragment: (_type: string, select: unknown) => select }
     ) as never;
 }

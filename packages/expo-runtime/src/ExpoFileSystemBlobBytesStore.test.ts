@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { makeOntologyServer } from "@party-stack/ontology-server";
+import { makeReplicaHost } from "@party-stack/ontology-host";
+import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import { byteChunkSize } from "@party-stack/ontology-storage/blobs";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { Runtime, Runtimes } from "@party-stack/runtime";
+import { Runtime, Platform } from "@party-stack/runtime";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ExpoFileSystemBlobBytesStore } from "./ExpoFileSystemBlobBytesStore.js";
@@ -155,7 +156,7 @@ describe("ExpoFileSystemBlobBytesStore", () => {
 
     it("creates an unnamed attachment again under the same ID", async () => {
         const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
-        const runtimes = Runtimes.layer(
+        const runtimes = Platform.layer(
             Layer.effect(
                 Runtime,
                 Effect.gen(function* () {
@@ -169,11 +170,9 @@ describe("ExpoFileSystemBlobBytesStore", () => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const server = yield* makeOntologyServer({
-                        replicas: {},
-                        routes: {
+                    const localReplicas = yield* makeReplicaHost({
+                        resolve: {
                             tasks: {
-                                kind: "replica",
                                 definition: { kind: "static", ir },
                                 backend: yield* ownedFixture({
                                     namespace: "tasks",
@@ -182,9 +181,11 @@ describe("ExpoFileSystemBlobBytesStore", () => {
                                     mutators: {},
                                 }),
                                 live: false,
-                                dangerouslyAllowInternalAccess: true,
                             },
                         },
+                    });
+                    const server = yield* makeOntologyServer({
+                        resolve: replicaResolver(localReplicas, { dangerouslyAllowInternalAccess: true }),
                     });
                     const client = yield* makeOntologyLocalClient(server);
                     const { attachments } = (yield* client.ontology("tasks")).operations;

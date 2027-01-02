@@ -1,9 +1,7 @@
-import { Table } from "@party-stack/ontology-storage/tables";
-import { createLocalCollection } from "@party-stack/ontology/tanstack";
+import { Table, field } from "@party-stack/ontology-storage/tables";
 import { byteSource } from "@party-stack/runtime";
 import { Runtime, RuntimePartition } from "@party-stack/runtime";
-import { createLiveQueryCollection, queryOnce } from "@tanstack/db";
-import { Effect, Exit, Layer, ManagedRuntime, Scope, Stream } from "effect";
+import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { layer } from "../src/WebRuntime.js";
 
 interface Item {
@@ -16,19 +14,8 @@ const app = ManagedRuntime.make(
     layer().pipe(Layer.provide(Layer.succeed(RuntimePartition)({ owner: "browser-test", namespace })))
 );
 const service = await app.runPromise(Runtime);
-const runtime = service;
-const collectionScope = Effect.runSync(Scope.make());
-const collection = createLocalCollection<Item, string>({
-    name: "items",
-    runtime,
-    scope: collectionScope,
-    getKey: (item) => item.id,
-});
-const query = createLiveQueryCollection((q) =>
-    q.from({ item: collection }).orderBy(({ item }) => item.score)
-);
-const subscription = query.subscribeChanges(() => {}, { includeInitialState: true });
-await queryOnce((q) => q.from({ item: query }));
+const table = Table.make<Item>({ name: "items", keyField: "id" });
+const tables = service.tables;
 Object.assign(window, {
     persistenceTest: {
         streamRecording: async (fail = false) => {
@@ -63,33 +50,25 @@ Object.assign(window, {
                 : undefined;
         },
         durable: async () => {
-            const service = await app.runPromise(Runtime);
-            const table = Table.make<Item>({
-                name: JSON.stringify(["local", runtime.owner, runtime.namespace, "items"]),
-            });
-            return {
-                keys: (await app.runPromise(service.tables.query(table))).map((row) => row.key),
-            };
+            return { keys: (await app.runPromise(tables.query(table))).map((row) => row.key) };
         },
-        rows: () => [...query.values()].map(({ id, title, score }) => ({ id, title, score })),
-        insert: async (item: Item) => {
-            await collection.insert(item).when("settled");
-        },
-        update: async (id: string, title: string) => {
-            await collection
-                .update(id, (draft) => {
-                    draft.title = title;
-                })
-                .when("settled");
-        },
-        remove: async (id: string) => {
-            await collection.delete(id).when("settled");
-        },
+        rows: async () =>
+            (await app.runPromise(tables.query(table, { orderBy: [{ field: field("score") }] }))).map(
+                (row) => row.value
+            ),
+        insert: (item: Item) => app.runPromise(tables.put(table, item.id, item)),
+        update: (id: string, title: string) =>
+            app.runPromise(
+                tables.withTransaction(
+                    Effect.gen(function* () {
+                        const item = yield* tables.get(table, id);
+                        if (!item) throw Error("Missing row " + id);
+                        yield* tables.put(table, id, { ...item, title });
+                    })
+                )
+            ),
+        remove: (id: string) => app.runPromise(tables.delete(table, id)),
         cleanup: async () => {
-            subscription.unsubscribe();
-            await query.cleanup();
-            await collection.cleanup();
-            await Effect.runPromise(Scope.close(collectionScope, Exit.void));
             await app.dispose();
         },
     },

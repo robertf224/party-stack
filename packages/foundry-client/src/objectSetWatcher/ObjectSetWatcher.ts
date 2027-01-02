@@ -54,6 +54,10 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
     const changes = yield* Queue.sliding<void>(1);
     const gate = yield* Semaphore.make(1);
     const shared = new Map<string, Shared>();
+    // Equivalent consumers join the same live entry. Once it is removed,
+    // old acknowledgements and frames cannot target its replacement.
+    let subscription = 0;
+    const active = new Map<string, Shared>();
     let session: Fiber.Fiber<void, never> | undefined;
     let closed = false;
     yield* Effect.addFinalizer(() =>
@@ -85,7 +89,7 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
     const publish = Effect.fnUntraced(function* (message: ObjectSetSubscriptionsMessage) {
         if (message.type === "state") {
             for (const update of message.updates) {
-                const target = shared.get(update.subscriptionId);
+                const target = active.get(update.subscriptionId);
                 if (!target) continue;
                 if (update.status === "error") target.disabled = true;
                 target.state = {
@@ -96,7 +100,7 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
                 yield* PubSub.publish(target.events, target.state);
             }
         } else {
-            const target = shared.get(message.subscriptionId);
+            const target = active.get(message.subscriptionId);
             if (target)
                 yield* PubSub.publish(
                     target.events,
@@ -135,13 +139,14 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
                                 if (!entry) {
                                     changed = true;
                                     entry = {
-                                        id: key,
+                                        id: String(++subscription),
                                         objectSet,
                                         consumers: 0,
                                         disabled: false,
                                         events: yield* PubSub.bounded<ObjectSetSubscriptionMessage>(256),
                                     };
                                     shared.set(key, entry);
+                                    active.set(entry.id, entry);
                                 }
                                 entry.consumers++;
                                 // Foundry rejected this object set. Joining consumers receive
@@ -156,6 +161,7 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
                                     entry.consumers--;
                                     if (!entry.consumers) {
                                         shared.delete(key);
+                                        active.delete(entry.id);
                                         yield* PubSub.shutdown(entry.events);
                                         yield* Queue.offer(changes, undefined);
                                     }

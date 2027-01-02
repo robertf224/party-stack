@@ -1,11 +1,11 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { type BackendQuery, readObjects, BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -22,12 +22,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
-    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [], logic: [] }],
+    actionTypes: [{ name: "increment", displayName: "Increment", parameters: [] }],
 };
 
 /** Actual DO SQL and the normal HTTP protocol; no speculative server or accepted-write outbox. */
@@ -54,13 +54,17 @@ export const runProxyScenario = Effect.fnUntraced(function* (
     }).pipe(Effect.provideService(Runtime, runtime));
     yield* runtime.scheduler.start;
     yield* upstream.storage.transaction((tx) => tx.put("Item", { id: "one", count: 0 }));
+    const execute: BackendQuery = (doc, settings) =>
+        Effect.suspend(() => {
+            if (settings?.coverage) loads++;
+            return upstream.execute(doc, settings);
+        });
     const backend = {
         ...upstream,
         // A cache must invalidate after its own writes even without source notifications.
         changes: undefined,
         refresh: () => ({ pollIntervalMs: false as const }),
-        loadSubset: (subset: Parameters<typeof upstream.loadSubset>[0]) =>
-            Effect.sync(() => loads++).pipe(Effect.andThen(upstream.loadSubset(subset))),
+        execute,
         applyAction: Effect.fnUntraced(function* (request: Parameters<typeof upstream.applyAction>[0]) {
             forwards++;
             const receipt = yield* upstream.applyAction(request);
@@ -125,18 +129,18 @@ export const runProxyScenario = Effect.fnUntraced(function* (
             const denied = yield* Effect.result(connect("wrong"));
             const client = yield* connect("test");
             const subset = objectSubset("Item");
-            yield* client.backend.loadSubset(subset);
-            yield* client.backend.loadSubset(subset);
+            yield* readObjects(client.backend, subset);
+            yield* readObjects(client.backend, subset);
             const initialLoads = loads;
             const request = { id: "increment-1", name: "increment", parameters: {} };
             const lost = yield* Effect.result(client.backend.applyAction(request));
             const forwardsBeforeRetry = forwards;
             const receipt = yield* client.backend.applyAction(request);
             const repeated = yield* client.backend.applyAction(request);
-            const snapshot = yield* client.backend.loadSubset(subset);
+            const snapshot = yield* readObjects(client.backend, subset);
             return {
                 denied: denied._tag === "Failure" && denied.failure.kind === "Unauthenticated",
-                committed: client.replication.kind === "committed",
+                committed: !client.backend.speculative,
                 initialLoads,
                 lostReplyUnknown: lost._tag === "Failure" && lost.failure.actionOutcome === "unknown",
                 forwardsBeforeRetry,
@@ -154,7 +158,7 @@ export const runProxyScenario = Effect.fnUntraced(function* (
                 ? yield* cache.collectGarbage({ minUnusedAgeMs: 0, maxCandidates: 10 })
                 : 0;
             const client = yield* connect("test");
-            const snapshot = yield* client.backend.loadSubset(objectSubset("Item"));
+            const snapshot = yield* readObjects(client.backend, objectSubset("Item"));
             return {
                 count: snapshot.rows[0]?.value.count,
                 pending: cache ? (yield* cache.outbox.entries).length : 0,

@@ -1,14 +1,18 @@
 import { it } from "@effect/vitest";
-import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectExecutor,
+    watchObjects,
+    BackendError,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Deferred, Effect, Fiber, Queue, Schema, Stream } from "effect";
 import { expect } from "vitest";
 import { makeReplica } from "./testing.js";
-import type { ConnectionLifecycle, ConnectionState } from "@party-stack/connect";
-import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
+import type { ConnectionLifecycle, ConnectionState, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { Query } from "@party-stack/ontology-storage";
 
 // Oracle: the source's own rows. Whatever mix of exact row changes, plain hints,
@@ -28,9 +32,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "value", displayName: "Value", type: o.integer({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "value", displayName: "Value", type: Type.integer({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
             ],
         },
     ],
@@ -38,8 +42,7 @@ const ir: OntologyIR = {
         {
             name: "increment",
             displayName: "Increment",
-            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
-            logic: [],
+            parameters: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         },
     ],
 };
@@ -183,7 +186,7 @@ const run = (
                 sourceId: "oracle-source",
                 supportsIdempotency: false,
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                execute: objectExecutor((request) =>
                     Effect.gen(function* () {
                         if (failReadBack && committedSinceFailure) {
                             failReadBack = false;
@@ -203,8 +206,9 @@ const run = (
                                 subset.query ?? {}
                             ),
                         }))
-                    ),
-                watchSubset: (request) =>
+                    )
+                ),
+                watch: watchObjects((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
@@ -214,7 +218,8 @@ const run = (
                             () => Effect.sync(() => watchers.delete(watch))
                         );
                         return Stream.fromQueue(events);
-                    }),
+                    })
+                ),
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         const id = String(request.parameters.id);

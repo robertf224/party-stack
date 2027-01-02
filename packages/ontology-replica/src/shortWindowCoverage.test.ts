@@ -1,10 +1,10 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, makeOntologyBackend, type SubsetWatchEvent } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Fiber, PubSub, Schema, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, PubSub, Schema, Scope, Stream } from "effect";
 import { expect } from "vitest";
 import { makeReplica } from "./testing.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
@@ -26,9 +26,9 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "group", displayName: "Group", type: o.string({}) },
-                { name: "rank", displayName: "Rank", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "group", displayName: "Group", type: Type.string({}) },
+                { name: "rank", displayName: "Rank", type: Type.integer({}) },
             ],
         },
     ],
@@ -38,13 +38,17 @@ const byRank = [{ field: field("rank"), direction: "asc" as const }];
 
 const fixture = (
     initial: readonly Item[],
-    options?: { readonly delay?: Effect.Effect<void>; readonly watch?: boolean }
+    options?: {
+        readonly delay?: Effect.Effect<void>;
+        readonly watch?: boolean;
+        readonly idleRetentionMs?: number;
+    }
 ) =>
     Effect.gen(function* () {
         const truth = new Map(initial.map((item) => [item.id, item]));
         const fetches: Query[] = [];
-        // What the watch reports: a hint that something it covers changed.
-        const hints = yield* PubSub.unbounded<void>();
+        // Broadcast hints or exact changes to every open watch.
+        const hints = yield* PubSub.unbounded<SubsetWatchEvent>();
         const backend = makeOntologyBackend({
             ir,
             name: "short-window",
@@ -52,13 +56,12 @@ const fixture = (
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            // A healthy watch that reports nothing: the data does not change.
             ...(options?.watch
                 ? {
-                      watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                      watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
                   }
                 : {}),
-            loadSubset: (request) =>
+            execute: objectExecutor((request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     fetches.push(subset.query ?? {});
@@ -69,16 +72,19 @@ const fixture = (
                     );
                     if (options?.delay) yield* options.delay;
                     return { complete: true, rows };
-                }),
+                })
+            ),
         });
+        const tables = yield* Memory.make();
         const replica = yield* makeReplica({
             namespace: "short-window",
             ir,
-            tables: yield* Memory.make(),
+            tables,
             backend,
             execute: () => Effect.void,
             // Windows are loaded exactly, so each test decides whether one is full or short.
             windowHeadroom: 0,
+            demand: { idleRetentionMs: options?.idleRetentionMs },
         });
         const read = (subset: CompiledSubset) =>
             Effect.gen(function* () {
@@ -91,7 +97,27 @@ const fixture = (
                 [...truth.values()].map((value) => ({ key: value.id, value })),
                 query
             ).map((row) => row.value);
-        return { truth, fetches, hints, replica, read, expected };
+        const insert = (id: string, rank: number) =>
+            Effect.gen(function* () {
+                const value = { id, rank, group: "a" };
+                truth.set(id, value);
+                yield* PubSub.publish(hints, { changes: [{ kind: "put", key: id, value }] });
+                yield* replica.statuses.pipe(
+                    Stream.mapEffect(() => replica.get("Item", id)),
+                    Stream.filter(Boolean),
+                    Stream.runHead
+                );
+            });
+        return {
+            insert,
+            truth,
+            fetches,
+            hints,
+            replica,
+            read,
+            expected,
+            covered: (s: CompiledSubset) => tables.read((tx) => replica.hasCoverage(tx, s)),
+        };
     });
 
 const items = (groups: string): Item[] =>
@@ -169,7 +195,15 @@ it.effect("a wider window over a watched full window fetches", () =>
             const { fetches, read, expected } = yield* fixture(items("aaaaa"), { watch: true });
             yield* read(window("a", 3));
             expect(yield* read(window("a", 10))).toEqual(expected(window("a", 10).query!));
-            expect(fetches).toHaveLength(2);
+            // The rows past the full window came back short. The watch may not have reported yet a row
+            // that moved out of them, so the wider window is read once more, whole.
+            expect(fetches.map(({ after, limit }) => [after?.key, limit])).toEqual([
+                [undefined, 3],
+                ["i1", 7],
+                [undefined, 10],
+            ]);
+            yield* read(window("a", 20));
+            expect(fetches).toHaveLength(3);
         })
     )
 );
@@ -314,4 +348,154 @@ it.live.prop(
             })
         ),
     { arbitrary: { runs: 25, seed: "short-window-progress-v1" }, timeout: 120_000 }
+);
+
+it.effect("closing a watched short page retires its whole-filter proof before a new fetch", () =>
+    Effect.gen(function* () {
+        const { truth, fetches, read, expected, covered } = yield* fixture(items("ab"), {
+            watch: true,
+            idleRetentionMs: 0,
+        });
+        const page = window("a", 5);
+        expect(yield* Effect.scoped(read(page))).toEqual(expected(page.query!));
+        expect(yield* covered(page)).toBe(false);
+        expect(yield* covered({ objectType: "Item", query: { where: page.query!.where } })).toBe(false);
+        truth.set("new", { id: "new", rank: 1, group: "a" });
+        expect(yield* read(page)).toEqual(expected(page.query!));
+        expect(fetches).toHaveLength(2);
+    })
+);
+
+for (const keep of [window("a", 10), { objectType: "Item", query: { where: eq(field("group"), "a") } }]) {
+    it.effect(
+        "a surviving " +
+            (keep.query?.limit ? "window" : "filter") +
+            " maintains the shared proof until its own release",
+        () =>
+            Effect.gen(function* () {
+                const { truth, fetches, read, expected, replica, covered } = yield* fixture(items("ab"), {
+                    watch: true,
+                    idleRetentionMs: 0,
+                });
+                const page = window("a", 5);
+                const a = yield* Scope.fork(yield* Effect.scope);
+                const b = yield* Scope.fork(yield* Effect.scope);
+                yield* Scope.provide(read(page), a);
+                yield* Scope.provide(read(keep), b);
+                yield* replica.statuses.pipe(
+                    Stream.filter((status) => status.demands.filter((d) => d.watchers > 0).length === 2),
+                    Stream.runHead
+                );
+                const filter = { objectType: "Item", query: { where: page.query!.where } };
+                yield* Scope.close(a, Exit.void);
+                expect(yield* covered(filter)).toBe(true);
+                const next = window("a", 20);
+                expect(yield* Scope.provide(read(next), b)).toEqual(expected(next.query!));
+                expect(fetches).toHaveLength(1);
+                yield* Scope.close(b, Exit.void);
+                expect(yield* covered(filter)).toBe(false);
+                truth.set("new", { id: "new", rank: 1, group: "a" });
+                expect(yield* read(page)).toEqual(expected(page.query!));
+                expect(fetches).toHaveLength(2);
+            })
+    );
+}
+
+it.effect("a full page cannot keep a larger reader's proof of the whole filter alive", () =>
+    Effect.gen(function* () {
+        const { truth, read, expected, replica, covered } = yield* fixture(items("aa"), {
+            watch: true,
+            idleRetentionMs: 0,
+        });
+        const larger = yield* Scope.fork(yield* Effect.scope);
+        const page = window("a", 5);
+        yield* Scope.provide(read(page), larger);
+        yield* read(window("a", 1));
+        yield* replica.statuses.pipe(
+            Stream.filter((status) => status.demands.filter((d) => d.watchers > 0).length === 2),
+            Stream.runHead
+        );
+        yield* Scope.close(larger, Exit.void);
+        expect(yield* covered({ objectType: "Item", query: { where: page.query!.where } })).toBe(false);
+        // Outside the remaining watch. There is no push notification.
+        truth.set("new", { id: "new", group: "a", rank: 99 });
+        expect(yield* read(page)).toEqual(expected(page.query!));
+    })
+);
+
+it.effect("an exact insert that fills a short page ends its proof of the unseen tail", () =>
+    Effect.gen(function* () {
+        const { truth, fetches, read, expected, insert } = yield* fixture(items("a"), {
+            watch: true,
+        });
+        const page = window("a", 2);
+        expect(yield* read(page)).toEqual(expected(page.query!));
+        yield* insert("second", 1);
+        expect(fetches).toHaveLength(1);
+        // A new key after the last watched row need never send a delta.
+        truth.set("third", { id: "third", group: "a", rank: 2 });
+        const wide = window("a", 5);
+        expect(yield* read(wide)).toEqual(expected(wide.query!));
+    })
+);
+
+// Signaling the same insert to every reader models overlapping physical watches.
+for (const close of ["narrow", "wide"] as const) {
+    it.effect("the last covering window can fill after the " + close + " one leaves", () =>
+        Effect.gen(function* () {
+            const { truth, fetches, read, expected, replica, insert, covered } = yield* fixture(items("a"), {
+                watch: true,
+                idleRetentionMs: 0,
+            });
+            const narrow = window("a", 2);
+            const wide = window("a", 3);
+            const filter = { objectType: "Item", query: { where: narrow.query!.where } };
+            const a = yield* Scope.fork(yield* Effect.scope);
+            const b = yield* Scope.fork(yield* Effect.scope);
+            yield* Scope.provide(read(narrow), a);
+            yield* Scope.provide(read(wide), b);
+            yield* replica.statuses.pipe(
+                Stream.filter((s) => s.demands.filter((d) => d.watchers > 0).length === 2),
+                Stream.runHead
+            );
+            yield* insert("second", 1);
+            expect(yield* covered(filter)).toBe(true);
+            yield* Scope.close(close === "narrow" ? a : b, Exit.void);
+            if (close === "narrow") {
+                expect(yield* covered(filter)).toBe(true);
+                yield* insert("third", 2);
+            }
+            expect(yield* covered(filter)).toBe(false);
+            expect(yield* covered(close === "narrow" ? wide : narrow)).toBe(true);
+            expect(fetches).toHaveLength(1);
+            truth.set("fourth", { id: "fourth", group: "a", rank: 3 });
+            const all = window("a", 5);
+            expect(yield* read(all)).toEqual(expected(all.query!));
+        })
+    );
+}
+
+it.effect("a page opened after exact additions to a larger subscription cannot extend its scope", () =>
+    Effect.gen(function* () {
+        const { truth, fetches, read, expected, insert, replica, covered } = yield* fixture(items("a"), {
+            watch: true,
+            idleRetentionMs: 0,
+        });
+        const larger = yield* Scope.fork(yield* Effect.scope);
+        const narrow = window("a", 2);
+        const filter = { objectType: "Item", query: { where: narrow.query!.where } };
+        yield* Scope.provide(read(filter), larger);
+        yield* insert("second", 1);
+        expect(yield* read(narrow)).toEqual(expected(narrow.query!));
+        yield* replica.statuses.pipe(
+            Stream.filter((s) => s.demands.filter((d) => d.watchers > 0).length === 2),
+            Stream.runHead
+        );
+        yield* Scope.close(larger, Exit.void);
+        expect(yield* covered(filter)).toBe(false);
+        expect(fetches).toHaveLength(1);
+        truth.set("third", { id: "third", group: "a", rank: 2 });
+        const wide = window("a", 5);
+        expect(yield* read(wide)).toEqual(expected(wide.query!));
+    })
 );

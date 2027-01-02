@@ -1,23 +1,28 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
-import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
-import { webRuntime } from "../src/index.js";
+import { webPlatform } from "../src/index.js";
+import type { OntologyDefinition } from "@party-stack/ontology";
 
 const scope = new URL(location.href).searchParams.get("scope")!;
-const ontology = await createLiveOntology({
+const ontology = await createOntologyReplica({
     client: workerClient(() => {
         const url = new URL("./public-owner.worker.ts", import.meta.url);
         url.searchParams.set("scope", scope);
         return new SharedWorker(url, { name: scope, type: "module" });
     }),
-    runtime: webRuntime({ storage: "memory" }),
+    platform: webPlatform({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" },
 });
 let outcome: "idle" | "pending" | "confirmed" | { error: string } = "idle";
 Reflect.set(window, "publicSetup", {
     rows: async () =>
-        (await queryOnce((q) => q.from({ counter: ontology.objects.Counter! }))).map((row) => ({
+        (
+            await ontology.query(queryBuilder<OntologyDefinition>().from({ counter: "Counter" }), {
+                readFrom: "replica",
+            })
+        ).map((row) => ({
             id: row.id,
             count: row.count,
         })),

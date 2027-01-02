@@ -1,16 +1,39 @@
 import { Schema } from "effect";
+import { compileSubmission } from "../checks.js";
+import { valueChecks } from "../ir/choices.js";
+import { attachmentMediaTypes } from "../ir/choices.js";
 import { cloneDefinition } from "../ir/clone.js";
 import { nestedEncryptedIssues } from "../ir/encrypted.js";
-import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
-import { Encrypted, Result, TemporalDate, TemporalTimestamp } from "./codecs.js";
+import { valueCheck } from "./checks.js";
+import {
+    Encrypted,
+    HandleSource,
+    OntologyReference,
+    Subscription,
+    EgressReference,
+    Result,
+    TemporalDate,
+    TemporalTimestamp,
+    Unknown,
+} from "./codecs.js";
+import { structScope } from "./struct.js";
+import type { TypedOntology } from "../author.js";
 import type { FieldDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 type ValueCodec = Schema.Codec<unknown, unknown>;
 type ObjectCodec = Schema.Codec<Record<string, unknown>, Record<string, unknown>>;
 
 export interface CompiledEffectSchemas {
+    /** Compile a query input or another ad-hoc struct against this
+     * definition's resolved references. Never adds a named type. */
+    readonly struct: (fields: readonly FieldDef[]) => ObjectCodec;
     readonly namedSchemas: Readonly<Record<string, ValueCodec>>;
     readonly objectSchemas: Readonly<Record<string, ObjectCodec>>;
+    readonly submissionIssues: (
+        name: string,
+        parameters: Record<string, unknown>,
+        known?: readonly string[]
+    ) => readonly import("../utils/validation.js").ValidationIssue[];
     readonly actionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly functionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionReturnSchemas: Readonly<Record<string, ValueCodec>>;
@@ -35,6 +58,27 @@ export function compileEffectSchemas(source: OntologyIR): CompiledEffectSchemas 
     }
     return schemas;
 }
+/** Validate an SDK value with the same codec used at the ontology boundary.
+ * Round-trip to the portable representation even for nested Effect results. */
+export function checkType<Named, K extends keyof Named & string>(
+    definition: TypedOntology<unknown, Named>,
+    name: K,
+    value: unknown
+): Named[K] {
+    const { namedSchemas } = compileEffectSchemas(definition);
+    const schema = namedSchemas[name];
+    if (!Object.hasOwn(namedSchemas, name) || !schema) throw new TypeError("Unknown named type " + name);
+    return Schema.encodeSync(schema)(Schema.decodeUnknownSync(schema)(value)) as Named[K];
+}
+
+/** Compile a record in isolation. Only follow named types and object keys it
+ * can read. Full ontology setup still checks all declarations eagerly. A
+ * scalar query input never needs a registry of the application's actions. */
+export function compileEffectStruct(source: OntologyIR, fields: readonly FieldDef[]): ObjectCodec {
+    const schemas = compiled.get(source) ?? compileEffectSchemas(structScope(source, fields));
+    return schemas.struct(fields);
+}
+
 function compile(source: OntologyIR): CompiledEffectSchemas {
     if (nestedEncryptedIssues(source).length)
         throw new TypeError("Encrypted values cannot contain another encrypted wrapper.");
@@ -56,14 +100,6 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
     for (const object of ir.objectTypes)
         add(object.name, { kind: "struct", value: { fields: object.properties } });
 
-    const stringSchema = (type: Extract<TypeDef, { kind: "string" }>) => {
-        const constraint = type.value.constraint;
-        if (constraint?.kind === "enum")
-            return Schema.Literals(constraint.value.options.map((option) => option.value));
-        if (constraint?.kind === "regex")
-            return Schema.String.check(Schema.isPattern(new RegExp(constraint.value.regex)));
-        return Schema.String;
-    };
     const struct = (fields: readonly FieldDef[]): ObjectCodec =>
         Schema.Struct(
             Object.fromEntries(
@@ -87,7 +123,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
     };
     const keyType = (type: TypeDef, seen: ReadonlySet<string>): ValueCodec => {
         if (type.kind === "objectReference") return primaryKey(type.value.objectType, seen);
-        if (type.kind === "ref") {
+        if (type.kind === "reference") {
             const name = type.value.name;
             const definition = definitions.get(name);
             if (!definition) throw new TypeError(`Unknown ontology type ${JSON.stringify(name)}.`);
@@ -98,10 +134,20 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
         }
         return render(type);
     };
+    const mapKey = (type: Extract<TypeDef, { kind: "string" }>) => {
+        let key = Schema.String;
+        for (const check of valueChecks(type) ?? []) key = key.check(valueCheck(check));
+        return key;
+    };
     const render = (type: TypeDef): ValueCodec => {
+        let codec = base(type);
+        for (const check of valueChecks(type) ?? []) codec = codec.check(valueCheck(check));
+        return codec;
+    };
+    const base = (type: TypeDef): ValueCodec => {
         switch (type.kind) {
             case "string":
-                return stringSchema(type);
+                return Schema.String;
             case "boolean":
                 return Schema.Boolean;
             case "integer":
@@ -116,13 +162,15 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             case "geopoint":
                 return Schema.Struct({ lat: Schema.Finite, lon: Schema.Finite });
             case "unknown":
-                return Schema.Unknown;
+                return Unknown;
+            case "stream":
+                throw new TypeError("A stream cannot be encoded as a value.");
             case "list":
                 return Schema.mutable(Schema.Array(render(type.value.elementType)));
             case "map": {
                 if (type.value.keyType.kind !== "string")
                     throw new TypeError("Effect schema compilation currently requires string map keys.");
-                return Schema.Record(stringSchema(type.value.keyType), render(type.value.valueType));
+                return Schema.Record(mapKey(type.value.keyType), render(type.value.valueType));
             }
             case "struct":
                 return struct(type.value.fields);
@@ -138,32 +186,25 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                 return Encrypted(render(type.value.type));
             case "optional":
                 return Schema.UndefinedOr(render(type.value.type));
-            case "ref": {
+            case "reference": {
                 const schema = schemas.get(type.value.name);
                 if (!schema) throw new TypeError(`Unknown ontology type ${JSON.stringify(type.value.name)}.`);
                 return schema;
             }
             case "objectReference":
                 return primaryKey(type.value.objectType, new Set());
+            case "subscription":
+                return Subscription;
+            case "egressReference":
+                return EgressReference(type.value.egress);
+            case "ontologyReference":
+                return OntologyReference(type.value.ontology);
             case "attachment": {
-                const content = type.value.constraint?.content;
+                const types = attachmentMediaTypes(type.value);
                 return Schema.Struct({
                     id: Schema.String,
-                    type: Schema.optional(
-                        content?.kind === "image"
-                            ? Schema.Literals(
-                                  content.value.mediaTypes ??
-                                      ImageMediaTypeOptions.map((option) => option.value)
-                              )
-                            : Schema.String
-                    ),
-                    source: Schema.optional(
-                        Schema.Struct({
-                            objectType: Schema.String,
-                            primaryKey: Schema.Union([Schema.String, Schema.Finite]),
-                            property: Schema.String,
-                        })
-                    ),
+                    type: Schema.optional(types ? Schema.Literals(types) : Schema.String),
+                    source: Schema.optional(HandleSource),
                 });
             }
         }
@@ -178,11 +219,25 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             throw new TypeError("Duplicate action or function schema name.");
         return registry(entries);
     };
+    const checks = new Map(
+        ir.actionTypes.flatMap((a) =>
+            a.checks?.length ? [[a.name, compileSubmission(a.checks)] as const] : []
+        )
+    );
+    const empty = struct([]);
     return Object.freeze({
+        struct: (fields: readonly FieldDef[]) => {
+            if (!fields.length) return empty;
+            if (nestedEncryptedIssues(ir, fields).length)
+                throw new TypeError("Encrypted values cannot contain another encrypted wrapper.");
+            return struct(fields);
+        },
         namedSchemas: registry(ir.types.map(({ name }) => [name, schemas.get(name)!] as const)),
         objectSchemas: registry(
             ir.objectTypes.map(({ name }) => [name, schemas.get(name)! as ObjectCodec] as const)
         ),
+        submissionIssues: (name: string, parameters: Record<string, unknown>, known?: readonly string[]) =>
+            checks.get(name)?.(parameters, known) ?? [],
         actionParameterSchemas: uniqueRegistry(
             ir.actionTypes.map(
                 (action) =>
@@ -220,7 +275,17 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             ir.functions.map((query) => [query.name, struct(query.parameters)] as const)
         ),
         functionReturnSchemas: uniqueRegistry(
-            ir.functions.map((query) => [query.name, render(query.returnType)] as const)
+            ir.functions.map(
+                (query) =>
+                    [
+                        query.name,
+                        render(
+                            query.returnType.kind === "stream"
+                                ? query.returnType.value.elementType
+                                : query.returnType
+                        ),
+                    ] as const
+            )
         ),
     });
 }

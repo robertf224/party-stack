@@ -1,21 +1,23 @@
-import type { OntologyObject } from "@party-stack/ontology-spec";
-import type { Collection, InitialQueryBuilder } from "@tanstack/db";
+import type { OntologyObject, QueryDocument } from "@party-stack/ontology-spec";
+import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 
 export interface OntologyPropertyChange {
     path: string[];
     value: unknown;
 }
 
-export type OntologyMutatorObjects = Record<string, Collection<OntologyObject>>;
-
-/** Prepare only the local sources required by a transaction query or keyed edit. */
-export type PrepareTransactionSources = (
-    types: readonly string[],
-    request?: { readonly key?: string | number; readonly plan?: unknown }
-) => Promise<void>;
-
+/** Actions see their own writes in one transaction. Each function query
+ * gets a new snapshot. Neither acquires replica demand. */
 export interface OntologyReadTx {
-    query<T>(build: (query: InitialQueryBuilder, objects: OntologyMutatorObjects) => unknown): Promise<T>;
+    get(objectType: string, key: string | number): Promise<OntologyObject | undefined>;
+    query<const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+        query: Q,
+        ...args: [QueryInputs<Q>] extends [never] ? [] : [options: { readonly inputs: QueryInputs<Q> }]
+    ): Promise<QueryResult<Q>>;
+    query(
+        document: QueryDocument,
+        options?: { readonly inputs?: Record<string, unknown> }
+    ): Promise<Record<string, unknown>>;
 }
 
 export interface OntologyMutatorTx extends OntologyReadTx {

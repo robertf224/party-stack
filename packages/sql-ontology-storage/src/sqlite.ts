@@ -34,7 +34,29 @@ const sqlError = (cause: unknown) =>
 const gates = new WeakMap<SQLiteDatabase, ReturnType<typeof Semaphore.makeUnsafe>>();
 
 /** Adapt an existing synchronous SQLite connection without assuming ownership of its lifetime. */
-export const makeClient = Effect.fnUntraced(function* (database: SQLiteDatabase) {
+export const makeClient = Effect.fnUntraced(function* (
+    database: SQLiteDatabase,
+    options: {
+        /** Maximum number of reusable synchronous statements. Leave unset for one-use adapters. */
+        readonly statementCacheSize?: number;
+    } = {}
+) {
+    const limit = options.statementCacheSize ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 0)
+        return yield* sqlError(new RangeError("Expected a nonnegative SQLite statement cache size."));
+    // A statement is scoped to its connection and is only used while the
+    // connection is held. Keep generated bulk VALUES lists out of the cache.
+    const cache = new Map<string, SQLiteStatement>();
+    const prepare = (sql: string, reusable: boolean) => {
+        if (!limit || !reusable || sql.length > 8192 || !/^(SELECT|INSERT|UPDATE|DELETE)\b/iu.test(sql))
+            return database.prepare(sql);
+        const prior = cache.get(sql);
+        if (prior) cache.delete(sql);
+        const statement = prior ?? database.prepare(sql);
+        if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+        cache.set(sql, statement);
+        return statement;
+    };
     const gate = yield* Effect.sync(() => {
         const existing = gates.get(database);
         if (existing) return existing;
@@ -42,10 +64,10 @@ export const makeClient = Effect.fnUntraced(function* (database: SQLiteDatabase)
         gates.set(database, created);
         return created;
     });
-    const execute = (sql: string, parameters: readonly unknown[]) =>
+    const execute = (sql: string, parameters: readonly unknown[], reusable = true) =>
         Effect.try({
             try: () => {
-                const statement = database.prepare(sql);
+                const statement = prepare(sql, reusable);
                 if (statement.reader === false) {
                     statement.run(...parameters);
                     return [] as readonly Record<string, unknown>[];
@@ -59,11 +81,13 @@ export const makeClient = Effect.fnUntraced(function* (database: SQLiteDatabase)
             transform ? Effect.map(execute(sql, parameters), transform) : execute(sql, parameters),
         executeRaw: execute,
         executeUnprepared: (sql, parameters, transform) =>
-            transform ? Effect.map(execute(sql, parameters), transform) : execute(sql, parameters),
+            transform
+                ? Effect.map(execute(sql, parameters, false), transform)
+                : execute(sql, parameters, false),
         executeValues: (sql, parameters) =>
             Effect.map(execute(sql, parameters), (rows) => rows.map(Object.values)),
         executeValuesUnprepared: (sql, parameters) =>
-            Effect.map(execute(sql, parameters), (rows) => rows.map(Object.values)),
+            Effect.map(execute(sql, parameters, false), (rows) => rows.map(Object.values)),
         executeStream: (sql, parameters, transform) =>
             Stream.fromEffect(
                 transform ? Effect.map(execute(sql, parameters), transform) : execute(sql, parameters)

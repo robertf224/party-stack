@@ -1,8 +1,18 @@
-import { evaluateQuery } from "@party-stack/ontology-storage";
+import {
+    committedQuery,
+    localProgress,
+    maintainedResults,
+    mergeWrites,
+    type QueryReader,
+    type LiveQueryBatch,
+    type QueryWrites,
+} from "@party-stack/ontology-backend/query";
 import { getVisible, getVisibleMany } from "@party-stack/ontology-storage/overlay";
+import { afterCursor, compileFilter, windowChanges } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Stream } from "effect";
+import { Effect, PubSub, Stream } from "effect";
 import type { BackendError } from "@party-stack/ontology-backend";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Key, Query, Row } from "@party-stack/ontology-storage";
 import type { Overlay } from "@party-stack/ontology-storage/overlay";
 import type { ReadTransaction, Transaction } from "@party-stack/ontology-storage/tables";
@@ -46,7 +56,13 @@ const typesByTable = (views: ReadonlyMap<string, Overlay<Value>>) => {
 /** Capture before/after composed rows inside the write transaction. A large
  * transaction produces a reset hint instead of an unbounded in-memory event.
  */
-export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay<Value>>) {
+export function trackVisible(
+    tx: Transaction,
+    views: ReadonlyMap<string, Overlay<Value>>,
+    coverage: string,
+    write: (table: string, key?: Key, value?: unknown) => void
+) {
+    let proofChanged = false;
     const before = new Map<string, { objectType: string; key: Key; encoded: string | undefined }>();
     const tableTypes = typesByTable(views);
     let reset = false;
@@ -61,12 +77,20 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             before.clear();
         } else before.set(id, { objectType, key, encoded });
     };
-    const touch = Effect.fnUntraced(function* (table: Table<unknown>, key: Key) {
+    const touch = Effect.fnUntraced(function* (table: Table<unknown>, key: Key, value?: unknown) {
+        write(table.name, key, value);
+        if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType || before.has(JSON.stringify([objectType, key]))) return;
         remember(objectType, key, yield* getVisible(tx, views.get(objectType)!, key));
     });
-    const touchMany = Effect.fnUntraced(function* (table: Table<unknown>, candidates: readonly Key[]) {
+    const touchMany = Effect.fnUntraced(function* (
+        table: Table<unknown>,
+        candidates: readonly Key[],
+        rows?: readonly Row<unknown>[]
+    ) {
+        for (let i = 0; i < candidates.length; i++) write(table.name, candidates[i], rows?.[i]?.value);
+        if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType) return;
         const keys = candidates.filter((key) => !before.has(JSON.stringify([objectType, key])));
@@ -77,6 +101,16 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             remember(objectType, key, values.get(key));
         }
     });
+    // A local transaction may refer to a base table by name, without the
+    // engine's table object. Apply the same post-codec key check on that path.
+    const writable = <A>(table: Table<A>): Table<A> => {
+        const type = tableTypes.get(table.name);
+        if (!type) return table;
+        const base = views.get(type)!.base;
+        return table.name === base.name && base.keyField !== undefined && table.keyField !== base.keyField
+            ? { ...table, keyField: base.keyField }
+            : table;
+    };
     const wrapped: Transaction & { readonly resetVisible: () => void } = {
         ...tx,
         // A definition reset clears rows written under another schema; they cannot be read
@@ -86,14 +120,19 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             before.clear();
         },
         insert: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.insert(table, key, value))),
+            touch(table as Table<unknown>, key, value).pipe(
+                Effect.andThen(tx.insert(writable(table), key, value))
+            ),
         put: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.put(table, key, value))),
+            touch(table as Table<unknown>, key, value).pipe(
+                Effect.andThen(tx.put(writable(table), key, value))
+            ),
         putMany: (table, rows) =>
             touchMany(
                 table as Table<unknown>,
-                rows.map((row) => row.key)
-            ).pipe(Effect.andThen(tx.putMany(table, rows))),
+                rows.map((row) => row.key),
+                rows
+            ).pipe(Effect.andThen(tx.putMany(writable(table), rows))),
         ...(tx.deleteMany && {
             deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
                 touchMany(table as Table<unknown>, keys).pipe(Effect.andThen(tx.deleteMany!(table, keys))),
@@ -102,6 +141,8 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.delete(table, key))),
         clear: (table) =>
             Effect.gen(function* () {
+                write(table.name);
+                if (table.name === coverage) proofChanged = true;
                 if (tableTypes.has(table.name) && !reset) {
                     // Only sparse overlays normally use clear. Bound this read as well.
                     const rows = yield* tx.query(table, { limit: 4097 });
@@ -140,13 +181,14 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
                     changes.push({ objectType: entry.objectType, key: entry.key, value });
                 }
             }
-            return { reset, changes: reset ? [] : changes };
+            return { reset, changes: reset ? [] : changes, ...(proofChanged ? { proofChanged: true } : {}) };
         }).pipe(Effect.withSpan("Replica.visible.finish")),
     };
 }
 
 /** Subscribe before the initial read. Lost/coalesced notifications repair from a
- * local snapshot; ordinary unwindowed predicates consume only changed keys.
+ * local snapshot. Ordinary commits recheck only the edited keys and refill
+ * any holes that open in a leading window.
  */
 export function observeRows(options: {
     objectType: string;
@@ -161,7 +203,9 @@ export function observeRows(options: {
         >
     ) => Effect.Effect<{ revision: number; rows: readonly Row<Value>[] }, BackendError>;
     snapshot: (
-        tx: ReadTransaction
+        tx: ReadTransaction,
+        scan: Query,
+        initial: boolean
     ) => Effect.Effect<
         { revision: number; rows: readonly Row<Value>[] },
         import("@party-stack/ontology-storage").OntologyStorageError
@@ -170,53 +214,133 @@ export function observeRows(options: {
     return Stream.unwrap(
         Effect.gen(function* () {
             const changes = yield* options.changes;
-            // A full read of the subset, each row decoded: the first batch, and a repair after a
-            // missed commit or any change under a window.
-            const read = (reason: "initial" | "reset" | "gap" | "window") =>
-                options.read(options.snapshot).pipe(
-                    Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
-                    Effect.withSpan("Replica.observe.read", {
-                        attributes: { objectType: options.objectType, reason },
-                    })
-                );
+            const query = options.query ?? {};
+            // Don't turn an arbitrary deep offset into an unbounded allocation.
+            const deep = (query.offset ?? 0) > 4096;
+            const window =
+                !deep && (query.limit !== undefined || query.offset)
+                    ? windowChanges<Value>(query)
+                    : undefined;
+            const test = compileFilter(query.where);
+            const read = (
+                reason: "initial" | "reset" | "gap" | "offset" | "refill",
+                scan = window?.scan ?? query
+            ) =>
+                options
+                    .read((tx) => options.snapshot(tx, scan, reason === "initial"))
+                    .pipe(
+                        Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
+                        Effect.withSpan("Replica.observe.read", {
+                            attributes: { objectType: options.objectType, reason },
+                        })
+                    );
             const initial = yield* read("initial");
             let revision = initial.revision;
-            const query = options.query ?? {};
-            const window =
-                query.limit !== undefined || query.offset !== undefined || query.after !== undefined;
+            const restore = (rows: readonly Row<Value>[]) => ({
+                revision,
+                reset: true,
+                rows: window ? window.start(rows) : rows,
+                removed: [],
+            });
+            const repair = Effect.fnUntraced(function* (reason: "reset" | "gap" | "offset") {
+                const next = yield* read(reason);
+                revision = next.revision;
+                return restore(next.rows);
+            });
             return Stream.concat(
-                Stream.make({ revision, reset: true, rows: initial.rows, removed: [] }),
+                Stream.make(restore(initial.rows)),
                 changes.pipe(
                     Stream.mapEffect((commit) =>
                         Effect.gen(function* () {
                             if (commit.revision <= revision)
                                 return { revision, reset: false, rows: [], removed: [] };
                             const own = commit.changes.filter((row) => row.objectType === options.objectType);
-                            if (commit.reset || commit.previous !== revision || (window && own.length)) {
-                                const next = yield* read(
-                                    commit.reset ? "reset" : commit.previous !== revision ? "gap" : "window"
-                                );
-                                revision = next.revision;
-                                return { revision, reset: true, rows: next.rows, removed: [] };
-                            }
+                            if (commit.reset || commit.previous !== revision)
+                                return yield* repair(commit.reset ? "reset" : "gap");
+                            if (deep && own.length) return yield* repair("offset");
                             revision = commit.revision;
-                            const rows = evaluateQuery(
-                                own.flatMap((row) =>
-                                    row.value === undefined ? [] : [{ key: row.key, value: row.value }]
-                                ),
-                                query
-                            );
-                            const matched = new Set(rows.map((row) => row.key));
-                            return {
-                                revision,
-                                reset: false,
-                                rows,
-                                removed: own.filter((row) => !matched.has(row.key)).map((row) => row.key),
-                            };
+                            if (!own.length) return { revision, reset: false, rows: [], removed: [] };
+                            if (window) {
+                                const update = window.update(own);
+                                const extra = update.refill
+                                    ? yield* read("refill", update.refill)
+                                    : undefined;
+                                if (extra && extra.revision !== revision) return yield* repair("gap");
+                                return { revision, reset: false, ...update.finish(extra?.rows ?? []) };
+                            }
+                            const rows: Row<Value>[] = [];
+                            const removed: Key[] = [];
+                            for (const { key, value } of own) {
+                                if (value !== undefined && test(value) && afterCursor({ key, value }, query))
+                                    rows.push({ key, value });
+                                else removed.push(key);
+                            }
+                            return { revision, reset: false, rows, removed };
                         })
                     )
                 )
             );
         })
     );
+}
+
+/** A resident view and a server view share the same reducers. The replica
+ * has a different snapshot fence and can include unconfirmed local edits.
+ * Attach before reading, then fall back to a fresh snapshot on any gap. */
+export function residentQuery(source: {
+    readonly ir: OntologyIR;
+    readonly context?: Record<string, unknown>;
+    readonly changes: Effect.Effect<PubSub.Subscription<VisibleCommit>, BackendError, Scope.Scope>;
+    readonly checkpoint?: (
+        document: QueryDocument,
+        inputs?: Record<string, unknown>
+    ) => Effect.Effect<{ batch: LiveQueryBatch; next?: number } | undefined, BackendError>;
+    readonly snapshot: <A>(
+        read: (revision: number, reader: QueryReader) => Effect.Effect<A, BackendError>
+    ) => Effect.Effect<A, BackendError>;
+}) {
+    return (document: QueryDocument, inputs?: Record<string, unknown>, checkpoint = false) =>
+        Stream.unwrap(
+            Effect.gen(function* () {
+                const changes = yield* source.changes;
+                const maintain = committedQuery(source, document, inputs);
+                let revision: number | undefined;
+                let pending: QueryWrites | null = null;
+                const wait = Effect.gen(function* () {
+                    for (;;) {
+                        let updated = false;
+                        for (const commit of yield* PubSub.takeAll(changes)) {
+                            if (revision !== undefined && commit.revision <= revision) continue;
+                            updated = true;
+                            pending =
+                                commit.reset || commit.previous !== revision
+                                    ? null
+                                    : (mergeWrites(pending, commit.changes) ?? null);
+                            revision = commit.revision;
+                        }
+                        if (updated) return;
+                    }
+                });
+                const read =
+                    checkpoint && source.checkpoint
+                        ? Effect.map(source.checkpoint(document, inputs), (tick) => {
+                              revision = tick?.batch.revision;
+                              pending = [];
+                              return tick;
+                          })
+                        : source.snapshot((current, reader) =>
+                              Effect.gen(function* () {
+                                  const tick = yield* maintain(reader, revision === current ? pending : null);
+                                  revision = current;
+                                  pending = [];
+                                  if (tick)
+                                      return {
+                                          next: tick.next,
+                                          batch: { ...tick.batch, ...localProgress, revision: current },
+                                      };
+                              })
+                          );
+                return maintainedResults(wait, read);
+            })
+        );
 }

@@ -1,4 +1,4 @@
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
@@ -7,7 +7,7 @@ import { createFoundryCodec } from "./foundryCodec.js";
 import { structFields } from "./structFields.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AggregateQuery } from "@party-stack/ontology-storage";
 
 const mocks = vi.hoisted(() => ({ aggregate: vi.fn() }));
 vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectSets: { aggregate: mocks.aggregate } }));
@@ -24,31 +24,35 @@ const ir: OntologyIR = {
             pluralDisplayName: "Visits",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "outcome", displayName: "Outcome", type: o.optional({ type: o.string({}) }) },
-                { name: "sessionId", displayName: "Session", type: o.string({}) },
-                { name: "durationMs", displayName: "Duration", type: o.optional({ type: o.double({}) }) },
-                { name: "endTime", displayName: "End", type: o.timestamp({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "outcome", displayName: "Outcome", type: Type.optional({ type: Type.string({}) }) },
+                { name: "sessionId", displayName: "Session", type: Type.string({}) },
+                {
+                    name: "durationMs",
+                    displayName: "Duration",
+                    type: Type.optional({ type: Type.double({}) }),
+                },
+                { name: "endTime", displayName: "End", type: Type.timestamp({}) },
                 {
                     name: "details",
                     displayName: "Details",
-                    type: o.optional({
-                        type: o.struct({
+                    type: Type.optional({
+                        type: Type.struct({
                             fields: [
                                 {
                                     name: "step",
                                     displayName: "Step",
-                                    type: o.optional({ type: o.string({}) }),
+                                    type: Type.optional({ type: Type.string({}) }),
                                 },
                                 {
                                     name: "lastSeen",
                                     displayName: "Last seen",
-                                    type: o.optional({ type: o.timestamp({}) }),
+                                    type: Type.optional({ type: Type.timestamp({}) }),
                                 },
                                 {
                                     name: "activeMs",
                                     displayName: "Active",
-                                    type: o.optional({ type: o.integer({}) }),
+                                    type: Type.optional({ type: Type.integer({}) }),
                                 },
                             ],
                         }),
@@ -66,8 +70,7 @@ const options = {
     decodeValue: codec.decodeValue,
 };
 const row = (...path: string[]) => q.field("row", ...path);
-const subset = (parts: Partial<AggregateSubset>): AggregateSubset => ({
-    from: { source: { objectType: "Visit" }, binding: "row" },
+const subset = (parts: Partial<AggregateQuery>): AggregateQuery => ({
     keys: [],
     measures: [],
     accuracy: "exact",

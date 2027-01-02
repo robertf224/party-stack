@@ -15,10 +15,9 @@ these settings say.
 
 ## Where to set them
 
-Pass these options where the replica is created: to `createLiveOntology`, or on a server route
-returning `kind: "replica"` alongside `ir`, `context` and `backend`. A replica that owns durable
-storage, such as a SharedWorker or an Expo device server, is usually where a longer offline cache
-belongs:
+Use these settings with `createOntologyReplica` or include them in the replica
+configuration returned by `makeReplicaHost({ resolve })`. A persistent replica in
+a SharedWorker or on an Expo device is a good place for a longer offline cache.
 
 ```ts
 const settings = {
@@ -81,13 +80,15 @@ These apply to a replica that serves child replicas, such as a SharedWorker serv
 | `maxSessions`              | 256     | Sessions kept, including disconnected ones.                                               |
 | `maxUnacknowledgedActions` | 1,024   | Accepted actions per session the child has not acknowledged yet.                          |
 
-## Servers
+## Host retention
 
-A [server](/docs/server) keeps an opened route, and the replica behind it, warm for its
-`idleRetentionMs` after the last request: 60 seconds by default.
+`makeHost` and `makeReplicaHost` keep idle instances warm for 60 seconds after
+the last user releases them. Set `idleRetentionMs` on the host to change this.
+The [server](/docs/server) holds a scoped view for each request or stream.
 
-## Collections
+## Live queries
 
-TanStack DB's own `gcTime` decides how long a live query's result collection lingers after its
-last subscriber. The query's demand is released when that collection goes, and the replica's
-settings above take over from there.
+The first subscriber acquires demand. The last unsubscribe releases it, unless
+another query or pin still needs the same rows. The replica's retention
+settings above govern when it can evict those rows. A checkpoint can speed up
+the next read without keeping demand active.

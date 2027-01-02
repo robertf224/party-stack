@@ -14,7 +14,8 @@ import {
     makeMemoryEncryptionKeyring,
     Runtime,
     RuntimePartition,
-    Runtimes,
+    type MakeAlarm,
+    Platform,
 } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
@@ -146,10 +147,14 @@ export type StatementStats = Map<string, { count: number; prepareMs: number; run
 
 /**
  * One SQLite file per partition exposed through an Effect SQL client with synchronous
- * statements, prepared per call, inside a native exclusive transaction. Memory partitions are
+ * statements cached as in the Node runtime, inside a native exclusive transaction. Memory partitions are
  * discarded with their owner, so a memory reopen is not meaningful.
  */
-export const makePlatform = (storage: "sqlite" | "memory", statementStats?: StatementStats) => {
+export const makePlatform = (
+    storage: "sqlite" | "memory",
+    statementStats?: StatementStats,
+    alarm?: MakeAlarm
+) => {
     const directory = mkdtempSync(join(tmpdir(), "party-stack-bench-"));
     const databases = new Set<DatabaseSync>();
     const sqliteRuntime = Layer.effect(
@@ -170,18 +175,19 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
             );
             databases.add(database);
             database.exec("PRAGMA journal_mode = WAL");
-            const sql = yield* SQLite.makeClient({
+            const adapter: SQLite.SQLiteDatabase = {
                 exec: (query) => database.exec(query),
                 prepare: (query) => {
                     const started = performance.now();
                     const statement = database.prepare(query);
-                    const prepared = performance.now() - started;
+                    let prepared = performance.now() - started;
                     const record = (ran: number) => {
                         if (!statementStats) return;
                         const shape = query.replace(/'[^']*'/g, "'…'").slice(0, 110);
                         const stats = statementStats.get(shape) ?? { count: 0, prepareMs: 0, runMs: 0 };
                         stats.count++;
                         stats.prepareMs += prepared;
+                        prepared = 0;
                         stats.runMs += ran;
                         statementStats.set(shape, stats);
                     };
@@ -189,7 +195,23 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                         all: (...values) => {
                             const started = performance.now();
                             const result = statement.all(...(values as never[]));
-                            record(performance.now() - started);
+                            const elapsed = performance.now() - started;
+                            record(elapsed);
+                            if (
+                                process.env.BENCH_EXPLAIN === "1" &&
+                                elapsed > 2 &&
+                                /SELECT row_key,data .*ORDER BY/.test(query)
+                            )
+                                console.log(
+                                    "EXPLAIN",
+                                    JSON.stringify({
+                                        query,
+                                        elapsed,
+                                        plan: database
+                                            .prepare("EXPLAIN QUERY PLAN " + query)
+                                            .all(...(values as never[])),
+                                    })
+                                );
                             return result;
                         },
                         run: (...values) => {
@@ -211,13 +233,18 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                         throw error;
                     }
                 },
-            }).pipe(Effect.provide(Reactivity.layer), Effect.orDie);
+            };
+            const sql = yield* SQLite.makeClient(adapter, { statementCacheSize: 128 }).pipe(
+                Effect.provide(Reactivity.layer),
+                Effect.orDie
+            );
             // As the Expo runtime configures it.
             const tables = yield* SqlTables.make({ maxParameters: 900 }).pipe(
                 Effect.provideService(SqlClient.SqlClient, sql),
                 Effect.orDie
             );
             return yield* Runtime.make({
+                alarm,
                 tables,
                 blobBytes: new MemoryBlobBytesStore(),
                 encryptionKeyring: yield* makeMemoryEncryptionKeyring(),
@@ -225,7 +252,7 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
         })
     );
     return {
-        layer: storage === "sqlite" ? Runtimes.layer(sqliteRuntime) : Runtimes.layer(MemoryRuntime.layer),
+        layer: storage === "sqlite" ? Platform.layer(sqliteRuntime) : Platform.layer(MemoryRuntime.layer),
         summary: () =>
             [...databases].map((db) => {
                 const count = (query: string) => (db.prepare(query).get() as { n: number }).n;

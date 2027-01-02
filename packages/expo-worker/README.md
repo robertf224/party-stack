@@ -30,10 +30,27 @@ Each start creates a bridgeless React Native host, a Hermes runtime, and a dedic
 
 ## SQLite bindings
 
-When a worker uses OP-SQLite 18.2.5, register its runtime-scoped installation and callback fix before rebuilding the app.
+If a worker uses `@op-engineering/op-sqlite@18.2.5`, run these commands in
+the app before rebuilding the native client.
 
 ```sh
-pnpm dlx @party-stack/dependency-patches setup --group op-sqlite
+pnpm exec expo-worker setup
+pnpm exec expo-worker check
 ```
 
-The [patch CLI](../dependency-patches/README.md) also supports local tarballs and frozen installs.
+The foreground app and worker have separate JS runtimes. The patch uses
+React Native’s runtime-local JSI installer on iOS. In the shared C++ code,
+each runtime has its own callback invoker, database base path and lifetime
+flag. Opening the worker no longer redirects callbacks for the app, and
+shutting one down leaves the other running.
+
+Setup copies the patch into the workspace’s `patches/` folder and registers
+it with pnpm. Commit the patch, `pnpm-workspace.yaml` and `pnpm-lock.yaml`.
+Use `--cwd <path>` to select a workspace and `--no-install` to defer install.
+Check verifies the configuration, file contents, version and patched code.
+
+If upgrading from `@party-stack/dependency-patches`, run setup once. It
+migrates the OP-SQLite entry and keeps the old config dependency while
+other patch paths still reference it. Custom patches require manual resolution.
+For an unpublished build you can run `node path/to/unpacked/cli.mjs setup`.
+Pass `--local` to reference an unpacked copy checked into that workspace.

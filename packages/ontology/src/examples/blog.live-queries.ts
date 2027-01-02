@@ -1,59 +1,36 @@
-/**
- * Example live functions using generated ontology object sources.
- */
-import { Query, concat, createCollection, eq, liveQueryCollectionOptions } from "@tanstack/db";
-import { createBlogLiveOntology } from "./generated/live.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
-declare const backend: OntologyBackendService;
+/** Reuse the same typed queries in a one-time read, live handle or React hook. */
+import { concat, eq, exists, related } from "../query.js";
+import { query } from "./generated/query.js";
 
-const blog = await createBlogLiveOntology({
-    backend,
-});
-const { Post, Author, Comment } = blog.objects;
-
-const postList = createCollection(
-    liveQueryCollectionOptions({
-        query: new Query().from({ Post }).select(({ Post }) => ({
-            postId: Post.postId,
-            title: Post.title,
-            status: Post.status,
-        })),
-    })
-);
-
-const postListWithAuthor = createCollection(
-    liveQueryCollectionOptions({
-        query: new Query()
-            .from({ Post })
-            .leftJoin({ Author }, ({ Post, Author }) => eq(Post.authorId, Author.authorId))
-            .select(({ Post, Author }) => ({
-                postId: Post.postId,
-                title: Post.title,
-                authorName: Author?.name,
-            })),
-    })
-);
-
-const commentFeed = createCollection(
-    liveQueryCollectionOptions({
-        query: new Query()
-            .from({ Comment })
-            .leftJoin({ Post }, ({ Comment, Post }) => eq(Comment.postId, Post.postId))
-            .leftJoin({ Author }, ({ Comment, Author }) => eq(Comment.authorId, Author.authorId))
-            .where(({ Post }) => eq(Post?.status, "published"))
-            .select(({ Comment, Post, Author }) => ({
-                commentId: Comment.commentId,
-                body: Comment.body,
-                postTitle: Post?.title,
-                authorDisplay: concat(Author?.name, " <", Author?.email, ">"),
-            })),
-    })
-);
-
-export const postCollection = Post;
-export const authorCollection = Author;
-export const commentCollection = Comment;
-
-void postList;
-void postListWithAuthor;
-void commentFeed;
+const postCard = query.fragment("Post", (post) => ({
+    postId: post.postId,
+    title: post.title,
+    status: post.status,
+}));
+export const postList = query.from({ post: "Post" }).select(({ post }) => postCard(post));
+export const postListWithAuthor = query.from({ post: "Post" }).select(({ post }) => ({
+    ...postCard(post),
+    author: query
+        .from({ author: related(post, "author") })
+        .select(({ author }) => ({ name: author.name }))
+        .first(),
+}));
+export const commentFeed = query
+    .from({ comment: "Comment" })
+    .where(({ comment }) =>
+        exists(
+            query.from({ post: related(comment, "post") }).where(({ post }) => eq(post.status, "published"))
+        )
+    )
+    .select(({ comment }) => ({
+        commentId: comment.commentId,
+        body: comment.body,
+        post: query
+            .from({ post: related(comment, "post") })
+            .select(({ post }) => ({ title: post.title }))
+            .first(),
+        author: query
+            .from({ author: related(comment, "author") })
+            .select(({ author }) => ({ display: concat(author.name, " <", author.email, ">") }))
+            .first(),
+    }));

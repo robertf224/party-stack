@@ -14,7 +14,7 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
             switch (type.kind) {
                 case "attachment":
                     return true;
-                case "ref": {
+                case "reference": {
                     const name = type.value.name;
                     if (visited.has(name)) break;
                     visited.add(name);
@@ -27,6 +27,9 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
                 case "optional":
                     pending.push(type.value.type);
                     break;
+                case "stream":
+                    // Invalid for properties. Do not enable a metadata-only skip.
+                    return true;
                 case "list":
                     pending.push(type.value.elementType);
                     break;
@@ -44,6 +47,9 @@ export function objectTypesWithAttachments(ir: OntologyIR): ReadonlySet<string> 
                     pending.push(type.value.okType, type.value.errType);
                     break;
                 case "encrypted":
+                case "subscription":
+                case "egressReference":
+                case "ontologyReference":
                 case "objectReference":
                 case "unknown":
                 case "string":

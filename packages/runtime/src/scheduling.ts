@@ -1,13 +1,32 @@
 import { afterCommit, beforeCommit } from "@party-stack/ontology-storage/tables";
-import { Cause, Clock, Effect, Exit, FiberHandle, Schedule, Scope, Semaphore } from "effect";
+import {
+    Cause,
+    Clock,
+    Context,
+    Effect,
+    Exit,
+    FiberHandle,
+    FiberSet,
+    Schedule,
+    Scope,
+    Semaphore,
+} from "effect";
 import { makeProcessAlarm, type Alarm, type MakeAlarm } from "./Alarm.js";
 import { RuntimeError } from "./RuntimeError.js";
 import type { DeadlineSource, SchedulerService } from "./Scheduler.js";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
+type Start = (work: Effect.Effect<unknown>) => Effect.Effect<void>;
+const startDelivery = Context.Reference<Start>("@party-stack/runtime/Scheduler/start", {
+    defaultValue: () => Effect.asVoid,
+});
+type Tasks = FiberSet.FiberSet<unknown, never>;
+export const waitUntil = (work: Effect.Effect<unknown>) => Effect.flatMap(startDelivery, (run) => run(work));
+
 interface Entry {
     readonly name: string;
-    readonly source: DeadlineSource;
+    readonly next: DeadlineSource["next"];
+    readonly runDue: (active: Tasks) => DeadlineSource["runDue"];
     retryAt: number;
 }
 
@@ -38,7 +57,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
     const next = Effect.fnUntraced(function* (entry: Entry) {
         if (entry.retryAt > (yield* Clock.currentTimeMillis)) return entry.retryAt;
         entry.retryAt = 0;
-        const result = yield* Effect.exit(entry.source.next);
+        const result = yield* Effect.exit(entry.next);
         if (Exit.isFailure(result)) {
             if (Cause.hasInterrupts(result.cause)) return yield* Effect.interrupt;
             return yield* backoff(entry, "next");
@@ -61,14 +80,17 @@ export const makeScheduler = Effect.fnUntraced(function* (
         // an older change waiting to be applied after its transaction commits.
         yield* alarm.set(earliest);
     });
+    // Process timers can only observe committed state. Take a fresh, serialized
+    // read snapshot after commit so unrelated writers never upgrade row locks
+    // to table locks just to compute the earliest deadline. Native adapters
+    // still arm in the same transaction as the state they will recover.
+    const processTimer = bind === makeProcessAlarm;
     const arm = Effect.suspend(() =>
         !alarm || closed
             ? Effect.void
-            : tables
-                  .withTransaction(reconcile)
-                  .pipe(
-                      Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
-                  )
+            : (processTimer ? tables.withReadTransaction(reconcile) : tables.withTransaction(reconcile)).pipe(
+                  Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
+              )
     );
     const update = control.withPermits(1)(arm);
     // The write has committed. Report failures to the host on start/wake, but
@@ -93,7 +115,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
         // Inside a writer the storage transaction already owns serialization.
         // Never await control here: an outside refresh may hold it while
         // waiting to enter the same storage transaction.
-        if (yield* beforeCommit(tables, reconcile)) return;
+        if (!processTimer && (yield* beforeCommit(tables, reconcile))) return;
         yield* afterCommit(tables, notify);
     });
 
@@ -106,25 +128,36 @@ export const makeScheduler = Effect.fnUntraced(function* (
             return Array.from(sources.values());
         })
     );
-    const wake = running.withPermits(1)(
-        Effect.gen(function* () {
-            // Earlier callbacks can move later deadlines, so read each one just before dispatch.
-            for (const entry of yield* snapshot) {
-                const at = yield* control.withPermits(1)(
-                    Effect.suspend(() =>
-                        sources.get(entry.name) === entry ? next(entry) : Effect.succeed(null)
-                    )
-                );
-                // A backoff deadline means retry the read, not run the work.
-                if (entry.retryAt || at === null || at > (yield* Clock.currentTimeMillis)) continue;
-                if (closed || sources.get(entry.name) !== entry) continue;
-                const result = yield* Effect.exit(entry.source.runDue);
-                if (Exit.isFailure(result)) {
-                    if (Cause.hasInterrupts(result.cause)) return yield* Effect.interrupt;
-                    yield* backoff(entry, "runDue");
+    const dispatch = (active: Tasks) =>
+        running.withPermits(1)(
+            Effect.gen(function* () {
+                // Earlier callbacks can move later deadlines, so read each one just before dispatch.
+                for (const entry of yield* snapshot) {
+                    const at = yield* control.withPermits(1)(
+                        Effect.suspend(() =>
+                            sources.get(entry.name) === entry ? next(entry) : Effect.succeed(null)
+                        )
+                    );
+                    // A backoff deadline means retry the read, not run the work.
+                    if (entry.retryAt || at === null || at > (yield* Clock.currentTimeMillis)) continue;
+                    if (closed || sources.get(entry.name) !== entry) continue;
+                    const result = yield* Effect.exit(entry.runDue(active));
+                    if (Exit.isFailure(result)) {
+                        if (Cause.hasInterrupts(result.cause)) return yield* Effect.interrupt;
+                        yield* backoff(entry, "runDue");
+                    }
                 }
-            }
-            yield* update;
+                yield* update;
+            })
+        );
+
+    // A native alarm is a lifetime boundary. Do not return it to the
+    // platform while a delivery it started is still consuming a response.
+    const wake = Effect.scoped(
+        Effect.gen(function* () {
+            const active = yield* FiberSet.make<unknown, never>();
+            yield* dispatch(active);
+            yield* FiberSet.awaitEmpty(active);
         })
     );
 
@@ -135,7 +168,36 @@ export const makeScheduler = Effect.fnUntraced(function* (
                     if (closed) return yield* failure("Closed runtime.");
                     if (!name || sources.has(name))
                         return yield* failure("Expected a unique nonempty source name.");
-                    sources.set(name, { name, source, retryAt: 0 });
+                    // The writer arming a timer and the request delivering a wake
+                    // can be different principals. A merge retains request-only
+                    // grants. Replace services for dispatch. Keep next inside the
+                    // writer's transaction during deadline reconciliation.
+                    const owner = yield* Effect.context<never>();
+                    const sourceTasks = yield* FiberSet.make<unknown, never>();
+                    // Use the same clock for eligibility and execution, even if
+                    // the host supplies a scoped clock only when delivering a wake.
+                    const runDue = (active: Tasks): DeadlineSource["runDue"] =>
+                        Effect.updateContext(source.runDue, (delivery) => {
+                            const launch: Start = (work) =>
+                                Effect.uninterruptible(
+                                    Effect.gen(function* () {
+                                        // A delivery may close its own source.
+                                        // Install both owners before it can execute.
+                                        const fiber = yield* FiberSet.run(
+                                            sourceTasks,
+                                            Effect.interruptible(work),
+                                            { startImmediately: false }
+                                        );
+                                        yield* FiberSet.add(active, fiber);
+                                    })
+                                );
+                            return Context.add(
+                                Context.add(owner, Clock.Clock, Context.get(delivery, Clock.Clock)),
+                                startDelivery,
+                                launch
+                            );
+                        });
+                    sources.set(name, { name, next: source.next, runDue, retryAt: 0 });
                     yield* arm.pipe(
                         Effect.onError(() =>
                             Effect.sync(() => {

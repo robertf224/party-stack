@@ -3,11 +3,10 @@ import { Predicate, Schema } from "effect";
 import type {
     OntologyIR,
     OntologyMutator,
-    OntologyMutatorObjects,
+    OntologyReadTx,
     OntologyMutatorTx,
     OntologyPropertyChange,
 } from "@party-stack/ontology";
-import type { InitialQueryBuilder } from "@tanstack/db";
 
 /**
  * Structural subset of Foundry's staged-write `WriteableClient`.
@@ -23,7 +22,8 @@ export interface FoundryStagedWriteClient {
         changes: Record<string, unknown>
     ): Promise<unknown>;
     delete(object: { $apiName: string; $primaryKey: string | number }): Promise<unknown>;
-    query?<T>(build: (query: InitialQueryBuilder, objects: OntologyMutatorObjects) => unknown): Promise<T>;
+    readonly query?: OntologyReadTx["query"];
+    readonly get?: OntologyReadTx["get"];
 }
 
 export interface CreateFoundryStagedWriteMutatorTxOptions {
@@ -101,14 +101,20 @@ export function createFoundryStagedWriteMutatorTx(
     options: CreateFoundryStagedWriteMutatorTxOptions
 ): OntologyMutatorTx {
     return {
-        query: async (build) => {
-            if (!options.client.query) {
+        get:
+            options.client.get?.bind(options.client) ??
+            (async () => {
+                throw new Error(
+                    "Foundry staged-write reads require a get adapter backed by the ambient staged-write client."
+                );
+            }),
+        query:
+            options.client.query?.bind(options.client) ??
+            (async () => {
                 throw new Error(
                     "Foundry staged-write mutator queries require a query adapter backed by the ambient staged-write client."
                 );
-            }
-            return options.client.query(build);
-        },
+            }),
         mutate: new Proxy(
             {},
             {

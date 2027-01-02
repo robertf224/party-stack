@@ -1,13 +1,14 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { DemandHighlight, revealDemandOwners } from "./attribution/Highlight.js";
+import { queryOwners } from "./attribution/native.js";
 import { attributionRevision, subscribeAttribution, type DemandOwner } from "./attribution/registry.js";
-import { demandOwners, demandRequests } from "./attribution/tanstack.js";
 import { useReplicaStatus } from "./diagnostics.js";
 import { QueryOwners } from "./QueryOwners.js";
 import { QueryPills } from "./QueryPills.js";
-import { QueryPushdown, RequestedQuery } from "./QueryPushdown.js";
+import { QueryPushdown } from "./QueryPushdown.js";
+import { QueryDocumentView } from "./QueryView.js";
 import { demandId, queryLoads, type ReplicationLoad } from "./replicationActivity.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { InspectedReplica } from "./types.js";
 
 const noOwners: readonly DemandOwner[] = [];
 const serverRevision = () => 0;
@@ -46,7 +47,7 @@ export function QueryLoadStats({
     );
 }
 
-export function Queries({ ontology }: { ontology: LiveOntology }) {
+export function Queries({ ontology }: { ontology: InspectedReplica }) {
     useSyncExternalStore(subscribeAttribution, attributionRevision, serverRevision);
     const [highlighted, highlight] = useState<string>();
     const { status, error } = useReplicaStatus(ontology.diagnostics);
@@ -70,9 +71,7 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                     Number(Boolean(b.query?.where)) - Number(Boolean(a.query?.where)) ||
                     a.objectType.localeCompare(b.objectType)
             ) ?? [];
-    const ownersByDemand = new Map(
-        demands.map((demand) => [demandId(demand), demandOwners(demand, Object.values(ontology.objects))])
-    );
+    const attribution = queryOwners(ontology.diagnostics, ontology.ir);
     return (
         <div className="ps-diagnostics-screen" aria-label="Queries inspector">
             {error && (
@@ -99,8 +98,8 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                     const checking =
                         latest?.outcome === "running" ||
                         Boolean(upstreamDemand && upstreamDemand.installed !== upstreamDemand.revision);
-                    const owners = ownersByDemand.get(key) ?? noOwners;
-                    const requests = demandRequests(demand, Object.values(ontology.objects));
+                    const tracked = attribution.get(key);
+                    const owners = tracked?.owners ?? noOwners;
                     return (
                         <article
                             className="ps-query-card"
@@ -125,27 +124,39 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                                     onClear={() => highlight(undefined)}
                                 >
                                     <QueryOwners owners={owners} />
-                                    {requests.length ? (
-                                        requests.map((request, index) => (
-                                            <RequestedQuery
-                                                key={index}
-                                                request={request}
-                                                demand={demand}
-                                                object={object}
-                                            />
-                                        ))
-                                    ) : (
-                                        <QueryPills
-                                            query={demand.query}
-                                            object={object}
-                                            objectType={demand.objectType}
-                                        />
-                                    )}
+                                    <QueryPills
+                                        query={demand.query}
+                                        object={object}
+                                        objectType={demand.objectType}
+                                    />
                                 </QueryTarget>
                             </header>
                             <QueryPushdown
                                 key={ontology.replica?.sourceId}
-                                requests={requests}
+                                native={
+                                    tracked && (
+                                        <>
+                                            {[...tracked.fragments].map(([id, { owner, fields }]) => (
+                                                <p
+                                                    key={id}
+                                                    title={owner.source}
+                                                    className="ps-query-step-note ps-query-fragment"
+                                                >
+                                                    <strong>{owner.name}</strong>{" "}
+                                                    {fields.join(", ") || "Nested selection"}
+                                                </p>
+                                            ))}
+                                            {tracked.queries.map((query, index) => (
+                                                <QueryDocumentView
+                                                    key={index}
+                                                    query={query}
+                                                    ir={ontology.ir}
+                                                    label="Requested query"
+                                                />
+                                            ))}
+                                        </>
+                                    )
+                                }
                                 demand={demand}
                                 load={latest}
                                 previousLoad={previousLoad}
@@ -175,7 +186,7 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                 )}
             </div>
             <DemandHighlight
-                owners={highlighted ? (ownersByDemand.get(highlighted) ?? noOwners) : noOwners}
+                owners={highlighted ? (attribution.get(highlighted)?.owners ?? noOwners) : noOwners}
             />
         </div>
     );

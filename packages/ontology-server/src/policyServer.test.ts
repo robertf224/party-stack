@@ -1,11 +1,12 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectExecutor, queryData, readObjects, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o } from "@party-stack/ontology-spec";
+import { Type, ObjectEdit, Expression } from "@party-stack/ontology-spec";
 import {
     and,
+    user as currentUser,
     context,
     eq,
     exists,
@@ -17,7 +18,7 @@ import {
     sub,
     validatePolicy,
 } from "@party-stack/ontology-spec/query/ir";
-import { contextPartition } from "@party-stack/ontology-spec/utils";
+import { replicaOwner } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -39,20 +40,18 @@ import type {
 } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
-const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
+const property = (name: string, type: TypeDef = Type.string({})) => ({ name, displayName: name, type });
 function definition(): OntologyIR {
     const target = {
         from: { source: { objectType: "Item" }, binding: "target" },
-        where: and(eq(field("target", "id"), input("item")), eq(field("target", "owner"), context("user"))),
+        where: and(eq(field("target", "id"), input("item")), eq(field("target", "owner"), currentUser())),
         select: [selectField("id", field("target", "id"))],
     };
     return {
         types: [],
         linkTypes: [],
-        context: {
-            type: o.struct({ fields: [property("user"), property("tenant"), property("role")] }),
-            partition: [["tenant"], ["user"]],
-        },
+        user: Type.string({}),
+        context: { type: Type.struct({ fields: [property("tenant"), property("role")] }) },
         objectTypes: [
             {
                 name: "Item",
@@ -63,8 +62,8 @@ function definition(): OntologyIR {
                     property("id"),
                     property("owner"),
                     property("title"),
-                    property("secret", o.optional({ type: o.string({}) })),
-                    property("personal", o.optional({ type: o.string({}) })),
+                    property("secret", Type.optional({ type: Type.string({}) })),
+                    property("personal", Type.optional({ type: Type.string({}) })),
                 ],
             },
         ],
@@ -73,25 +72,24 @@ function definition(): OntologyIR {
                 name: "edit",
                 displayName: "Edit",
                 parameters: [
-                    property("item", o.objectReference({ objectType: "Item" })),
+                    property("item", Type.objectReference({ objectType: "Item" })),
                     property("title"),
                     property("owner"),
                 ],
-                logic: [],
             },
         ],
         functions: ["peek", "privileged"].map((name) => ({
             name,
             displayName: name,
-            parameters: [property("item", o.objectReference({ objectType: "Item" }))],
-            returnType: o.optional({ type: o.string({}) }),
+            parameters: [property("item", Type.objectReference({ objectType: "Item" }))],
+            returnType: Type.optional({ type: Type.string({}) }),
         })),
         policy: {
             objects: {
                 select: [
                     sub("items", {
                         from: { source: { objectType: "Item" }, binding: "i" },
-                        where: eq(field("i", "owner"), context("user")),
+                        where: eq(field("i", "owner"), currentUser()),
                         select: [
                             ...["id", "owner", "title"].map((name) => selectField(name, field("i", name))),
                             selectCase({
@@ -118,7 +116,7 @@ function definition(): OntologyIR {
                 {
                     actionType: "edit",
                     check: exists(target),
-                    bind: [{ parameter: "owner", expression: context("user") }],
+                    bind: [{ parameter: "owner", expression: currentUser() }],
                 },
             ],
             functions: [
@@ -151,10 +149,10 @@ test.each(["inline", "named"] as const)(
             Effect.scoped(
                 Effect.gen(function* () {
                     const ir = definition();
-                    const resultType = o.struct({ fields: [property("message")] });
+                    const resultType = Type.struct({ fields: [property("message")] });
                     if (kind === "named") ir.types.push({ name: "SaveResult", type: resultType });
                     ir.actionTypes[0]!.returnType =
-                        kind === "named" ? o.ref({ name: "SaveResult" }) : resultType;
+                        kind === "named" ? Type.reference({ name: "SaveResult" }) : resultType;
                     const result = { message: "saved" };
                     const backend = yield* ownedFixture({
                         ir,
@@ -238,6 +236,115 @@ test("draft checks preserve unknown parameters without permitting an unknown act
     );
 });
 
+test("a projected query reads linked items once and drops a revoked parent on the next read", async () => {
+    const ir = definition();
+    ir.actionTypes = [];
+    ir.functions = [];
+    ir.objectTypes.push({
+        name: "Project",
+        displayName: "Project",
+        pluralDisplayName: "Projects",
+        primaryKey: "id",
+        properties: [property("id"), property("admin")],
+    });
+    const projects = { source: { objectType: "Project" }, binding: "p" };
+    const items = { source: { objectType: "Item" }, binding: "item" };
+    const link = eq(field("p", "id"), field("item", "owner"));
+    const id = selectField("id", field("p", "id"));
+    ir.policy = {
+        objects: {
+            select: [
+                sub("adminProjects", {
+                    from: projects,
+                    where: eq(field("p", "admin"), currentUser()),
+                    select: [
+                        id,
+                        sub("visibleItems", {
+                            from: items,
+                            where: link,
+                            select: ["owner", "title"].map((name) => selectField(name, field("item", name))),
+                        }),
+                    ],
+                }),
+            ],
+        },
+    };
+    const query = {
+        select: [
+            sub("projects", {
+                from: projects,
+                select: [
+                    id,
+                    sub("tasks", {
+                        from: items,
+                        where: link,
+                        select: [selectField("title", field("item", "title"))],
+                    }),
+                ],
+            }),
+        ],
+    };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    ir,
+                    namespace: "admin-projects",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                yield* owned.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        for (const id of ["a", "b", "c"]) {
+                            yield* tx.put("Project", { id, admin: id === "b" ? "bob" : "alice" });
+                            yield* tx.put("Item", { id, owner: id, title: id, secret: "never returned" });
+                        }
+                    })
+                );
+                const reads: string[] = [];
+                const storage: OwnedStorageService = {
+                    ...owned.storage,
+                    read: (work, plan) =>
+                        owned.storage.read(
+                            (tx) =>
+                                work({
+                                    ...tx,
+                                    loadSubset: (type, scan) => {
+                                        reads.push(type);
+                                        return tx.loadSubset(type, scan);
+                                    },
+                                }),
+                            plan
+                        ),
+                };
+                const instrumented: OwnedBackendService = { ...owned, storage };
+                const { backend } = yield* projectOntologyBackend({
+                    backend: instrumented,
+                    ir,
+                    context: principal,
+                });
+                const row = (id: string) => ({ id, tasks: [{ title: id }] });
+                reads.length = 0;
+                expect(yield* queryData(backend, query)).toEqual({ projects: [row("a"), row("c")] });
+                expect(reads).toEqual(["Project", "Item"]);
+                yield* owned.storage.transaction((tx) => tx.put("Project", { id: "a", admin: "bob" }));
+                expect(yield* queryData(backend, query)).toEqual({ projects: [row("c")] });
+                expect(
+                    yield* queryData(backend, {
+                        select: [
+                            sub("direct", {
+                                from: items,
+                                where: eq(field("item", "owner"), literal("a")),
+                                select: [selectField("title", field("item", "title"))],
+                            }),
+                        ],
+                    })
+                ).toEqual({ direct: [] });
+            })
+        )
+    );
+});
+
 test("schema projection includes grants from repeated types and ancestor selections", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -282,7 +389,7 @@ test("schema projection includes grants from repeated types and ancestor selecti
                     "secret",
                 ]);
                 expect(
-                    (yield* view.backend.loadSubset(objectSubset("Item"))).rows.map((r) => r.value)
+                    (yield* readObjects(view.backend, objectSubset("Item"))).rows.map((r) => r.value)
                 ).toEqual([
                     { id: "a", secret: "a-secret" },
                     { id: "b", title: "B" },
@@ -300,8 +407,8 @@ test("a policy-bound owned function cannot receive an independent storage reader
                 ir.functions.push({
                     name: "inspect",
                     displayName: "Inspect",
-                    parameters: [property("file", o.attachment({}))],
-                    returnType: o.boolean({}),
+                    parameters: [property("file", Type.attachment({}))],
+                    returnType: Type.boolean({}),
                 });
                 ir.policy!.functions!.push({ function: "inspect", check: literal(true) });
                 const owned = yield* ownedFixture({
@@ -382,7 +489,12 @@ test("owned checks share the mutation snapshot and handlers only receive their g
             } satisfies OwnedBackendService;
             const view = yield* projectOntologyBackend({ backend, ir, context: principal });
             expect(yield* view.backend.executeFunction("peek", { item: "a" })).toBeUndefined();
+            expect(preflightReads).toBe(1);
             expect(yield* view.backend.executeFunction("privileged", { item: "a" })).toBe("private");
+            // Each row-dependent function has one admission check even if
+            // its handler never reads. Actions must still check inside the write.
+            expect(preflightReads).toBe(2);
+            preflightReads = 0;
             const action = {
                 id: "one",
                 name: "edit",
@@ -432,25 +544,28 @@ test("generated action updates preserve unread properties and untouched nested f
         Effect.gen(function* () {
             const ir = definition();
             ir.objectTypes[0]!.properties.push(
-                property("profile", o.struct({ fields: [property("visible"), property("hidden")] }))
+                property("profile", Type.struct({ fields: [property("visible"), property("hidden")] }))
             );
             const root = ir.policy!.objects.select[0]!;
             if (root.kind === "sub")
                 root.value.query.select = root.value.query.select.filter(
                     (s) => s.kind !== "field" || s.value.name !== "owner"
                 );
-            ir.actionTypes[0]!.logic = [
-                o.ActionLogicStep.updateObject({
-                    object: { name: "item" },
-                    values: [
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
-                        {
-                            property: ["profile", "visible"],
-                            value: o.Expression.inputReference({ name: "title" }),
-                        },
-                    ],
-                }),
-            ];
+            ir.actionTypes[0]!.program = {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "item" },
+                        values: [
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                            {
+                                property: ["profile", "visible"],
+                                value: Expression.inputReference({ name: "title" }),
+                            },
+                        ],
+                    }),
+                ],
+            };
             const owned = yield* ownedFixture({
                 ir,
                 namespace: "private-field-updates",
@@ -487,7 +602,7 @@ test("generated action updates preserve unread properties and untouched nested f
                 secret: "private",
                 profile: { visible: "New", hidden: "keep" },
             });
-            expect((yield* view.backend.loadSubset(objectSubset("Item"))).rows[0]?.value).toEqual({
+            expect((yield* readObjects(view.backend, objectSubset("Item"))).rows[0]?.value).toEqual({
                 id: "a",
                 title: "New",
             });
@@ -499,20 +614,23 @@ test("a shared native backend uses each invocation's trusted context without ret
     await Effect.runPromise(
         Effect.gen(function* () {
             const ir = definition();
-            ir.actionTypes[0]!.logic = [
-                o.ActionLogicStep.updateObject({
-                    object: { name: "item" },
-                    values: [
-                        { property: ["title"], value: o.Expression.inputReference({ name: "title" }) },
-                        { property: ["owner"], value: o.Expression.contextReference({ name: "user" }) },
-                    ],
-                }),
-            ];
+            ir.actionTypes[0]!.program = {
+                kind: "atomic",
+                edits: [
+                    ObjectEdit.updateObject({
+                        object: { name: "item" },
+                        values: [
+                            { property: ["title"], value: Expression.inputReference({ name: "title" }) },
+                            { property: ["owner"], value: Expression.user() },
+                        ],
+                    }),
+                ],
+            };
             ir.functions.push({
                 name: "actor",
                 displayName: "Actor",
                 parameters: [],
-                returnType: o.string({}),
+                returnType: Type.string({}),
             });
             ir.policy!.functions!.push({ function: "actor", check: literal(true) });
             const tables = yield* Memory.make();
@@ -592,22 +710,20 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 });
                 expect(view.ir.policy).toBeUndefined();
                 expect(view.ir.context?.type).toEqual(ir.context?.type);
-                expect(view.ir.context?.partition).toEqual(ir.context?.partition);
+                expect(view.ir.context).toEqual(ir.context);
                 expect(view.ir.objectTypes[0]?.properties.find((p) => p.name === "secret")).toBeUndefined();
                 expect(view.ir.objectTypes[0]?.properties.find((p) => p.name === "personal")?.type.kind).toBe(
                     "optional"
                 );
                 expect(view.ir.actionTypes[0]?.parameters.map((p) => p.name)).toEqual(["item", "title"]);
-                expect(view.backend.changes).toBeUndefined();
-                expect(view.backend.subscribeSelection).toBeUndefined();
+                expect(view.backend.changes?.mode).toBe("projection");
+                expect(view.backend.liveQuery).toBeDefined();
                 const other = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
                     context: { ...principal, tenant: "other" },
                 });
-                expect(contextPartition(other.ir, other.context)).not.toBe(
-                    contextPartition(view.ir, view.context)
-                );
+                expect(replicaOwner(other.context)).toBe(replicaOwner(view.context));
                 const admin = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
@@ -621,8 +737,8 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 // The caller is described the projected definition, which its `meta` resource serves.
                 expect(description.definitionHash).toBe(yield* ontologyDefinitionHash(view.ir));
                 expect(description.context).toEqual(principal);
-                expect(description.queries).toBe(true);
-                expect(description.changes).toBe(false);
+                expect(description).not.toHaveProperty("query");
+                expect(description.changes?.mode).toBe("projection");
                 const answer = yield* client.Query({
                     document: {
                         select: [
@@ -633,10 +749,33 @@ test("projected discovery, finite queries and private protocol boundaries use th
                         ],
                     },
                 });
-                expect(answer).toEqual({ items: [{ title: "Personal" }] });
-                expect(yield* Effect.result(client.PullChanges({}))).toMatchObject({
+                expect(answer).toEqual({ data: { items: [{ title: "Personal" }] } });
+                const page = yield* client.PullChanges({});
+                expect(page.commits).toEqual([
+                    {
+                        cursor: page.cursor,
+                        changes: [
+                            {
+                                kind: "put",
+                                objectType: "Item",
+                                key: "a",
+                                value: { id: "a", owner: "alice", title: "Personal", personal: "allowed" },
+                            },
+                        ],
+                    },
+                ]);
+                yield* owned.storage.transaction((tx) =>
+                    tx.patch("Item", "a", [{ path: ["secret"], value: "changed" }])
+                );
+                expect(yield* client.PullChanges({ cursor: page.cursor })).toEqual({
+                    cursor: page.cursor,
+                    commits: [],
+                    hasMore: false,
+                });
+                const native = yield* owned.changes!.pull({});
+                expect(yield* Effect.result(client.PullChanges({ cursor: native.cursor }))).toMatchObject({
                     _tag: "Failure",
-                    failure: { kind: "NotFound" },
+                    failure: { kind: "HistoryExpired" },
                 });
                 expect(yield* Effect.result(client.DeleteLocalData())).toMatchObject({
                     _tag: "Failure",
@@ -653,16 +792,20 @@ test("an incomplete provider subset cannot establish an authorization grant or a
         name: "partial",
         sourceId: "partial",
         supportsIdempotency: false,
-        loadSubset: () => Effect.succeed({ rows: [], complete: false }),
+        execute: objectExecutor(() => Effect.succeed({ rows: [], complete: false })),
         applyAction: () => Effect.die("Unexpected write"),
         executeFunction: () => Effect.void,
     });
     const view = await Effect.runPromise(
         projectOntologyBackend({ backend, ir: definition(), context: principal })
     );
+    expect(view.backend.changes).toBeUndefined();
     expect(
-        await Effect.runPromise(Effect.result(view.backend.loadSubset(objectSubset("Item"))))
-    ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
+        await Effect.runPromise(Effect.result(readObjects(view.backend, objectSubset("Item"))))
+    ).toMatchObject({
+        _tag: "Failure",
+        failure: { kind: "InvalidResponse" },
+    });
 });
 
 test("HTTP cached-proxy views guard warm shared data independently for each principal", async () => {
@@ -692,7 +835,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    loadSubset: owned.loadSubset,
+                    execute: objectExecutor((request) => readObjects(owned, request)),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -723,10 +866,10 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                         const connection = yield* makeOntologyHttpClient({
                             url: "https://ontology.test/rpc",
                         }).pipe(Effect.flatMap((server) => server.ontology()));
-                        partitions.push(contextPartition(connection.ir!, connection.context!));
+                        partitions.push(replicaOwner(connection.context!));
                         expect(connection.context?.user).toBe(user);
                         expect(connection.backend.changes).toBeUndefined();
-                        const rows = yield* connection.backend.loadSubset(objectSubset("Item"));
+                        const rows = yield* readObjects(connection.backend, objectSubset("Item"));
                         expect(rows.rows.map((r) => r.value)).toEqual([
                             {
                                 id: user === "alice" ? "a" : "b",
@@ -771,7 +914,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     types: [],
                     linkTypes: [],
                     functions: [],
-                    context: { type: o.struct({ fields: [property("user")] }) },
+                    user: Type.string({}),
                     objectTypes: [
                         object("PostApproval", ["person"]),
                         object("Person", ["name", "ssn"]),
@@ -783,24 +926,27 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                             name: "submitBid",
                             displayName: "Submit bid",
                             parameters: [
-                                property("approval", o.objectReference({ objectType: "PostApproval" })),
+                                property("approval", Type.objectReference({ objectType: "PostApproval" })),
                                 property("title"),
                                 {
-                                    ...property("note", o.optional({ type: o.string({}) })),
-                                    defaultValue: context("user"),
+                                    ...property("note", Type.optional({ type: Type.string({}) })),
+                                    defaultValue: currentUser(),
                                 },
                             ],
-                            logic: [
-                                o.ActionLogicStep.createObject({
-                                    objectType: "Bid",
-                                    values: [
-                                        { property: ["id"], value: literal("new-bid") },
-                                        { property: ["approval"], value: input("approval") },
-                                        { property: ["title"], value: input("title") },
-                                        { property: ["createdBy"], value: context("user") },
-                                    ],
-                                }),
-                            ],
+                            program: {
+                                kind: "atomic",
+                                edits: [
+                                    ObjectEdit.createObject({
+                                        objectType: "Bid",
+                                        values: [
+                                            { property: ["id"], value: literal("new-bid") },
+                                            { property: ["approval"], value: input("approval") },
+                                            { property: ["title"], value: input("title") },
+                                            { property: ["createdBy"], value: currentUser() },
+                                        ],
+                                    }),
+                                ],
+                            },
                         },
                     ],
                 };
@@ -840,7 +986,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    loadSubset: owned.loadSubset,
+                    execute: objectExecutor((request) => readObjects(owned, request)),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -860,11 +1006,13 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     names.map((name) => selectField(name, field(binding, name)));
                 const tokenIR: OntologyIR = {
                     ...sourceIR,
+                    user: undefined,
                     context: {
-                        type: o.struct({
-                            fields: [property("approval", o.objectReference({ objectType: "PostApproval" }))],
+                        type: Type.struct({
+                            fields: [
+                                property("approval", Type.objectReference({ objectType: "PostApproval" })),
+                            ],
                         }),
-                        partition: [["approval"]],
                     },
                     policy: {
                         objects: {
@@ -943,22 +1091,24 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                         const action = client.ir!.actionTypes[0]!;
                         expect(action.parameters.map((p) => p.name)).toEqual(["title", "note"]);
                         expect(action.parameters[1]!.defaultValue).toBeUndefined();
-                        expect(action.logic).toEqual([]);
+                        expect(action.prediction).toBeUndefined();
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("PostApproval"))).rows.map(
+                            (yield* readObjects(client.backend, objectSubset("PostApproval"))).rows.map(
                                 (row) => row.key
                             )
                         ).toEqual([approval]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Person"))).rows.map(
+                            (yield* readObjects(client.backend, objectSubset("Person"))).rows.map(
                                 (row) => row.value
                             )
                         ).toEqual([{ id: `person-${approval}`, name: `Person ${approval}` }]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Bid"))).rows.map((row) => row.key)
+                            (yield* readObjects(client.backend, objectSubset("Bid"))).rows.map(
+                                (row) => row.key
+                            )
                         ).toEqual([`bid-${approval}`]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Post"))).rows.map(
+                            (yield* readObjects(client.backend, objectSubset("Post"))).rows.map(
                                 (row) => row.key
                             )
                         ).toEqual(["anywhere"]);
@@ -987,11 +1137,12 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
         name: "drift",
         sourceId: "drift",
         supportsIdempotency: false,
-        loadSubset: () =>
+        execute: objectExecutor(() =>
             Effect.sync(() => {
                 providerCalls++;
                 return { complete: true, rows: [] };
-            }),
+            })
+        ),
         applyAction: () =>
             Effect.sync(() => {
                 providerCalls++;
@@ -1011,7 +1162,7 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
         (p) => p.name !== "owner"
     );
     const changedParameter = definition();
-    changedParameter.actionTypes[0]!.parameters.find((p) => p.name === "owner")!.type = o.integer({});
+    changedParameter.actionTypes[0]!.parameters.find((p) => p.name === "owner")!.type = Type.integer({});
     for (const ir of [changedField, removedParameter, changedParameter]) {
         expect(
             await Effect.runPromise(

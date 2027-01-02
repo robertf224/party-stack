@@ -22,7 +22,7 @@ function resolveReferencePath(
             optional = true;
             return resolve(value.value.type, seen);
         }
-        if (value?.kind !== "ref") return value;
+        if (value?.kind !== "reference") return value;
         if (seen.has(value.value.name)) return undefined;
         return resolve(
             ir.types.find((t) => t.name === value.value.name)?.type,
@@ -32,11 +32,13 @@ function resolveReferencePath(
     let type =
         node.kind === "inputReference"
             ? inputs.find((field) => field.name === node.value.name)?.type
-            : node.kind === "contextReference"
-              ? ir.context?.type
-              : node.kind === "localReference"
-                ? locals.get(node.value.name)
-                : undefined;
+            : node.kind === "user"
+              ? ir.user
+              : node.kind === "contextReference"
+                ? ir.context?.type
+                : node.kind === "localReference"
+                  ? locals.get(node.value.name)
+                  : undefined;
     if (node.kind === "contextReference") path.unshift(node.value.name);
     for (const name of path) {
         const source = resolve(type);
@@ -65,7 +67,7 @@ export function resolveLookupReference(
  * an input/context/local reference path to a list, and otherwise shadows any outer binding. */
 export function bindLookupScope(
     ir: OntologyIR,
-    map: MapExpression,
+    map: Pick<MapExpression, "binding" | "source">,
     inputs: readonly FieldDef[] = [],
     locals: LookupScope = new Map()
 ): LookupScope {

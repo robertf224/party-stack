@@ -1,14 +1,14 @@
-import { defineFragment, useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import { Folder } from "lucide-react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { FolderMenu, folderMenuFragment } from "./FolderMenu";
+import type { FragmentData } from "@party-stack/ontology/query";
 import type { ReactElement, ReactNode } from "react";
 
-export const folderLinkFragment = defineFragment(objects.Notebook, (folder) => ({
+export const folderLinkFragment = query.fragment("Notebook", (folder) => ({
     id: folder.id,
     name: folder.name,
     color: folder.color,
-    menu: folderMenuFragment.include(folder),
+    menu: folderMenuFragment(folder),
 }));
 
 export function FolderLink({
@@ -16,21 +16,20 @@ export function FolderLink({
     nav,
     trailing,
 }: {
-    folder: FragmentRef<typeof folderLinkFragment>;
+    folder: FragmentData<typeof folderLinkFragment>;
     nav: (id: string, name: string, icon: ReactNode, trailing?: ReactNode) => ReactElement;
     trailing?: ReactNode;
 }) {
-    const { data: value } = useFragment(folder);
-    return value ? (
+    return (
         <FolderMenu
-            folder={value.menu}
+            folder={folder.menu}
             contextMenu
             trigger={nav(
-                `folder:${value.id}`,
-                value.name,
-                <Folder style={{ color: value.color }} />,
+                `folder:${folder.id}`,
+                folder.name,
+                <Folder style={{ color: folder.color }} />,
                 trailing
             )}
         />
-    ) : null;
+    );
 }

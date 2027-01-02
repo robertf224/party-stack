@@ -5,7 +5,7 @@ function isStruct(value: unknown): value is Record<string, unknown> {
 export function getAtPath(value: unknown, path: readonly string[]): unknown {
     let current = value;
     for (const segment of path) {
-        if (!isStruct(current)) return undefined;
+        if (!isStruct(current) || !Object.hasOwn(current, segment)) return undefined;
         current = current[segment];
     }
     return current;
@@ -16,6 +16,13 @@ export function setAtPath<T>(value: T, path: readonly string[], replacement: unk
         throw new Error("Property paths must not be empty.");
     }
     return setAtPathInternal(value, path, replacement, path, []) as T;
+}
+
+/** Explicit action clears remove a field. An absent argument produces no
+ * assignment in the first place. Preserve this distinction in predictions,
+ * committed rows, and intermediate change feeds. */
+export function patchAtPath<T>(value: T, path: readonly string[], replacement: unknown): T {
+    return replacement === undefined ? unsetAtPath(value, path) : setAtPath(value, path, replacement);
 }
 
 function setAtPathInternal(
@@ -36,10 +43,13 @@ function setAtPathInternal(
     const struct = value ?? {};
     return {
         ...struct,
-        [segment!]: setAtPathInternal(struct[segment!], rest, replacement, fullPath, [
-            ...traversedPath,
-            segment!,
-        ]),
+        [segment!]: setAtPathInternal(
+            Object.hasOwn(struct, segment!) ? struct[segment!] : undefined,
+            rest,
+            replacement,
+            fullPath,
+            [...traversedPath, segment!]
+        ),
     };
 }
 
@@ -57,7 +67,7 @@ function unsetAtPathInternal(value: unknown, path: readonly string[]): unknown {
     const result = { ...value };
     if (rest.length === 0) {
         delete result[segment!];
-    } else if (segment! in result) {
+    } else if (Object.hasOwn(result, segment!)) {
         result[segment!] = unsetAtPathInternal(result[segment!], rest);
     }
     return result;

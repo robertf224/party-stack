@@ -1,13 +1,14 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
-import { o } from "./ir/index.js";
+import { Type } from "./ir/index.js";
 import {
+    projectFields,
     applyLensToObject,
     applyLensToObjectType,
     applyLensPatchToObject,
     mapTargetPathToSourceWithLens,
 } from "./lenses.js";
-import type { Lens, ObjectTypeDef } from "./ir/index.js";
+import type { ObjectTypeDef } from "./ir/index.js";
 
 const source: ObjectTypeDef = {
     name: "FoundryUser",
@@ -15,30 +16,20 @@ const source: ObjectTypeDef = {
     pluralDisplayName: "Foundry users",
     primaryKey: "id",
     properties: [
-        { name: "id", displayName: "ID", type: o.string({}) },
-        { name: "givenName", displayName: "Given name", type: o.optional({ type: o.string({}) }) },
-        { name: "familyName", displayName: "Family name", type: o.optional({ type: o.string({}) }) },
-        { name: "email", displayName: "Email", type: o.optional({ type: o.string({}) }) },
+        { name: "id", displayName: "ID", type: Type.string({}) },
+        { name: "givenName", displayName: "Given name", type: Type.optional({ type: Type.string({}) }) },
+        { name: "familyName", displayName: "Family name", type: Type.optional({ type: Type.string({}) }) },
+        { name: "email", displayName: "Email", type: Type.optional({ type: Type.string({}) }) },
         {
             name: "profilePicture",
             displayName: "Profile picture",
-            type: o.optional({ type: o.attachment({}) }),
+            type: Type.optional({ type: Type.attachment({}) }),
         },
-        { name: "admin", displayName: "Admin", type: o.boolean({}) },
+        { name: "admin", displayName: "Admin", type: Type.boolean({}) },
     ],
 };
 
-const lens: Lens = {
-    operations: [
-        o.LensOp.move({
-            from: ["profilePicture"],
-            to: ["avatar"],
-        }),
-        o.LensOp.select({
-            properties: ["id", "givenName", "familyName", "email", "avatar"],
-        }),
-    ],
-};
+const lens = projectFields("id", "givenName", "familyName", "email", { avatar: "profilePicture" });
 
 describe("ontology lenses", () => {
     it("derives an object type through move and select", () => {
@@ -48,11 +39,19 @@ describe("ontology lenses", () => {
             pluralDisplayName: "Users",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "givenName", displayName: "Given name", type: o.optional({ type: o.string({}) }) },
-                { name: "familyName", displayName: "Family name", type: o.optional({ type: o.string({}) }) },
-                { name: "email", displayName: "Email", type: o.optional({ type: o.string({}) }) },
-                { name: "avatar", displayName: "Avatar", type: o.optional({ type: o.attachment({}) }) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                {
+                    name: "givenName",
+                    displayName: "Given name",
+                    type: Type.optional({ type: Type.string({}) }),
+                },
+                {
+                    name: "familyName",
+                    displayName: "Family name",
+                    type: Type.optional({ type: Type.string({}) }),
+                },
+                { name: "email", displayName: "Email", type: Type.optional({ type: Type.string({}) }) },
+                { name: "avatar", displayName: "Avatar", type: Type.optional({ type: Type.attachment({}) }) },
             ],
         });
     });
@@ -89,13 +88,7 @@ describe("ontology lenses", () => {
                 profilePicture: undefined,
                 admin: false,
             },
-            {
-                operations: [
-                    o.LensOp.select({
-                        properties: ["id", "updatedAt"],
-                    }),
-                ],
-            }
+            projectFields("id", "updatedAt")
         );
         expect(projected.updatedAt).toBe(updatedAt);
     });

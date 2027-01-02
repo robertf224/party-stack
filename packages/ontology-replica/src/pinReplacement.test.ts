@@ -1,7 +1,13 @@
 import { expect, it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    readObjects,
+    makeOntologyBackend,
+} from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { o } from "@party-stack/ontology-spec";
+import { Type } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -37,7 +43,7 @@ const ir: OntologyIR = {
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
         },
         {
             name: "Issue",
@@ -45,8 +51,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "Id", type: o.string({}) },
-                { name: "project", displayName: "Project", type: o.string({}) },
+                { name: "id", displayName: "Id", type: Type.string({}) },
+                { name: "project", displayName: "Project", type: Type.string({}) },
             ],
         },
     ],
@@ -82,14 +88,15 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        execute: objectExecutor((request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery(
                     (data[subset.objectType] ?? []).map((value) => ({ key: value.id as string, value })),
                     subset.query
                 ),
-            })),
+            }))
+        ),
     });
     /** A kernel and one query pin over the given storage, as a replica owner would open them. */
     const open = (settings: {
@@ -229,15 +236,25 @@ it.effect("replacing a query cancels its pending acquisition and cannot install 
                 objectCacheGc: false,
                 backend: {
                     ...f.backend,
-                    loadSubset: (request) =>
-                        Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
-                            JSON.stringify(subset.query).includes('"b"')
-                                ? Deferred.succeed(entered, undefined).pipe(
-                                      Effect.andThen(Effect.never),
-                                      Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
-                                  )
-                                : f.backend.loadSubset(request)
-                        ),
+                    execute: (requestDocument, requestSettings) => {
+                        if (requestSettings?.coverage)
+                            return coverageSelection(requestDocument, requestSettings).pipe(
+                                Effect.flatMap((request) => {
+                                    return Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
+                                        JSON.stringify(subset.query).includes('"b"')
+                                            ? Deferred.succeed(entered, undefined).pipe(
+                                                  Effect.andThen(Effect.never),
+                                                  Effect.onInterrupt(() =>
+                                                      Deferred.succeed(interrupted, undefined)
+                                                  )
+                                              )
+                                            : readObjects(f.backend, request)
+                                    );
+                                }),
+                                Effect.map((snapshot) => objectResult(snapshot))
+                            );
+                        return f.backend.execute(requestDocument, requestSettings);
+                    },
                 },
             });
             yield* pin.setPin(document("b"));

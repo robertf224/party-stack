@@ -1,40 +1,62 @@
 import { IconNames } from "@party-stack/icons";
-import { o } from "./generated/builders.js";
+import { stringChoices } from "./choices.js";
+import { TypeDef as IRType } from "./generated/builders.js";
 import { policyTypes } from "./policy-schema.js";
 import { queryExpressionVariants, queryTypes } from "./query-schema.js";
 import type { OntologyIR } from "./generated/types.js";
+
+const checks = {
+    name: "checks",
+    displayName: "Checks",
+    description:
+        "All predicates must hold. A value provides the input value, an action provides its parameters.",
+    type: IRType.optional({ type: IRType.list({ elementType: IRType.reference({ name: "Check" }) }) }),
+};
 
 export default {
     types: [
         ...queryTypes,
         ...policyTypes,
         {
+            name: "Check",
+            description: "A deterministic predicate and optional public validation diagnostics.",
+            type: IRType.struct({
+                fields: [
+                    { name: "test", displayName: "Test", type: IRType.reference({ name: "Expression" }) },
+                    { name: "code", displayName: "Code", type: IRType.optional({ type: IRType.string() }) },
+                    {
+                        name: "message",
+                        displayName: "Message",
+                        type: IRType.optional({ type: IRType.string() }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "IconName",
             description: "A renderer-independent icon name from @party-stack/icons.",
-            type: o.string({
-                constraint: o.StringConstraint.enum({
-                    options: IconNames.map((value) => ({ value })),
-                }),
+            type: IRType.string({
+                ...stringChoices(IconNames.map((value) => ({ value }))),
             }),
         },
         {
             name: "IconDescriptor",
             description: "A portable icon descriptor with optional provider meta for lossless round trips.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.ref({ name: "IconName" }),
+                        type: IRType.reference({ name: "IconName" }),
                         description: "Renderer-independent icon name.",
                     },
                     {
                         name: "meta",
                         displayName: "Meta",
-                        type: o.optional({
-                            type: o.map({
-                                keyType: o.string({}),
-                                valueType: o.unknown({}),
+                        type: IRType.optional({
+                            type: IRType.map({
+                                keyType: IRType.string({}),
+                                valueType: IRType.unknown({}),
                             }),
                         }),
                         description: "Namespaced source-provider meta.",
@@ -44,12 +66,12 @@ export default {
         },
         {
             name: "Deprecation",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "message",
                         displayName: "Message",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -57,75 +79,33 @@ export default {
         {
             name: "StringSuggestion",
             description: "A suggested value for a string.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "value",
                         displayName: "Value",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "label",
                         displayName: "Label",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                     },
-                ],
-            }),
-        },
-        {
-            name: "StringEnumConstraint",
-            description: "Constrains a string to a set of allowed values.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "options",
-                        displayName: "Options",
-                        type: o.list({
-                            elementType: o.ref({ name: "StringSuggestion" }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "StringRegexConstraint",
-            description: "Constrains a string to a regex.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "regex",
-                        displayName: "Regex",
-                        type: o.string({}),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "StringConstraint",
-            description: "A constraint that can be applied to a string type.",
-            type: o.union({
-                variants: [
-                    { name: "enum", type: o.ref({ name: "StringEnumConstraint" }) },
-                    { name: "regex", type: o.ref({ name: "StringRegexConstraint" }) },
                 ],
             }),
         },
         {
             name: "StringTypeDef",
             description: "A string type with optional constraints.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
-                    {
-                        name: "constraint",
-                        displayName: "Constraint",
-                        type: o.optional({ type: o.ref({ name: "StringConstraint" }) }),
-                    },
+                    checks,
                     {
                         name: "suggestions",
                         displayName: "Suggestions",
-                        type: o.optional({
-                            type: o.list({
-                                elementType: o.ref({ name: "StringSuggestion" }),
+                        type: IRType.optional({
+                            type: IRType.list({
+                                elementType: IRType.reference({ name: "StringSuggestion" }),
                             }),
                         }),
                     },
@@ -135,54 +115,74 @@ export default {
         {
             name: "BooleanTypeDef",
             description: "A boolean type.",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "IntegerTypeDef",
             description: "A 32-bit integer type.",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         // TODO: Add a 64-bit integer ("long") type for integral values such as byte sizes.
         {
             name: "FloatTypeDef",
             description: "A 32-bit floating point type.",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "DoubleTypeDef",
             description: "A 64-bit floating point type.",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "DateTypeDef",
             description: "A date type (no time component).",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "TimestampTypeDef",
             description: "A timestamp type (instant in time).",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
         },
         {
             name: "GeopointTypeDef",
             description: "A geographic point (lat/lon).",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [checks] }),
+        },
+        {
+            name: "SubscriptionTypeDef",
+            description: "A subscription owned by the object property holding its handle.",
+            type: IRType.struct({ fields: [] }),
         },
         {
             name: "UnknownTypeDef",
             description: "An opaque type whose shape is not known at schema time.",
-            type: o.struct({ fields: [] }),
+            type: IRType.struct({ fields: [] }),
         },
         {
             name: "ListTypeDef",
             description: "A list/array type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "elementType",
                         displayName: "Element Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of elements in the list.",
+                    },
+                ],
+            }),
+        },
+        {
+            name: "StreamTypeDef",
+            description: "An ordered stream of function results, scoped to one invocation.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "elementType",
+                        displayName: "Element type",
+                        type: IRType.reference({ name: "TypeDef" }),
+                        description: "The type of each item.",
                     },
                 ],
             }),
@@ -190,18 +190,19 @@ export default {
         {
             name: "MapTypeDef",
             description: "A map/record type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "keyType",
                         displayName: "Key Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of keys (must be string right now).",
                     },
                     {
                         name: "valueType",
                         displayName: "Value Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of values.",
                     },
                 ],
@@ -210,36 +211,36 @@ export default {
         {
             name: "FieldDef",
             description: "Definition of a field in a struct.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The field name in code.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The field's type.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -247,12 +248,13 @@ export default {
         {
             name: "StructTypeDef",
             description: "A struct type with named fields.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "fields",
                         displayName: "Fields",
-                        type: o.list({ elementType: o.ref({ name: "FieldDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "FieldDef" }) }),
                     },
                 ],
             }),
@@ -260,18 +262,18 @@ export default {
         {
             name: "VariantDef",
             description: "Definition of a variant in a discriminated union.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The variant's discriminator value.",
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The variant's payload type.",
                     },
                 ],
@@ -280,12 +282,13 @@ export default {
         {
             name: "UnionTypeDef",
             description: "A discriminated union type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "variants",
                         displayName: "Variants",
-                        type: o.list({ elementType: o.ref({ name: "VariantDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "VariantDef" }) }),
                     },
                 ],
             }),
@@ -293,12 +296,12 @@ export default {
         {
             name: "OptionalTypeDef",
             description: "Wraps a type to make it optional.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The wrapped type.",
                     },
                 ],
@@ -307,18 +310,18 @@ export default {
         {
             name: "ResultTypeDef",
             description: "A result type (ok or error).",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "okType",
                         displayName: "Ok Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of the success value.",
                     },
                     {
                         name: "errType",
                         displayName: "Error Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type of the error value.",
                     },
                 ],
@@ -328,26 +331,26 @@ export default {
             name: "EncryptedTypeDef",
             description:
                 "An opaque encrypted-value handle whose plaintext is available only through explicit decryption.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "type",
                         displayName: "Plaintext Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type returned by an authorized decrypt operation.",
                     },
                 ],
             }),
         },
         {
-            name: "TypeRef",
+            name: "ReferenceTypeDef",
             description: "A reference to a named type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The name of the referenced type.",
                     },
                 ],
@@ -357,63 +360,76 @@ export default {
             name: "TypeDef",
             description:
                 "A type definition. Can be a primitive, collection, struct, union, optional, result, or reference.",
-            type: o.union({
+            type: IRType.union({
                 variants: [
-                    { name: "string", type: o.ref({ name: "StringTypeDef" }) },
-                    { name: "boolean", type: o.ref({ name: "BooleanTypeDef" }) },
-                    { name: "integer", type: o.ref({ name: "IntegerTypeDef" }) },
-                    { name: "float", type: o.ref({ name: "FloatTypeDef" }) },
-                    { name: "double", type: o.ref({ name: "DoubleTypeDef" }) },
-                    { name: "date", type: o.ref({ name: "DateTypeDef" }) },
-                    { name: "timestamp", type: o.ref({ name: "TimestampTypeDef" }) },
-                    { name: "geopoint", type: o.ref({ name: "GeopointTypeDef" }) },
-                    { name: "list", type: o.ref({ name: "ListTypeDef" }) },
-                    { name: "map", type: o.ref({ name: "MapTypeDef" }) },
-                    { name: "struct", type: o.ref({ name: "StructTypeDef" }) },
-                    { name: "union", type: o.ref({ name: "UnionTypeDef" }) },
-                    { name: "optional", type: o.ref({ name: "OptionalTypeDef" }) },
-                    { name: "result", type: o.ref({ name: "ResultTypeDef" }) },
-                    { name: "encrypted", type: o.ref({ name: "EncryptedTypeDef" }) },
-                    { name: "ref", type: o.ref({ name: "TypeRef" }) },
-                    { name: "attachment", type: o.ref({ name: "AttachmentTypeDef" }) },
-                    { name: "objectReference", type: o.ref({ name: "ObjectReferenceTypeDef" }) },
-                    { name: "unknown", type: o.ref({ name: "UnknownTypeDef" }) },
+                    { name: "string", type: IRType.reference({ name: "StringTypeDef" }) },
+                    { name: "boolean", type: IRType.reference({ name: "BooleanTypeDef" }) },
+                    { name: "integer", type: IRType.reference({ name: "IntegerTypeDef" }) },
+                    { name: "float", type: IRType.reference({ name: "FloatTypeDef" }) },
+                    { name: "double", type: IRType.reference({ name: "DoubleTypeDef" }) },
+                    { name: "date", type: IRType.reference({ name: "DateTypeDef" }) },
+                    { name: "timestamp", type: IRType.reference({ name: "TimestampTypeDef" }) },
+                    { name: "geopoint", type: IRType.reference({ name: "GeopointTypeDef" }) },
+                    { name: "list", type: IRType.reference({ name: "ListTypeDef" }) },
+                    { name: "stream", type: IRType.reference({ name: "StreamTypeDef" }) },
+                    { name: "map", type: IRType.reference({ name: "MapTypeDef" }) },
+                    { name: "struct", type: IRType.reference({ name: "StructTypeDef" }) },
+                    { name: "union", type: IRType.reference({ name: "UnionTypeDef" }) },
+                    { name: "optional", type: IRType.reference({ name: "OptionalTypeDef" }) },
+                    { name: "result", type: IRType.reference({ name: "ResultTypeDef" }) },
+                    { name: "encrypted", type: IRType.reference({ name: "EncryptedTypeDef" }) },
+                    { name: "reference", type: IRType.reference({ name: "ReferenceTypeDef" }) },
+                    { name: "attachment", type: IRType.reference({ name: "AttachmentTypeDef" }) },
+                    { name: "objectReference", type: IRType.reference({ name: "ObjectReferenceTypeDef" }) },
+                    {
+                        name: "ontologyReference",
+                        type: IRType.reference({ name: "OntologyReferenceTypeDef" }),
+                    },
+                    { name: "egressReference", type: IRType.reference({ name: "EgressReferenceTypeDef" }) },
+                    { name: "subscription", type: IRType.reference({ name: "SubscriptionTypeDef" }) },
+                    { name: "unknown", type: IRType.reference({ name: "UnknownTypeDef" }) },
                 ],
             }),
         },
         {
             name: "NamedTypeDef",
             description: "A named type definition that can be referenced by other types.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this value type, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The type's name for use in code.",
+                    },
+                    {
+                        name: "nominal",
+                        displayName: "Nominal",
+                        type: IRType.optional({ type: IRType.boolean({}) }),
+                        description: "Distinguish checked SDK values by ontology ID and public type name.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional documentation for the type.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The type definition.",
                     },
                 ],
@@ -422,155 +438,55 @@ export default {
         {
             name: "ImageMediaType",
             description: "A supported image media type.",
-            type: o.string({
-                constraint: o.StringConstraint.enum({
-                    options: [
-                        { value: "image/bmp", label: "BMP" },
-                        { value: "image/tiff", label: "TIFF" },
-                        { value: "image/nitf", label: "NITF" },
-                        { value: "image/jp2", label: "JPEG 2000" },
-                        { value: "image/jpeg", label: "JPEG" },
-                        { value: "image/png", label: "PNG" },
-                        { value: "image/gif", label: "GIF" },
-                        { value: "image/svg+xml", label: "SVG" },
-                        { value: "image/webp", label: "WebP" },
-                    ],
-                }),
-            }),
-        },
-        {
-            name: "DimensionsConstraint",
-            description: "Constrains intrinsic pixel dimensions.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "width",
-                        displayName: "Width",
-                        type: o.optional({
-                            type: o.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: o.optional({ type: o.integer({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: o.optional({ type: o.integer({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                    {
-                        name: "height",
-                        displayName: "Height",
-                        type: o.optional({
-                            type: o.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: o.optional({ type: o.integer({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: o.optional({ type: o.integer({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "ImageAttachmentConstraint",
-            description: "Constraints specific to image attachments.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "mediaTypes",
-                        displayName: "Media types",
-                        type: o.optional({
-                            type: o.list({ elementType: o.ref({ name: "ImageMediaType" }) }),
-                        }),
-                    },
-                    {
-                        name: "dimensions",
-                        displayName: "Dimensions",
-                        type: o.optional({
-                            type: o.ref({ name: "DimensionsConstraint" }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "AttachmentContentConstraint",
-            description: "Content-specific attachment constraints.",
-            type: o.union({
-                variants: [
-                    {
-                        name: "image",
-                        type: o.ref({ name: "ImageAttachmentConstraint" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "AttachmentConstraint",
-            description: "Constraints applied to an attachment.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "size",
-                        displayName: "Size",
-                        type: o.optional({
-                            type: o.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: o.optional({ type: o.double({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: o.optional({ type: o.double({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                    {
-                        name: "content",
-                        displayName: "Content",
-                        type: o.optional({
-                            type: o.ref({ name: "AttachmentContentConstraint" }),
-                        }),
-                    },
-                ],
+            type: IRType.string({
+                ...stringChoices([
+                    { value: "image/bmp", label: "BMP" },
+                    { value: "image/tiff", label: "TIFF" },
+                    { value: "image/nitf", label: "NITF" },
+                    { value: "image/jp2", label: "JPEG 2000" },
+                    { value: "image/jpeg", label: "JPEG" },
+                    { value: "image/png", label: "PNG" },
+                    { value: "image/gif", label: "GIF" },
+                    { value: "image/svg+xml", label: "SVG" },
+                    { value: "image/webp", label: "WebP" },
+                ]),
             }),
         },
         {
             name: "AttachmentTypeDef",
-            description: "A file handle with optional constraints.",
-            type: o.struct({
+            description: "A file handle. Checks run against verified file metadata.",
+            type: IRType.struct({
                 fields: [
-                    {
-                        name: "constraint",
-                        displayName: "Constraint",
-                        type: o.optional({ type: o.ref({ name: "AttachmentConstraint" }) }),
-                    },
+                    checks,
                     {
                         name: "meta",
                         displayName: "Meta",
-                        type: o.optional({
-                            type: o.map({ keyType: o.string({}), valueType: o.unknown({}) }),
+                        type: IRType.optional({
+                            type: IRType.map({ keyType: IRType.string({}), valueType: IRType.unknown({}) }),
                         }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "EgressReferenceTypeDef",
+            description:
+                "A handle to the egress binding for the owning record. Credentials and destinations stay on the host.",
+            type: IRType.struct({
+                fields: [{ name: "egress", displayName: "Egress", type: IRType.string({}) }],
+            }),
+        },
+        {
+            name: "OntologyReferenceTypeDef",
+            description: "An opaque reference to an ontology instance within this deployment.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "ontology",
+                        displayName: "Ontology",
+                        type: IRType.optional({ type: IRType.string({}) }),
+                        description:
+                            "The logical ontology ID. Omit for a dynamic reference whose target is determined by the stored handle.",
                     },
                 ],
             }),
@@ -578,12 +494,12 @@ export default {
         {
             name: "ObjectReferenceTypeDef",
             description: "A reference to an ontology object type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "objectType",
                         displayName: "Object type",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The referenced object type name.",
                     },
                 ],
@@ -592,139 +508,156 @@ export default {
         {
             name: "PropertyDef",
             description: "A property on an Object type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this property, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The property's name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The property's type.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
         },
         {
+            name: "ObjectLifecycle",
+            description:
+                "Action types that manage an object's lifecycle. A missing operation may be unsupported.",
+            type: IRType.struct({
+                fields: ["create", "update", "delete"].map((name) => ({
+                    name,
+                    displayName: name,
+                    type: IRType.optional({ type: IRType.string({}) }),
+                })),
+            }),
+        },
+        {
             name: "ObjectTypeDef",
             description: "An object type in the ontology.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this object type, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The object type's programmatic name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "pluralDisplayName",
                         displayName: "Plural display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "primaryKey",
                         displayName: "Primary key",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The name of the property that serves as primary key.",
                     },
                     {
                         name: "title",
                         displayName: "Title",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "The optional property name used as the human-readable title for an object.",
                     },
                     {
                         name: "icon",
                         displayName: "Icon",
-                        type: o.optional({ type: o.ref({ name: "IconDescriptor" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "IconDescriptor" }) }),
                         description: "Optional portable icon descriptor.",
                     },
                     {
                         name: "color",
                         displayName: "Color",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional display color independent of the icon.",
                     },
                     {
                         name: "properties",
                         displayName: "Properties",
-                        type: o.list({ elementType: o.ref({ name: "PropertyDef" }) }),
-                        description: "The object type's propertieo.",
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyDef" }) }),
+                        description: "The object's properties.",
+                    },
+                    {
+                        name: "lifecycle",
+                        displayName: "Lifecycle",
+                        type: IRType.optional({ type: IRType.reference({ name: "ObjectLifecycle" }) }),
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
         },
         {
             name: "LinkTypeSideDef",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "objectType",
                         displayName: "Object type",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -732,53 +665,49 @@ export default {
         {
             name: "LinkCardinality",
             description: "The cardinality of a link from the source's perspective.",
-            type: o.string({
-                constraint: o.StringConstraint.enum({
-                    options: [
-                        { value: "one", label: "One" },
-                        { value: "many", label: "Many" },
-                    ],
-                }),
+            type: IRType.string({
+                ...stringChoices([
+                    { value: "one", label: "One" },
+                    { value: "many", label: "Many" },
+                ]),
             }),
         },
         {
             name: "LinkTypeDef",
             description: "A relationship between two object types.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this link type, assigned by its provider. Defaults to the source object type and `target.name`.",
                     },
                     {
                         name: "source",
                         displayName: "Source",
-                        type: o.ref({ name: "LinkTypeSideDef" }),
+                        type: IRType.reference({ name: "LinkTypeSideDef" }),
                     },
                     {
                         name: "target",
                         displayName: "Target",
-                        type: o.ref({ name: "LinkTypeSideDef" }),
+                        type: IRType.reference({ name: "LinkTypeSideDef" }),
                     },
                     {
                         name: "foreignKey",
                         displayName: "Foreign key",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The foreign key on the source.",
                     },
                     {
                         name: "cardinality",
                         displayName: "Cardinality",
-                        type: o.string({
-                            constraint: o.StringConstraint.enum({
-                                options: [
-                                    { value: "one", label: "One" },
-                                    { value: "many", label: "Many" },
-                                ],
-                            }),
+                        type: IRType.string({
+                            ...stringChoices([
+                                { value: "one", label: "One" },
+                                { value: "many", label: "Many" },
+                            ]),
                         }),
                         description: "How many sources are linked to the target.",
                     },
@@ -788,41 +717,48 @@ export default {
         {
             name: "ActionParameterDef",
             description: "A parameter of an Action type.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    {
+                        name: "id",
+                        displayName: "ID",
+                        type: IRType.optional({ type: IRType.string({}) }),
+                        description:
+                            "A stable identifier within the action type. Defaults to the parameter name.",
+                    },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The parameter's name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The parameter's type.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                     {
                         name: "defaultValue",
                         displayName: "Default value",
-                        type: o.optional({ type: o.ref({ name: "Expression" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Expression" }) }),
                         description: "The expression used when the caller does not provide a value.",
                     },
                 ],
@@ -831,12 +767,12 @@ export default {
         {
             name: "InputReferenceExpression",
             description: "Reads a named input from the root expression scope.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -844,12 +780,12 @@ export default {
         {
             name: "LocalReferenceExpression",
             description: "Reads a named lexically scoped expression binding.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -857,12 +793,12 @@ export default {
         {
             name: "ContextReferenceExpression",
             description: "Reads a named value from the expression context.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -870,17 +806,42 @@ export default {
         {
             name: "GetAtExpression",
             description: "Reads a structural path from a source expression.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "source",
                         displayName: "Source",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "path",
                         displayName: "Path",
-                        type: o.list({ elementType: o.string({}) }),
+                        type: IRType.list({ elementType: IRType.string({}) }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "AttachmentField",
+            description: "One immutable fact about a file.",
+            type: IRType.string(
+                stringChoices(["size", "name", "type", "width", "height"].map((value) => ({ value })))
+            ),
+        },
+        {
+            name: "MetadataExpression",
+            description: "Reads one fact about a readable attachment.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "expression",
+                        displayName: "Expression",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                    {
+                        name: "field",
+                        displayName: "Field",
+                        type: IRType.reference({ name: "AttachmentField" }),
                     },
                 ],
             }),
@@ -888,12 +849,12 @@ export default {
         {
             name: "LookupExpression",
             description: "Resolves an object reference to its ontology object.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "reference",
                         displayName: "Reference",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -902,17 +863,17 @@ export default {
             name: "RelatedExpression",
             description:
                 "Reads a named ontology relationship from a source object. A to-one direction returns an optional object; a to-many direction returns a list of objects. Execution support depends on the expression context.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "source",
                         displayName: "Source",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "link",
                         displayName: "Link",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                 ],
             }),
@@ -920,17 +881,17 @@ export default {
         {
             name: "StructExpressionField",
             description: "A named field constructed by a struct expression.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "value",
                         displayName: "Value",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -938,13 +899,13 @@ export default {
         {
             name: "StructExpression",
             description: "Constructs a struct value from field expressions.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "fields",
                         displayName: "Fields",
-                        type: o.list({
-                            elementType: o.ref({
+                        type: IRType.list({
+                            elementType: IRType.reference({
                                 name: "StructExpressionField",
                             }),
                         }),
@@ -955,22 +916,22 @@ export default {
         {
             name: "MapExpression",
             description: "Maps each element of a list to a new value.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "source",
                         displayName: "Source",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                     {
                         name: "binding",
                         displayName: "Binding",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "body",
                         displayName: "Body",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
@@ -978,26 +939,72 @@ export default {
         {
             name: "UuidExpression",
             description: "Generates a UUID value.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [],
             }),
         },
         {
+            name: "CreateOntologyExpression",
+            description:
+                "Allocate a reference and bind its inputs. Projections of the same module instance share an action-local allocation number.",
+            type: IRType.struct({
+                fields: [
+                    { name: "ontology", displayName: "Ontology", type: IRType.string({}) },
+                    {
+                        name: "instance",
+                        displayName: "Module instance",
+                        type: IRType.optional({ type: IRType.integer({}) }),
+                    },
+                    {
+                        name: "inputs",
+                        displayName: "Inputs",
+                        type: IRType.optional({ type: IRType.reference({ name: "Expression" }) }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "DeriveEgressExpression",
+            description: "Issue a fresh approval for a bound egress slot in an action assignment.",
+            type: IRType.struct({
+                fields: [{ name: "egress", displayName: "Egress", type: IRType.string({}) }],
+            }),
+        },
+        {
+            name: "SubscribeExpression",
+            description: "Install a query subscription under the authenticated caller in an action.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "expression",
+                        displayName: "Definition",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "UserExpression",
+            description:
+                "The authenticated account identifier in this ontology, or absent for anonymous access.",
+            type: IRType.struct({ fields: [] }),
+        },
+        {
             name: "NowExpression",
             description: "Returns the current timestamp.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [],
             }),
         },
         {
             name: "LiteralExpression",
             description: "A static literal value.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "value",
                         displayName: "Value",
-                        type: o.unknown({}),
+                        type: IRType.unknown({}),
                         description: "The literal value.",
                     },
                 ],
@@ -1006,51 +1013,71 @@ export default {
         {
             name: "Expression",
             description: "An expression that resolves to a value.",
-            type: o.union({
+            type: IRType.union({
                 variants: [
                     {
                         name: "inputReference",
-                        type: o.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                     {
                         name: "contextReference",
-                        type: o.ref({ name: "ContextReferenceExpression" }),
+                        type: IRType.reference({ name: "ContextReferenceExpression" }),
                     },
                     {
                         name: "localReference",
-                        type: o.ref({ name: "LocalReferenceExpression" }),
+                        type: IRType.reference({ name: "LocalReferenceExpression" }),
                     },
                     {
                         name: "getAt",
-                        type: o.ref({ name: "GetAtExpression" }),
+                        type: IRType.reference({ name: "GetAtExpression" }),
+                    },
+                    {
+                        name: "metadata",
+                        type: IRType.reference({ name: "MetadataExpression" }),
                     },
                     {
                         name: "lookup",
-                        type: o.ref({ name: "LookupExpression" }),
+                        type: IRType.reference({ name: "LookupExpression" }),
                     },
                     {
                         name: "related",
-                        type: o.ref({ name: "RelatedExpression" }),
+                        type: IRType.reference({ name: "RelatedExpression" }),
                     },
                     {
                         name: "struct",
-                        type: o.ref({ name: "StructExpression" }),
+                        type: IRType.reference({ name: "StructExpression" }),
                     },
                     {
                         name: "map",
-                        type: o.ref({ name: "MapExpression" }),
+                        type: IRType.reference({ name: "MapExpression" }),
+                    },
+                    {
+                        name: "subscribe",
+                        type: IRType.reference({ name: "SubscribeExpression" }),
+                    },
+                    {
+                        name: "createOntology",
+                        type: IRType.reference({ name: "CreateOntologyExpression" }),
+                    },
+                    {
+                        name: "deriveEgress",
+                        type: IRType.reference({ name: "DeriveEgressExpression" }),
                     },
                     {
                         name: "uuid",
-                        type: o.ref({ name: "UuidExpression" }),
+                        type: IRType.reference({ name: "UuidExpression" }),
+                    },
+                    {
+                        name: "user",
+                        type: IRType.reference({ name: "UserExpression" }),
                     },
                     {
                         name: "now",
-                        type: o.ref({ name: "NowExpression" }),
+                        type: IRType.reference({ name: "NowExpression" }),
                     },
                     {
                         name: "literal",
-                        type: o.ref({ name: "LiteralExpression" }),
+                        type: IRType.reference({ name: "LiteralExpression" }),
                     },
                     ...queryExpressionVariants,
                 ],
@@ -1059,86 +1086,154 @@ export default {
         {
             name: "PropertyAssignment",
             description: "Assigns an expression to a property path on an object written by an action.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "property",
                         displayName: "Property",
-                        type: o.list({ elementType: o.string({}) }),
+                        type: IRType.list({ elementType: IRType.string({}) }),
                     },
                     {
                         name: "value",
                         displayName: "Value",
-                        type: o.ref({ name: "Expression" }),
+                        type: IRType.reference({ name: "Expression" }),
                     },
                 ],
             }),
         },
         {
-            name: "CreateObjectActionLogicStep",
+            name: "CreateObjectEdit",
             description: "Creates an object and assigns property values.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "objectType",
                         displayName: "Object type",
-                        type: o.string({}),
+                        type: IRType.string({}),
                     },
                     {
                         name: "values",
                         displayName: "Values",
-                        type: o.list({ elementType: o.ref({ name: "PropertyAssignment" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyAssignment" }) }),
                     },
                 ],
             }),
         },
         {
-            name: "UpdateObjectActionLogicStep",
+            name: "UpdateObjectEdit",
             description: "Updates a referenced object and assigns property values.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "object",
                         displayName: "Object",
-                        type: o.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                     {
                         name: "values",
                         displayName: "Values",
-                        type: o.list({ elementType: o.ref({ name: "PropertyAssignment" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "PropertyAssignment" }) }),
                     },
                 ],
             }),
         },
         {
-            name: "DeleteObjectActionLogicStep",
+            name: "DeleteObjectEdit",
             description: "Deletes a referenced object.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "object",
                         displayName: "Object",
-                        type: o.ref({ name: "InputReferenceExpression" }),
+                        type: IRType.reference({ name: "InputReferenceExpression" }),
                     },
                 ],
             }),
         },
         {
-            name: "ActionLogicStep",
-            description: "A logic step performed by an action.",
-            type: o.union({
+            name: "ConditionalEdit",
+            description:
+                "Evaluate the predicate once and execute the selected edits in the current transaction.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "condition",
+                        displayName: "Condition",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                    {
+                        name: "then",
+                        displayName: "Then",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                    {
+                        name: "else",
+                        displayName: "Else",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "ForEachEdit",
+            description: "Evaluate a list once and apply the body to each element in order.",
+            type: IRType.struct({
+                fields: [
+                    { name: "source", displayName: "Source", type: IRType.reference({ name: "Expression" }) },
+                    { name: "binding", displayName: "Binding", type: IRType.string({}) },
+                    {
+                        name: "edits",
+                        displayName: "Edits",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "ObjectEdit",
+            description: "A mutation, conditional or iteration in an atomic program.",
+            type: IRType.union({
                 variants: [
                     {
                         name: "createObject",
-                        type: o.ref({ name: "CreateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "CreateObjectEdit" }),
                     },
                     {
                         name: "updateObject",
-                        type: o.ref({ name: "UpdateObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "UpdateObjectEdit" }),
                     },
                     {
                         name: "deleteObject",
-                        type: o.ref({ name: "DeleteObjectActionLogicStep" }),
+                        type: IRType.reference({ name: "DeleteObjectEdit" }),
+                    },
+                    {
+                        name: "if",
+                        type: IRType.reference({ name: "ConditionalEdit" }),
+                    },
+                    {
+                        name: "forEach",
+                        type: IRType.reference({ name: "ForEachEdit" }),
+                    },
+                ],
+            }),
+        },
+        {
+            name: "AtomicProgram",
+            description:
+                "A single transaction, also usable as a durable program instruction or a replica prediction.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "kind",
+                        displayName: "Kind",
+                        type: IRType.string({
+                            ...stringChoices([{ value: "atomic" }]),
+                        }),
+                    },
+                    {
+                        name: "edits",
+                        displayName: "Edits",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
                     },
                 ],
             }),
@@ -1146,22 +1241,23 @@ export default {
         {
             name: "ActionTypeDef",
             description: "An action type in the ontology.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    checks,
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this action type, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "meta",
                         displayName: "Meta",
-                        type: o.optional({
-                            type: o.map({
-                                keyType: o.string({}),
-                                valueType: o.unknown({}),
+                        type: IRType.optional({
+                            type: IRType.map({
+                                keyType: IRType.string({}),
+                                valueType: IRType.unknown({}),
                             }),
                         }),
                         description: "Provider-specific metadata used to execute this action.",
@@ -1169,56 +1265,64 @@ export default {
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The object type's programmatic name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "icon",
                         displayName: "Icon",
-                        type: o.optional({ type: o.ref({ name: "IconDescriptor" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "IconDescriptor" }) }),
                         description: "Optional portable icon descriptor.",
                     },
                     {
                         name: "color",
                         displayName: "Color",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional display color independent of the icon.",
                     },
                     {
                         name: "parameters",
                         displayName: "Parameters",
-                        type: o.list({ elementType: o.ref({ name: "ActionParameterDef" }) }),
-                        description: "The action type's parametero.",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ActionParameterDef" }) }),
+                        description: "Parameters accepted by the action.",
                     },
                     {
                         name: "returnType",
                         displayName: "Return type",
-                        type: o.optional({ type: o.ref({ name: "TypeDef" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "TypeDef" }) }),
                         description:
                             "Authoritative action result. Omission means void; optimistic execution has no result.",
                     },
                     {
-                        name: "logic",
-                        displayName: "Logic",
-                        type: o.list({ elementType: o.ref({ name: "ActionLogicStep" }) }),
-                        description: "The action type's local logic stepo.",
+                        name: "program",
+                        displayName: "Program",
+                        type: IRType.optional({ type: IRType.reference({ name: "AtomicProgram" }) }),
+                        description:
+                            "Local transaction. Replicas can replay it unless an explicit prediction is supplied.",
+                    },
+                    {
+                        name: "prediction",
+                        displayName: "Prediction",
+                        type: IRType.optional({ type: IRType.reference({ name: "AtomicProgram" }) }),
+                        description:
+                            "A replica-only program. An authority never runs this program to commit a request.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1226,35 +1330,35 @@ export default {
         {
             name: "FunctionParameterDef",
             description: "A parameter accepted by a function.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The function parameter's programmatic name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "type",
                         displayName: "Type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1262,103 +1366,51 @@ export default {
         {
             name: "FunctionDef",
             description: "A runnable function in the ontology.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
                     {
                         name: "id",
                         displayName: "ID",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description:
                             "A stable identifier for this function, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "name",
                         displayName: "Name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "The function's programmatic name.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.string({}),
+                        type: IRType.string({}),
                         description: "Human-readable name.",
                     },
                     {
                         name: "parameters",
                         displayName: "Parameters",
-                        type: o.list({ elementType: o.ref({ name: "FunctionParameterDef" }) }),
+                        type: IRType.list({
+                            elementType: IRType.reference({ name: "FunctionParameterDef" }),
+                        }),
                         description: "The function's parameters.",
                     },
                     {
                         name: "returnType",
                         displayName: "Return type",
-                        type: o.ref({ name: "TypeDef" }),
+                        type: IRType.reference({ name: "TypeDef" }),
                         description: "The function's return type.",
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                         description: "Optional description.",
                     },
                     {
                         name: "deprecated",
                         displayName: "Deprecated?",
-                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "MoveLensOp",
-            description: "Moves a property from one path to another.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "from",
-                        displayName: "From",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                    {
-                        name: "to",
-                        displayName: "To",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "SelectLensOp",
-            description: "Retains only the selected top-level properties.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "properties",
-                        displayName: "Properties",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "LensOp",
-            description: "One schema and value transformation operation.",
-            type: o.union({
-                variants: [
-                    { name: "move", type: o.ref({ name: "MoveLensOp" }) },
-                    { name: "select", type: o.ref({ name: "SelectLensOp" }) },
-                ],
-            }),
-        },
-        {
-            name: "Lens",
-            description: "An ordered sequence of source-to-target transformation operations.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "operations",
-                        displayName: "Operations",
-                        type: o.list({ elementType: o.ref({ name: "LensOp" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "Deprecation" }) }),
                     },
                 ],
             }),
@@ -1366,58 +1418,72 @@ export default {
         {
             name: "OntologyIR",
             description: "The root ontology definition containing all type definitions.",
-            type: o.struct({
+            type: IRType.struct({
                 fields: [
+                    {
+                        name: "id",
+                        displayName: "Ontology ID",
+                        type: IRType.optional({ type: IRType.string({}) }),
+                        description:
+                            "Stable identity of this logical ontology across revisions and deployments.",
+                    },
                     {
                         name: "types",
                         displayName: "Named types",
-                        type: o.list({ elementType: o.ref({ name: "NamedTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "NamedTypeDef" }) }),
                         description: "Named, reusable value types.",
                     },
                     {
                         name: "objectTypes",
                         displayName: "Object types",
-                        type: o.list({ elementType: o.ref({ name: "ObjectTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectTypeDef" }) }),
                         description: "Object type definitions.",
                     },
                     {
                         name: "linkTypes",
                         displayName: "Link types",
-                        type: o.list({ elementType: o.ref({ name: "LinkTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "LinkTypeDef" }) }),
                         description: "Relationship definitions between object types.",
                     },
                     {
                         name: "actionTypes",
                         displayName: "Action types",
-                        type: o.list({ elementType: o.ref({ name: "ActionTypeDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "ActionTypeDef" }) }),
                         description: "Action type definitions.",
                     },
                     {
                         name: "functions",
                         displayName: "Functions",
-                        type: o.list({ elementType: o.ref({ name: "FunctionDef" }) }),
+                        type: IRType.list({ elementType: IRType.reference({ name: "FunctionDef" }) }),
                         description: "Function definitions.",
                     },
                     {
                         name: "displayName",
                         displayName: "Display name",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                     },
                     {
                         name: "description",
                         displayName: "Description",
-                        type: o.optional({ type: o.string({}) }),
+                        type: IRType.optional({ type: IRType.string({}) }),
                     },
                     {
                         name: "policy",
                         displayName: "Policy",
-                        type: o.optional({ type: o.ref({ name: "PolicyDef" }) }),
+                        type: IRType.optional({ type: IRType.reference({ name: "PolicyDef" }) }),
+                    },
+                    {
+                        name: "user",
+                        displayName: "User",
+                        type: IRType.optional({ type: IRType.reference({ name: "TypeDef" }) }),
+                        description:
+                            "Account id or object reference. Wrap in optional to allow anonymous callers.",
                     },
                     {
                         name: "context",
                         displayName: "Context",
-                        type: o.optional({ type: o.ref({ name: "ContextDef" }) }),
-                        description: "Trusted context definition and data partitioning.",
+                        type: IRType.optional({ type: IRType.reference({ name: "ContextDef" }) }),
+                        description: "Additional values bound for the lifetime of the current request.",
                     },
                 ],
             }),

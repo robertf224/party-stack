@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { expect, test } from "vitest";
 import { compileEffectSchemas } from "../codecs/compiler.js";
-import { o } from "../ir/generated/builders.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
 import irSchema from "../ir/schema.js";
 import { certain } from "../utils/uncertain.js";
 import { eq, evaluateOperator, field, length, literal, validateQueryDocument } from "./ir.js";
@@ -18,12 +18,12 @@ const ir: OntologyIR = {
             pluralDisplayName: "Issues",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "id", type: o.string({}) },
-                { name: "rank", displayName: "rank", type: o.optional({ type: o.integer({}) }) },
+                { name: "id", displayName: "id", type: Type.string({}) },
+                { name: "rank", displayName: "rank", type: Type.optional({ type: Type.integer({}) }) },
                 {
                     name: "labels",
                     displayName: "labels",
-                    type: o.optional({ type: o.list({ elementType: o.string({}) }) }),
+                    type: Type.optional({ type: Type.list({ elementType: Type.string({}) }) }),
                 },
             ],
         },

@@ -9,7 +9,7 @@ See the [V0 implementation summary](specs/2026-10-19-effect-tables-replica/v0-su
 - Define an ontology and generate typed models, actions, collection descriptors and links. Start with the [getting started guide](apps/website/content/docs/getting-started.mdx).
 - [Backends](apps/website/content/docs/backend-adapters.mdx) provide queries, actions and attachment access. Use an owned store, a service integration such as Foundry or Salesforce, or a routed ontology server.
 - Runtimes supply storage, networking, secrets and authentication presentation for browsers, Node and Expo. [Replicas](apps/website/content/docs/architecture.mdx) combine retained base state with a durable outbox and speculative overlay.
-- Build a `LiveOntology` over a backend or client, then compose live queries and component fragments. Actions update local state optimistically and reconcile upstream; [downloads](apps/website/content/docs/offline.mdx) retain selected data and attachments for offline use.
+- Build a `OntologyReplica` over a backend or client, then compose live queries and component fragments. Actions update local state optimistically and reconcile upstream; [downloads](apps/website/content/docs/offline.mdx) retain selected data and attachments for offline use.
 
 ## Contributing
 

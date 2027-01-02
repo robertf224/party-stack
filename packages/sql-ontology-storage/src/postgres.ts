@@ -41,8 +41,22 @@ export const allocateRevision = Effect.fnUntraced(function* (
     sql: SqlClient,
     prefix: string,
     stream: string,
-    minimum: number
+    minimum: number,
+    shared = false
 ) {
+    if (shared) {
+        // One row per stream rather than a sequence per document. The row
+        // lock is held through publication, so revisions follow commit order.
+        const clocks = sql(prefix + "_rows");
+        const result = yield* sql<{ revision: string }>`INSERT INTO ${clocks} AS clock
+            (table_name,row_key,data,projection) VALUES ('revisions',${stream},(${minimum}::bigint+1)::text,'{}')
+            ON CONFLICT (table_name,row_key) DO UPDATE SET data=(GREATEST(clock.data::bigint,${minimum}::bigint)+1)::text
+            RETURNING data AS revision`;
+        const revision = Number(result[0]!.revision);
+        if (!Number.isSafeInteger(revision))
+            return yield* transactionError("Backend", "Publication revision exhausted.");
+        return revision;
+    }
     const identity = JSON.stringify([prefix, stream]);
     // This lock is acquired at publication and held through COMMIT. The clock
     // lives in a sequence, avoiding a shared MVCC row that would force retries.
@@ -85,6 +99,24 @@ export function coordination(sql: SqlClient, prefix: string, writable: boolean) 
         point: Effect.fnUntraced(function* (table: string, key: string, write = false) {
             yield* lock(["table", table], false);
             yield* lock(["row", table, key], write);
+        }),
+        points: Effect.fnUntraced(function* (table: string, keys: readonly string[]) {
+            if (!writable || !keys.length) return;
+            const scope = ["table", table];
+            if (held.get(JSON.stringify([prefix, ...scope])) === "exclusive") return;
+            // Bound advisory-lock memory for bulk loads. Like any predicate
+            // read, a large key set can lock the table once, including gaps.
+            if (keys.length > 128) return yield* lock(scope, true);
+            yield* lock(scope, false);
+            const ids = [...new Set(keys)]
+                .sort()
+                .map((key) => JSON.stringify([prefix, "row", table, key]))
+                .filter((id) => !held.has(id));
+            if (!ids.length) return;
+            // A separate statement must acquire every lock *before* the SELECT
+            // takes its READ COMMITTED snapshot, including for missing rows.
+            yield* sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(id, 0)) FROM json_array_elements_text(${JSON.stringify(ids)}::json) AS keys(id)`;
+            for (const id of ids) held.set(id, "shared");
         }),
         predicate: (table: string) => lock(["table", table], true),
         definition: (table: string) => lock(["table", table], false),

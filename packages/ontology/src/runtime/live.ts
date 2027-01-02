@@ -12,7 +12,7 @@ export const makeReplicaResource = Effect.fnUntraced(function* (options: Replica
 });
 
 /** SDK view over a scoped native host. */
-export const makeReplicaLiveOntology = Effect.fnUntraced(function* (options: ReplicaLiveOptions) {
+export const makeHostedReplicaView = Effect.fnUntraced(function* (options: ReplicaLiveOptions) {
     const { replica, attachments, traces } = yield* makeReplicaResource(options);
     const view = makeReplicaOntologyView({
         ir: options.ir,
@@ -20,7 +20,6 @@ export const makeReplicaLiveOntology = Effect.fnUntraced(function* (options: Rep
         replica,
         writes: options.writes,
         attachments,
-
         traces,
     });
     return yield* traces ? view.pipe(Effect.provideService(Tracer.Tracer, traces.tracer)) : view;

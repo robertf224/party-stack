@@ -1,12 +1,18 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
+import {
+    objectResult,
+    coverageSelection,
+    objectExecutor,
+    readObjects,
+    makeOntologyBackend,
+    BackendError,
+} from "@party-stack/ontology-backend";
+import { liveQuery, materializeQuery, objectDocument } from "@party-stack/ontology-backend/query";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Cause, Deferred, Effect, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica, makeCachedProxy } from "./testing.js";
@@ -16,7 +22,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
+    actionTypes: [{ name: "save", displayName: "Save", parameters: [] }],
     objectTypes: [
         {
             name: "Item",
@@ -24,8 +30,8 @@ const ir: OntologyIR = {
             pluralDisplayName: "Items",
             primaryKey: "id",
             properties: [
-                { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "count", displayName: "Count", type: o.integer({}) },
+                { name: "id", displayName: "ID", type: Type.string({}) },
+                { name: "count", displayName: "Count", type: Type.integer({}) },
             ],
         },
     ],
@@ -36,7 +42,7 @@ const quietBackend: OntologyBackendService = makeOntologyBackend({
     name: "cache-lifetime",
     sourceId: "cache-lifetime",
     supportsIdempotency: false,
-    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+    execute: objectExecutor(() => Effect.succeed({ rows: [], complete: true })),
     applyAction: () => Effect.die("Unexpected action"),
     executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
@@ -58,13 +64,13 @@ test("cached demand renews its idle TTL and evicts the oldest idle lease at capa
                     execute: () => Effect.void,
                 });
                 const proxy = yield* makeCachedProxy({ replica, backend: quietBackend });
-                yield* proxy.loadSubset(subsetFor("a"));
+                yield* readObjects(proxy, subsetFor("a"));
                 yield* TestClock.adjust(10_000);
-                yield* proxy.loadSubset(subsetFor("b"));
+                yield* readObjects(proxy, subsetFor("b"));
                 yield* TestClock.adjust(10_000);
-                yield* proxy.loadSubset(subsetFor("a"));
+                yield* readObjects(proxy, subsetFor("a"));
                 yield* TestClock.adjust(10_000);
-                yield* proxy.loadSubset(subsetFor("c"));
+                yield* readObjects(proxy, subsetFor("c"));
                 expect((yield* replica.status).demands.map((demand) => demand.query)).toEqual([
                     { where: eq(field("id"), "a") },
                     { where: eq(field("id"), "c") },
@@ -110,9 +116,9 @@ test("cached demand never evicts a subset while its request is reading", async (
                     },
                     backend: quietBackend,
                 });
-                const request = yield* Effect.forkChild(proxy.loadSubset(subsetFor("a")));
+                const request = yield* Effect.forkChild(readObjects(proxy, subsetFor("a")));
                 yield* Deferred.await(reading);
-                expect(yield* Effect.result(proxy.loadSubset(subsetFor("b")))).toMatchObject({
+                expect(yield* Effect.result(readObjects(proxy, subsetFor("b")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "RateLimited" },
                 });
@@ -121,7 +127,7 @@ test("cached demand never evicts a subset while its request is reading", async (
                 ]);
                 yield* Deferred.succeed(release, undefined);
                 yield* Fiber.join(request);
-                yield* proxy.loadSubset(subsetFor("b"));
+                yield* readObjects(proxy, subsetFor("b"));
                 expect((yield* replica.status).demands.map((demand) => demand.query)).toEqual([
                     { where: eq(field("id"), "b") },
                 ]);
@@ -150,8 +156,22 @@ test("cached proxy shares demand, forwards writes, and never enqueues them local
                     ...owned,
                     changes: undefined,
                     refresh: () => ({ pollIntervalMs: false as const }),
-                    loadSubset: (subset: Parameters<typeof owned.loadSubset>[0]) =>
-                        Effect.sync(() => loads++).pipe(Effect.andThen(owned.loadSubset(subset))),
+                    execute: (
+                        ...[requestDocument, requestSettings]: Parameters<
+                            import("@party-stack/ontology-backend").BackendQuery
+                        >
+                    ) => {
+                        if (requestSettings?.coverage)
+                            return coverageSelection(requestDocument, requestSettings).pipe(
+                                Effect.flatMap((subset) => {
+                                    return Effect.sync(() => loads++).pipe(
+                                        Effect.andThen(readObjects(owned, subset))
+                                    );
+                                }),
+                                Effect.map((snapshot) => objectResult(snapshot))
+                            );
+                        return owned.execute(requestDocument, requestSettings);
+                    },
                 };
                 const replica = yield* makeReplica({
                     namespace: "cache",
@@ -167,8 +187,8 @@ test("cached proxy shares demand, forwards writes, and never enqueues them local
                     backend,
                 });
                 const subset = objectSubset("Item");
-                yield* proxy.loadSubset(subset);
-                yield* proxy.loadSubset(subset);
+                yield* readObjects(proxy, subset);
+                yield* readObjects(proxy, subset);
                 expect(loads).toBe(1);
                 expect((yield* replica.status).demands).toHaveLength(1);
                 const quietProxy = yield* makeCachedProxy({
@@ -185,12 +205,12 @@ test("cached proxy shares demand, forwards writes, and never enqueues them local
                     },
                 });
                 yield* quietProxy.applyAction({ id: "event", name: "recordEvent", parameters: {} });
-                yield* proxy.loadSubset(subset);
+                yield* readObjects(proxy, subset);
                 expect(loads).toBe(1);
                 const receipt = yield* proxy.applyAction({ id: "one", name: "save", parameters: {} });
                 expect(receipt.outcome).toBe("committed");
                 expect(yield* replica.pending).toEqual([]);
-                expect((yield* proxy.loadSubset(subset)).rows[0]?.value.count).toBe(1);
+                expect((yield* readObjects(proxy, subset)).rows[0]?.value.count).toBe(1);
                 expect(yield* replica.pending).toEqual([]);
             })
         )
@@ -206,11 +226,12 @@ test("cached proxy never promotes an incomplete source snapshot to complete cove
                     name: "incomplete",
                     sourceId: "incomplete",
                     supportsIdempotency: false,
-                    loadSubset: () =>
+                    execute: objectExecutor(() =>
                         Effect.succeed({
                             rows: [{ key: "one", value: { id: "one", count: 1 } }],
                             complete: false,
-                        }),
+                        })
+                    ),
                     applyAction: () => Effect.die("unused"),
                     executeFunction: () => Effect.void,
                 });
@@ -223,7 +244,7 @@ test("cached proxy never promotes an incomplete source snapshot to complete cove
                     startSync: false,
                 });
                 const proxy = yield* makeCachedProxy({ replica, backend });
-                const snapshot = yield* proxy.loadSubset(objectSubset("Item"));
+                const snapshot = yield* readObjects(proxy, objectSubset("Item"));
                 expect(snapshot.complete).toBe(false);
                 expect(snapshot.rows).toHaveLength(1);
             })
@@ -244,15 +265,27 @@ test.each(["unknown", "rejected", "interrupted"] as const)(
                     const backend: OntologyBackendService = {
                         ...quietBackend,
                         refresh: () => ({ pollIntervalMs: undefined }),
-                        loadSubset: () =>
-                            Effect.gen(function* () {
-                                reads++;
-                                if (reads > 1) yield* Deferred.succeed(refreshed, undefined);
-                                return {
-                                    rows: [{ key: "one", value: { id: "one", count } }],
-                                    complete: true,
-                                };
-                            }),
+                        execute: (
+                            ...[requestDocument, requestSettings]: Parameters<
+                                import("@party-stack/ontology-backend").BackendQuery
+                            >
+                        ) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap(() => {
+                                        return Effect.gen(function* () {
+                                            reads++;
+                                            if (reads > 1) yield* Deferred.succeed(refreshed, undefined);
+                                            return {
+                                                rows: [{ key: "one", value: { id: "one", count } }],
+                                                complete: true,
+                                            };
+                                        });
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return quietBackend.execute(requestDocument, requestSettings);
+                        },
                         applyAction: () =>
                             Effect.gen(function* () {
                                 writes++;
@@ -277,7 +310,7 @@ test.each(["unknown", "rejected", "interrupted"] as const)(
                         demand: { idleRetentionMs: 60_000, refresh: { pollIntervalMs: 5_000 } },
                     });
                     const proxy = yield* makeCachedProxy({ replica, backend });
-                    expect((yield* proxy.loadSubset(objectSubset("Item"))).rows[0]?.value.count).toBe(0);
+                    expect((yield* readObjects(proxy, objectSubset("Item"))).rows[0]?.value.count).toBe(0);
                     const action = proxy.applyAction({ id: "one", name: "save", parameters: {} });
                     if (outcome === "interrupted") {
                         const exit = yield* Fiber.await(yield* Effect.forkChild(action));
@@ -289,13 +322,13 @@ test.each(["unknown", "rejected", "interrupted"] as const)(
                         });
                     }
                     // A failed call promises no read-after-write barrier or eager repair.
-                    expect((yield* proxy.loadSubset(objectSubset("Item"))).rows[0]?.value.count).toBe(0);
+                    expect((yield* readObjects(proxy, objectSubset("Item"))).rows[0]?.value.count).toBe(0);
                     expect(reads).toBe(1);
                     yield* TestClock.adjust(4_999);
                     expect(reads).toBe(1);
                     yield* TestClock.adjust(1);
                     yield* Deferred.await(refreshed);
-                    expect((yield* proxy.loadSubset(objectSubset("Item"))).rows[0]?.value.count).toBe(
+                    expect((yield* readObjects(proxy, objectSubset("Item"))).rows[0]?.value.count).toBe(
                         outcome === "rejected" ? 0 : 1
                     );
                     expect(reads).toBe(2);
@@ -348,28 +381,44 @@ test.each(targetCases)(
                     const reads: string[] = [];
                     const backend: OntologyBackendService = {
                         ...quietBackend,
-                        loadSubset: (request) =>
-                            Effect.flatMap(compileObjectSubset(definition, request), (subset) =>
-                                Effect.sync(() => {
-                                    reads.push(subset.objectType);
-                                    return {
-                                        complete: true,
-                                        rows: evaluateQuery(
-                                            ["one", "two"].map((id) => ({
-                                                key: id,
-                                                value: {
-                                                    id,
-                                                    count:
-                                                        id === "one"
-                                                            ? (counts.get(subset.objectType) ?? 0)
-                                                            : 0,
-                                                },
-                                            })),
-                                            subset.query
-                                        ),
-                                    };
-                                })
-                            ),
+                        execute: (
+                            ...[requestDocument, requestSettings]: Parameters<
+                                import("@party-stack/ontology-backend").BackendQuery
+                            >
+                        ) => {
+                            if (requestSettings?.coverage)
+                                return coverageSelection(requestDocument, requestSettings).pipe(
+                                    Effect.flatMap((request) => {
+                                        return Effect.flatMap(
+                                            compileObjectSubset(definition, request),
+                                            (subset) =>
+                                                Effect.sync(() => {
+                                                    reads.push(subset.objectType);
+                                                    return {
+                                                        complete: true,
+                                                        rows: evaluateQuery(
+                                                            ["one", "two"].map((id) => ({
+                                                                key: id,
+                                                                value: {
+                                                                    id,
+                                                                    count:
+                                                                        id === "one"
+                                                                            ? (counts.get(
+                                                                                  subset.objectType
+                                                                              ) ?? 0)
+                                                                            : 0,
+                                                                },
+                                                            })),
+                                                            subset.query
+                                                        ),
+                                                    };
+                                                })
+                                        );
+                                    }),
+                                    Effect.map((snapshot) => objectResult(snapshot))
+                                );
+                            return quietBackend.execute(requestDocument, requestSettings);
+                        },
                         applyAction: (request) =>
                             Effect.sync(() => {
                                 for (const type of changed) counts.set(type, 1);
@@ -389,11 +438,11 @@ test.each(targetCases)(
                     const subsets = ["Item", "Other"].flatMap((objectType) =>
                         ["one", "two"].map((id) => objectSubset(objectType, { where: eq(field("id"), id) }))
                     );
-                    for (const subset of subsets) yield* proxy.loadSubset(subset);
+                    for (const subset of subsets) yield* readObjects(proxy, subset);
                     reads.length = 0;
                     yield* proxy.applyAction({ id: "one", name: "save", parameters: {} });
                     for (const subset of subsets) {
-                        const row = (yield* proxy.loadSubset(subset)).rows[0]!;
+                        const row = (yield* readObjects(proxy, subset)).rows[0]!;
                         expect(row.value.count).toBe(
                             row.key === "one" && changed.includes(subset.from.source.objectType) ? 1 : 0
                         );
@@ -415,11 +464,23 @@ test("cache invalidation failures preserve the receipt, block stale reads and re
                     failures = 2;
                 const backend: OntologyBackendService = {
                     ...quietBackend,
-                    loadSubset: () =>
-                        Effect.succeed({
-                            rows: [{ key: "one", value: { id: "one", count } }],
-                            complete: true,
-                        }),
+                    execute: (
+                        ...[requestDocument, requestSettings]: Parameters<
+                            import("@party-stack/ontology-backend").BackendQuery
+                        >
+                    ) => {
+                        if (requestSettings?.coverage)
+                            return coverageSelection(requestDocument, requestSettings).pipe(
+                                Effect.flatMap(() => {
+                                    return Effect.succeed({
+                                        rows: [{ key: "one", value: { id: "one", count } }],
+                                        complete: true,
+                                    });
+                                }),
+                                Effect.map((snapshot) => objectResult(snapshot))
+                            );
+                        return quietBackend.execute(requestDocument, requestSettings);
+                    },
                     applyAction: (request) =>
                         Effect.sync(() => {
                             writes++;
@@ -457,18 +518,171 @@ test("cache invalidation failures preserve the receipt, block stale reads and re
                         ),
                 };
                 const proxy = yield* makeCachedProxy({ replica: cache, backend });
-                yield* proxy.loadSubset(objectSubset("Item"));
+                yield* readObjects(proxy, objectSubset("Item"));
                 expect(yield* proxy.applyAction({ id: "one", name: "save", parameters: {} })).toMatchObject({
                     outcome: "committed",
                 });
-                expect(yield* Effect.result(proxy.loadSubset(objectSubset("Item")))).toMatchObject({
+                expect(yield* Effect.result(readObjects(proxy, objectSubset("Item")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "Unavailable" },
                 });
                 const reopened = yield* makeCachedProxy({ replica: cache, backend });
-                expect((yield* reopened.loadSubset(objectSubset("Item"))).rows[0]?.value.count).toBe(1);
+                expect((yield* readObjects(reopened, objectSubset("Item"))).rows[0]?.value.count).toBe(1);
                 expect(writes).toBe(1);
                 expect(yield* replica.pending).toEqual([]);
+            })
+        )
+    );
+});
+
+test.each([0, 60000])(
+    "a proxy live query sees peer edits after cache installation (demand TTL %i)",
+    async (idleRetentionMs) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* ownedFixture({
+                        namespace: "writer",
+                        ir,
+                        tables: yield* Memory.make(),
+                    });
+                    const replica = yield* makeReplica({
+                        namespace: "reader",
+                        ir,
+                        backend,
+                        tables: yield* Memory.make(),
+                        demand: { idleRetentionMs },
+                        execute: () => Effect.void,
+                    });
+                    const proxy = yield* makeCachedProxy({ replica, backend });
+                    const lifetime = yield* Scope.fork(yield* Effect.scope);
+                    const pull = yield* Scope.provide(
+                        Stream.toPull(materializeQuery(liveQuery(proxy, ir, objectDocument(subsetFor("a"))))),
+                        lifetime
+                    );
+                    const active = () =>
+                        replica.status.pipe(
+                            Effect.map((status) =>
+                                status.demands
+                                    .filter((demand) => demand.references > 0)
+                                    .map((demand) => demand.query)
+                            )
+                        );
+                    expect(yield* pull).toEqual([{ rows: [] }]);
+                    expect(yield* active()).toEqual([{ where: eq(field("id"), "a") }]);
+                    for (const count of [1, 2, 3]) {
+                        const row = { id: "a", count };
+                        yield* backend.storage.transaction((tx) => tx.put("Item", row));
+                        expect(yield* pull).toEqual([{ rows: [{ value: row }] }]);
+                    }
+                    yield* backend.storage.transaction((tx) => tx.delete("Item", "a"));
+                    expect(yield* pull).toEqual([{ rows: [] }]);
+                    expect((yield* replica.status).demands.map((d) => d.references)).toEqual([1]);
+                    yield* Scope.close(lifetime, Exit.void);
+                    expect(yield* active()).toEqual([]);
+                })
+            ).pipe(Effect.timeout("3 seconds"))
+        );
+    }
+);
+
+test("version checks cover the cache commit even when the upstream token already advanced", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let token: string | undefined = "v1";
+                let count = 1;
+                const backend = {
+                    ...quietBackend,
+                    check: () => ({ intervalMs: 5000, version: Effect.sync(() => token) }),
+                    execute: (
+                        ...[requestDocument, requestSettings]: Parameters<
+                            import("@party-stack/ontology-backend").BackendQuery
+                        >
+                    ) => {
+                        if (requestSettings?.coverage)
+                            return coverageSelection(requestDocument, requestSettings).pipe(
+                                Effect.flatMap(() => {
+                                    return Effect.sync(() => ({
+                                        complete: true,
+                                        rows: [{ key: "a", value: { id: "a", count } }],
+                                    }));
+                                }),
+                                Effect.map((snapshot) => objectResult(snapshot))
+                            );
+                        return quietBackend.execute(requestDocument, requestSettings);
+                    },
+                };
+                const replica = yield* makeReplica({
+                    namespace: "checked",
+                    ir,
+                    backend,
+                    tables: yield* Memory.make(),
+                    execute: () => Effect.void,
+                    startSync: false,
+                });
+                const proxy = yield* makeCachedProxy({ replica, backend });
+                const subset = subsetFor("a");
+                const version = proxy.check!(objectDocument(subset))!.version;
+                yield* readObjects(proxy, subset);
+                const first = yield* version;
+                // A poller notices a change while the cache is still installing it.
+                token = "v2";
+                const early = yield* version;
+                expect(early).not.toEqual(first);
+                count++;
+                yield* replica.invalidate(["Item"]);
+                expect((yield* readObjects(proxy, subset)).rows[0]!.value.count).toBe(count);
+                const installed = yield* version;
+                expect(installed).not.toEqual(early);
+                expect(yield* version).toEqual(installed);
+                token = undefined;
+                expect(yield* version).toBeUndefined();
+            })
+        )
+    );
+});
+
+test("a cold read through stacked cache replicas completes with one upstream request slot", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let reads = 0;
+                const origin = makeOntologyBackend({
+                    ir,
+                    name: "single-slot",
+                    sourceId: "single-slot",
+                    maxConcurrentRequests: 1,
+                    supportsIdempotency: false,
+                    execute: objectExecutor(() =>
+                        Effect.sync(() => {
+                            reads++;
+                            return { rows: [{ key: "a", value: { id: "a", count: 1 } }], complete: true };
+                        })
+                    ),
+                    applyAction: () => Effect.die("unexpected write"),
+                    executeFunction: () => Effect.void,
+                });
+                const layer = Effect.fnUntraced(function* (
+                    namespace: string,
+                    backend: OntologyBackendService
+                ) {
+                    const replica = yield* makeReplica({
+                        namespace,
+                        ir,
+                        backend,
+                        tables: yield* Memory.make(),
+                        startSync: false,
+                        objectCacheGc: false,
+                        execute: () => Effect.void,
+                    });
+                    return yield* makeCachedProxy({ replica, backend });
+                });
+                const parent = yield* layer("parent", origin);
+                const child = yield* layer("child", parent);
+                const result = yield* readObjects(child, subsetFor("a")).pipe(Effect.timeout(1500));
+                expect(result.rows).toEqual([{ key: "a", value: { id: "a", count: 1 } }]);
+                expect(reads).toBe(1);
             })
         )
     );

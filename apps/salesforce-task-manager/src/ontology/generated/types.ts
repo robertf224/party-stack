@@ -1,6 +1,6 @@
 // Auto-generated file - do not edit manually
 
-import * as v from "@party-stack/ontology-spec/values";
+import * as v from "@party-stack/ontology/values";
 
 export type Task = {
     Id: string;
@@ -1138,10 +1138,16 @@ export type GetAvailableMeetingTimesReturn = {
 export type SalesforceTaskManagerOntology = {
     context: SalesforceTaskManagerOntologyContext;
     objectTypes: {
-        Task: Task;
-        User: User;
+        Task: {
+            primaryKey: "Id";
+            properties: Task;
+        };
+        User: {
+            primaryKey: "Id";
+            properties: User;
+        };
     };
-    links: {
+    linkTypes: {
         Task: {
             CreatedBy: { objectType: "User"; cardinality: "one" };
             LastModifiedBy: { objectType: "User"; cardinality: "one" };

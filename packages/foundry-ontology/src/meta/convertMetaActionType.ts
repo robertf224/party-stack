@@ -1,13 +1,15 @@
 import { fromBlueprintIconName } from "@party-stack/icons-blueprint";
+import { stringChoices } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
-import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { toOntologyActionTypeName } from "../utils/actionTypeName.js";
+import { foundryPatternCheck } from "./convertMetaTypeDef.js";
 import {
     convertOmsActionParameterDefaults,
     convertOmsActionParameterStringConstraint,
     convertOmsActionParameterStringSuggestions,
 } from "./convertOmsActionParameterMetadata.js";
 import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
+import { readFoundrySubmissionCriteria } from "./submissionCriteria.js";
 import type { ActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import type {
     ActionLogicRule,
@@ -19,11 +21,10 @@ import type {
     StructFieldArgument,
 } from "@osdk/foundry.ontologies";
 import type {
-    ActionParameterDef,
     ActionTypeDef,
     Expression,
     PropertyAssignment,
-    StringConstraint,
+    StringTypeDef,
     StringSuggestion,
     TypeDef,
 } from "@party-stack/ontology-spec";
@@ -37,27 +38,27 @@ function maybeOptional(type: TypeDef, required: boolean): TypeDef {
     return required ? type : { kind: "optional", value: { type } };
 }
 
-function stringType(constraint?: StringConstraint, suggestions?: StringSuggestion[]): TypeDef {
+function stringType(constraint?: StringTypeDef, suggestions?: StringSuggestion[]): TypeDef {
     return {
         kind: "string",
         value: {
-            constraint,
-            suggestions,
+            ...constraint,
+            ...(suggestions && { suggestions }),
         },
     };
 }
 
-function applyStringConstraintFallback(type: TypeDef, constraint: StringConstraint | undefined): TypeDef {
+function applyStringConstraintFallback(type: TypeDef, constraint: StringTypeDef | undefined): TypeDef {
     if (!constraint) return type;
     switch (type.kind) {
         case "string":
-            return type.value.constraint
+            return type.value.checks?.length
                 ? type
                 : {
                       ...type,
                       value: {
                           ...type.value,
-                          constraint,
+                          ...constraint,
                       },
                   };
         case "optional":
@@ -223,7 +224,7 @@ function convertActionParameterType(
     if (allowedValues?.type === "valueType") {
         return maybeOptional(
             {
-                kind: "ref",
+                kind: "reference",
                 value: { name: allowedValues.apiName },
             },
             required
@@ -311,25 +312,18 @@ function convertActionParameterType(
 
 function convertActionParameterStringConstraint(
     validation?: ActionParameterValidation
-): StringConstraint | undefined {
+): StringTypeDef | undefined {
     const allowedValues = validation?.defaultValidation.allowedValues;
     if (allowedValues?.type === "oneOf" && !allowedValues.otherValuesAllowed) {
         const options = allowedValues.options.flatMap((option) => {
             const value: unknown = option.value;
             return typeof value === "string" ? [{ value, label: option.displayName }] : [];
         });
-        return options.length > 0
-            ? {
-                  kind: "enum",
-                  value: { options },
-              }
-            : undefined;
+        return options.length > 0 ? stringChoices(options) : undefined;
     }
     if (allowedValues?.type === "text" && allowedValues.regex) {
-        return {
-            kind: "regex",
-            value: { regex: allowedValues.regex },
-        };
+        const check = foundryPatternCheck(allowedValues.regex);
+        return check ? { checks: [check] } : undefined;
     }
     return undefined;
 }
@@ -449,7 +443,7 @@ function requireObjectReferenceMutationTarget(type: TypeDef, isMutationTarget: b
 }
 
 function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
-    parameters: ActionParameterDef[];
+    parameters: MetaActionType["parameters"];
     uniqueIdentifierParametersByLinkId: Map<string, string>;
     nowParameterName?: string;
 } {
@@ -472,21 +466,23 @@ function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
         }
     }
 
-    const parameters: ActionParameterDef[] = Array.from(uniqueIdentifierParametersByLinkId.values()).map(
-        (name, index): ActionParameterDef => ({
-            name,
-            displayName: `Generated UUID ${index + 1}`,
-            type: { kind: "string", value: {} },
-            defaultValue: {
-                kind: "uuid",
-                value: {},
-            },
-        })
-    );
+    const parameters: MetaActionType["parameters"] = Array.from(
+        uniqueIdentifierParametersByLinkId.values()
+    ).map((name, index): MetaActionType["parameters"][number] => ({
+        name,
+        id: name,
+        displayName: `Generated UUID ${index + 1}`,
+        type: { kind: "string", value: {} },
+        defaultValue: {
+            kind: "uuid",
+            value: {},
+        },
+    }));
 
     if (nowParameterName) {
         parameters.push({
             name: nowParameterName,
+            id: nowParameterName,
             displayName: "Current time",
             type: { kind: "timestamp", value: {} },
             defaultValue: {
@@ -670,8 +666,8 @@ function convertLogicRuleArgument(
             };
         case "currentUser":
             return {
-                kind: "contextReference",
-                value: { name: FOUNDRY_CURRENT_USER_CONTEXT_FIELD },
+                kind: "user",
+                value: {},
             };
         default:
             throw new Error(`Unsupported Foundry action argument "${argument.type}".`);
@@ -788,7 +784,7 @@ function convertLogicStep(
         uniqueIdentifierParametersByLinkId: Map<string, string>;
         nowParameterName?: string;
     }
-): ActionTypeDef["logic"][number] | null {
+): NonNullable<ActionTypeDef["prediction"]>["edits"][number] | null {
     switch (rule.type) {
         case "createObject":
             return {
@@ -824,20 +820,41 @@ function convertLogicStep(
 
 export function convertFoundryMetaActionType(
     actionType: ActionTypeFullMetadata,
-    omsMetadata?: ActionTypeOmsMetadata
+    omsMetadata?: ActionTypeOmsMetadata,
+    includeChecks = false
 ): MetaActionType {
+    // The public API keys parameters by their current name. Enrich them only
+    // from metadata describing this same action and parameter. A missing ID is
+    // safer than translating a queued call through an unrelated parameter.
+    const metadata = omsMetadata?.actionType.metadata;
+    if (
+        metadata &&
+        ((metadata.rid && metadata.rid !== actionType.actionType.rid) ||
+            (metadata.apiName && metadata.apiName !== actionType.actionType.apiName))
+    )
+        throw new Error("Conflicting action identity in supplemental metadata.");
     const syntheticParameters = createSyntheticParameters(actionType);
+    const parameterIds = new Set(syntheticParameters.parameters.map((p) => p.id));
     const mutationTargetParameterNames = collectMutationTargetParameterNames(actionType.fullLogicRules);
     const fullLogicRules = actionType.fullLogicRules
         .map((rule) => convertLogicStep(rule, actionType.actionType.parameters, syntheticParameters))
         .filter((rule): rule is NonNullable<typeof rule> => rule !== null);
     const parameters = Object.entries(actionType.actionType.parameters).map(
-        ([name, parameter]): ActionParameterDef => {
+        ([name, parameter]): MetaActionType["parameters"][number] => {
             const type = requireObjectReferenceMutationTarget(
                 convertActionParameterType(parameter.dataType, parameter.required, parameter.validation),
                 mutationTargetParameterNames.has(name)
             );
+            const identity =
+                metadata?.rid && Object.hasOwn(metadata.parameters ?? {}, name)
+                    ? metadata.parameters[name]
+                    : undefined;
+            const id = identity?.rid ?? name;
+            if ((identity && (identity.id !== name || !identity.rid)) || parameterIds.has(id))
+                throw new Error("Conflicting parameter identity in supplemental metadata.");
+            parameterIds.add(id);
             return {
+                id,
                 name,
                 displayName: parameter.displayName ?? name,
                 type: applyStringSuggestionsFallback(
@@ -854,7 +871,7 @@ export function convertFoundryMetaActionType(
     const defaultsByParameter = convertOmsActionParameterDefaults(omsMetadata, parameters);
     const foundryIcon = omsMetadata?.actionType.metadata?.displayMetadata?.icon;
 
-    return {
+    const action: MetaActionType = {
         id: actionType.actionType.rid,
         name: toOntologyActionTypeName(actionType.actionType.apiName),
         displayName: actionType.actionType.displayName ?? actionType.actionType.apiName,
@@ -873,6 +890,11 @@ export function convertFoundryMetaActionType(
             })),
             ...syntheticParameters.parameters,
         ],
-        logic: fullLogicRules,
+        ...(fullLogicRules.length && { prediction: { kind: "atomic", edits: fullLogicRules } }),
     };
+    if (includeChecks && omsMetadata) {
+        const checks = readFoundrySubmissionCriteria(action, omsMetadata.actionType);
+        if (checks.length) return { ...action, checks };
+    }
+    return action;
 }

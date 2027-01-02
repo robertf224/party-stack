@@ -48,7 +48,7 @@ await page.addInitScript(() => {
     );
 });
 try {
-    await page.goto(new URL("/notes/ada%3Aproject", process.argv[2]).href);
+    await page.goto(new URL("/notes/device%3Aproject", process.argv[2]).href);
     await page.getByRole("listbox", { name: "Notes", exact: true }).waitFor();
     await page.getByRole("textbox", { name: "Note content", exact: true }).waitFor();
     await context.setOffline(true);
@@ -61,7 +61,7 @@ try {
     await page.waitForURL(
         (url) =>
             url.pathname.startsWith("/notes/") &&
-            decodeURIComponent(url.pathname.split("/").at(-1)) !== "ada:project"
+            decodeURIComponent(url.pathname.split("/").at(-1)) !== "device:project"
     );
     createdId = decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1));
     const editor = page

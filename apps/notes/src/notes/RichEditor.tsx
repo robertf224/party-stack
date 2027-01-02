@@ -1,4 +1,4 @@
-import { defineFragment, useFragment, useOntology, type FragmentRef } from "@party-stack/ontology-react";
+import { useOntology } from "@party-stack/ontology-react";
 import TaskItem from "@tiptap/extension-task-item";
 import TaskList from "@tiptap/extension-task-list";
 import { Markdown } from "@tiptap/markdown";
@@ -7,7 +7,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Bold, Code2, Italic, List, ListTodo } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { HighlightedCode } from "./CodeBlock";
 import { noteDocument, readNoteDocument } from "./document";
 import { AttachmentImage } from "./DocumentAttachment";
@@ -17,24 +17,24 @@ import { SlashCommands } from "./SlashCommands";
 import { IconButton, textError } from "./ui";
 import { useWorkspace } from "./workspaceContext";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
-export const richEditorFragment = defineFragment(objects.Note, (note) => ({
+export const richEditorFragment = query.fragment("Note", (note) => ({
     id: note.id,
     title: note.title,
     body: note.bodyMarkdown,
     trashed: note.trashed,
 }));
 
-export function RichEditor({ note }: { note: FragmentRef<typeof richEditorFragment> }) {
-    const { data: value } = useFragment(note);
-    return value ? (
+export function RichEditor({ note }: { note: FragmentData<typeof richEditorFragment> }) {
+    return (
         <RichEditorContent
-            noteId={value.id}
-            title={value.title === "Untitled" && !value.body ? "" : value.title}
-            body={value.body}
-            readOnly={value.trashed}
+            noteId={note.id}
+            title={note.title === "Untitled" && !note.body ? "" : note.title}
+            body={note.body}
+            readOnly={note.trashed}
         />
-    ) : null;
+    );
 }
 
 function RichEditorContent({

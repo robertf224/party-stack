@@ -1,10 +1,9 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { makeReplica } from "@party-stack/ontology-replica";
+import { makeReplica, materializeQuery } from "@party-stack/ontology-replica";
 import { makeOntologyWorkerClient } from "@party-stack/ontology-server/rpc/worker";
-import { makeReplicatedCollection } from "@party-stack/ontology/tanstack";
+import * as q from "@party-stack/ontology/query/ir";
 import { RuntimePartition } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
-import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Stream } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
 import { increment, ir } from "./replica-fixture.js";
 
@@ -20,26 +19,31 @@ const makeTab = Effect.gen(function* () {
         Effect.provide(BrowserWorker.layer(() => worker)),
         Effect.flatMap((client) => client.ontology())
     );
-    if (connection.replication.kind !== "speculative") throw new Error("Expected a replica host.");
-    const source = connection.replication.source;
+    if (!connection.backend.speculative) throw new Error("Expected a replica host.");
     const replica = yield* makeReplica({
         id: "tab",
         definition: { kind: "static", ir },
         backend: connection.backend,
-        source,
         mutators: { increment },
     });
-    const collection = yield* makeReplicatedCollection<{ id: string; count: number }>({
-        id: "counter",
-        objectType: "Counter",
-        replica,
-        getKey: (row) => row.id,
-    });
-    yield* replica.demand.acquire({ from: { source: { objectType: "Counter" }, binding: "row" } });
+    const document = {
+        select: [
+            q.sub("rows", {
+                from: { binding: "c", source: { objectType: "Counter" } },
+                select: ["id", "count"].map((name) => q.selectField(name, q.field("c", name))),
+            }),
+        ],
+    };
+    let rows: unknown = [];
+    yield* Stream.runForEach(materializeQuery(replica.liveQuery(document)), (snapshot) =>
+        Effect.sync(() => {
+            rows = snapshot.rows;
+        })
+    ).pipe(Effect.forkScoped);
     return {
         replica,
-        collection,
-        ownerSourceId: source.sourceId,
+        rows: () => rows,
+        ownerSourceId: connection.backend.sourceId,
         parentMonitor: connection.operations.replicaMonitor,
     };
 });
@@ -75,14 +79,7 @@ Reflect.set(window, "replicaTest", {
             channel.close();
         }
     },
-    rows: async () =>
-        (
-            await queryOnce((q) =>
-                q
-                    .from({ counter: tab.collection })
-                    .select(({ counter }) => ({ id: counter.id, count: counter.count }))
-            )
-        ).map(({ id, count }) => ({ id, count })),
+    rows: tab.rows,
     enqueue: (id: string) =>
         app.runPromise(tab.replica.outbox.enqueue({ id, name: "increment", parameters: {} })),
     receipt: (id: string) => app.runPromise(tab.replica.outbox.get(id)).then((status) => status.receipt),

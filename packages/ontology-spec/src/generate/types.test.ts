@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { o } from "../ir/generated/builders.js";
+import { mediaTypeCheck } from "../ir/choices.js";
+import { stringChoices } from "../ir/choices.js";
+import { TypeDef as Type, Expression } from "../ir/generated/builders.js";
 import { generateConstants } from "./constants.js";
 import { generateTypeDefinitions, generateTypes } from "./types.js";
 import type { OntologyIR } from "../ir/generated/types.js";
@@ -10,13 +12,13 @@ describe("generateTypes", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            types: [{ name, type: o.attachment({}) }],
+            types: [{ name, type: Type.attachment({}) }],
             functions: [
                 {
                     name: "scan",
                     displayName: "Scan",
-                    parameters: [{ name: "page", displayName: "Page", type: o.ref({ name }) }],
-                    returnType: o.string({}),
+                    parameters: [{ name: "page", displayName: "Page", type: Type.reference({ name }) }],
+                    returnType: Type.string({}),
                 },
             ],
         });
@@ -36,31 +38,31 @@ describe("generateTypes", () => {
                     name: "scan",
                     displayName: "Scan",
                     parameters: [
-                        { name: "bundle", displayName: "Bundle", type: o.ref({ name: "Bundle" }) },
+                        { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                         {
                             name: "cover",
                             displayName: "Cover",
-                            type: o.optional({ type: o.attachment({}) }),
+                            type: Type.optional({ type: Type.attachment({}) }),
                         },
                     ],
-                    returnType: o.attachment({}),
+                    returnType: Type.attachment({}),
                 },
             ],
             types: [
                 {
                     name: "Bundle",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
                             {
                                 name: "files",
                                 displayName: "Files",
-                                type: o.list({ elementType: o.attachment({}) }),
+                                type: Type.list({ elementType: Type.attachment({}) }),
                             },
                             {
                                 name: "label",
                                 displayName: "Label",
-                                type: o.struct({
-                                    fields: [{ name: "id", displayName: "ID", type: o.string({}) }],
+                                type: Type.struct({
+                                    fields: [{ name: "id", displayName: "ID", type: Type.string({}) }],
                                 }),
                             },
                         ],
@@ -71,16 +73,16 @@ describe("generateTypes", () => {
                 {
                     name: "upload",
                     displayName: "Upload",
-                    logic: [],
+
                     parameters: [
-                        { name: "bundle", displayName: "Bundle", type: o.ref({ name: "Bundle" }) },
+                        { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                         {
                             name: "encrypted",
                             displayName: "Encrypted",
-                            type: o.encrypted({ type: o.attachment({}) }),
+                            type: Type.encrypted({ type: Type.attachment({}) }),
                         },
                     ],
-                    returnType: o.attachment({}),
+                    returnType: Type.attachment({}),
                 },
             ],
         };
@@ -118,11 +120,11 @@ describe("generateTypes", () => {
                         kind: "struct",
                         value: {
                             fields: [
-                                { name: "city", displayName: "City", type: o.string({}) },
+                                { name: "city", displayName: "City", type: Type.string({}) },
                                 {
                                     name: "zip",
                                     displayName: "ZIP",
-                                    type: o.optional({ type: o.string({}) }),
+                                    type: Type.optional({ type: Type.string({}) }),
                                 },
                             ],
                         },
@@ -144,24 +146,18 @@ describe("generateTypes", () => {
     it("renders ontology value primitives", () => {
         const ontology: Pick<OntologyIR, "types"> = {
             types: [
-                { name: "CreatedAt", type: o.timestamp({}) },
-                { name: "File", type: o.attachment({}) },
+                { name: "CreatedAt", type: Type.timestamp({}) },
+                { name: "File", type: Type.attachment({}) },
                 {
                     name: "Image",
-                    type: o.attachment({
-                        constraint: {
-                            content: o.AttachmentContentConstraint.image({
-                                mediaTypes: ["image/png", "image/jpeg"],
-                            }),
-                        },
+                    type: Type.attachment({
+                        checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
                     }),
                 },
                 {
                     name: "AnyImage",
-                    type: o.attachment({
-                        constraint: {
-                            content: o.AttachmentContentConstraint.image({}),
-                        },
+                    type: Type.attachment({
+                        checks: [mediaTypeCheck()],
                     }),
                 },
             ],
@@ -183,33 +179,29 @@ describe("generateTypes", () => {
                 {
                     name: "Status",
                     description: "A workflow status.",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [
-                                { value: "open", label: "Open" },
-                                { value: "closed", label: "Closed" },
-                            ],
-                        }),
+                    type: Type.string({
+                        ...stringChoices([
+                            { value: "open", label: "Open" },
+                            { value: "closed", label: "Closed" },
+                        ]),
                     }),
                 },
                 {
                     name: "StatusHolder",
-                    type: o.struct({
+                    type: Type.struct({
                         fields: [
                             {
                                 name: "status",
                                 displayName: "Status",
-                                type: o.ref({ name: "Status" }),
+                                type: Type.reference({ name: "Status" }),
                             },
                         ],
                     }),
                 },
                 {
                     name: "Priority",
-                    type: o.string({
-                        constraint: o.StringConstraint.enum({
-                            options: [{ value: "high", label: "High" }],
-                        }),
+                    type: Type.string({
+                        ...stringChoices([{ value: "high", label: "High" }]),
                     }),
                 },
             ],
@@ -228,7 +220,7 @@ describe("generateTypes", () => {
 
     it("requires object type context to generate object references", () => {
         const ontology: Pick<OntologyIR, "types"> = {
-            types: [{ name: "UserRef", type: o.objectReference({ objectType: "User" }) }],
+            types: [{ name: "UserRef", type: Type.objectReference({ objectType: "User" }) }],
         };
 
         expect(() => generateTypeDefinitions(ontology)).toThrow(
@@ -246,8 +238,8 @@ describe("generateTypes", () => {
                     pluralDisplayName: "Users",
                     primaryKey: "userId",
                     properties: [
-                        { name: "userId", displayName: "User ID", type: o.string({}) },
-                        { name: "name", displayName: "Name", type: o.string({}) },
+                        { name: "userId", displayName: "User ID", type: Type.string({}) },
+                        { name: "name", displayName: "Name", type: Type.string({}) },
                     ],
                 },
                 {
@@ -256,11 +248,11 @@ describe("generateTypes", () => {
                     pluralDisplayName: "Tasks",
                     primaryKey: "taskId",
                     properties: [
-                        { name: "taskId", displayName: "Task ID", type: o.string({}) },
+                        { name: "taskId", displayName: "Task ID", type: Type.string({}) },
                         {
                             name: "assigneeId",
                             displayName: "Assignee ID",
-                            type: o.objectReference({ objectType: "User" }),
+                            type: Type.objectReference({ objectType: "User" }),
                         },
                     ],
                 },
@@ -283,7 +275,7 @@ describe("generateTypes", () => {
             displayName: name,
             pluralDisplayName: `${name}s`,
             primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            properties: [{ name: "id", displayName: "ID", type: Type.string({}) }],
         });
         const side = (objectType: string, name: string) => ({ objectType, name, displayName: name });
         const ontology: OntologyIR = {
@@ -323,13 +315,13 @@ describe("generateTypes", () => {
         const output = generateTypes(ontology, { outputTypeName: "TestOntology" }).replace(/\s+/g, " ");
 
         expect(output).toContain(
-            'links: { Task: { project: { objectType: "Project"; cardinality: "one" }; }; ' +
+            'linkTypes: { Task: { project: { objectType: "Project"; cardinality: "one" }; }; ' +
                 'Project: { tasks: { objectType: "Task"; cardinality: "many" }; ' +
                 'manager: { objectType: "Employee"; cardinality: "one" }; }; ' +
                 'Employee: { managedProject: { objectType: "Project"; cardinality: "one" }; ' +
                 'a: { objectType: "Task"; cardinality: "many" }; b: { objectType: "Task"; cardinality: "many" }; }; };'
         );
-        expect(generateTypes({ ...ontology, linkTypes: [] })).toContain("links: Record<never, never>");
+        expect(generateTypes({ ...ontology, linkTypes: [] })).toContain("linkTypes: Record<never, never>");
     });
 
     it("generates action parameter types", () => {
@@ -342,8 +334,8 @@ describe("generateTypes", () => {
                     pluralDisplayName: "Authors",
                     primaryKey: "authorId",
                     properties: [
-                        { name: "authorId", displayName: "Author ID", type: o.string({}) },
-                        { name: "name", displayName: "Name", type: o.string({}) },
+                        { name: "authorId", displayName: "Author ID", type: Type.string({}) },
+                        { name: "name", displayName: "Name", type: Type.string({}) },
                     ],
                 },
             ],
@@ -351,30 +343,32 @@ describe("generateTypes", () => {
             actionTypes: [
                 {
                     name: "createPost",
+                    checks: [
+                        { test: Expression.literal({ value: true }), code: "AlreadyPublished" },
+                        { test: Expression.literal({ value: true }), code: "Closed" },
+                        { test: Expression.literal({ value: true }) },
+                    ],
                     displayName: "Create Post",
                     parameters: [
                         {
                             name: "author",
                             displayName: "Author",
-                            type: o.objectReference({ objectType: "Author" }),
+                            type: Type.objectReference({ objectType: "Author" }),
                         },
                         {
                             name: "status",
                             displayName: "Status",
-                            type: o.string({
-                                constraint: o.StringConstraint.enum({
-                                    options: [{ value: "draft" }, { value: "published" }],
-                                }),
+                            type: Type.string({
+                                ...stringChoices([{ value: "draft" }, { value: "published" }]),
                             }),
                         },
                         {
                             name: "postId",
                             displayName: "Post ID",
-                            type: o.string({}),
-                            defaultValue: o.Expression.uuid({}),
+                            type: Type.string({}),
+                            defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -389,6 +383,7 @@ describe("generateTypes", () => {
         expect(output).toContain("actionTypes: {");
         expect(output).toContain("createPost: {");
         expect(output).toContain("parameters: CreatePostParameters;");
+        expect(output).toContain('errorCode: "AlreadyPublished" | "Closed";');
         expect(output).toContain("export type TestOntology = {");
     });
 
@@ -405,16 +400,15 @@ describe("generateTypes", () => {
                         {
                             name: "completedAt",
                             displayName: "Completed At",
-                            type: o.optional({ type: o.timestamp({}) }),
+                            type: Type.optional({ type: Type.timestamp({}) }),
                         },
                         {
                             name: "taskId",
                             displayName: "Task ID",
-                            type: o.string({}),
-                            defaultValue: o.Expression.uuid({}),
+                            type: Type.string({}),
+                            defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -440,11 +434,10 @@ describe("generateTypes", () => {
                         {
                             name: "__uuid_9131b78a-d4a1-443b-9fca-a3f70c2355ef",
                             displayName: "Generated UUID 1",
-                            type: o.string({}),
-                            defaultValue: o.Expression.uuid({}),
+                            type: Type.string({}),
+                            defaultValue: Expression.uuid({}),
                         },
                     ],
-                    logic: [],
                 },
             ],
             functions: [],
@@ -467,14 +460,14 @@ describe("generateTypes", () => {
                     name: "searchPosts",
                     displayName: "Search Posts",
                     parameters: [
-                        { name: "query", displayName: "Query", type: o.string({}) },
+                        { name: "query", displayName: "Query", type: Type.string({}) },
                         {
                             name: "limit",
                             displayName: "Limit",
-                            type: o.optional({ type: o.integer({}) }),
+                            type: Type.optional({ type: Type.integer({}) }),
                         },
                     ],
-                    returnType: o.list({ elementType: o.string({}) }),
+                    returnType: Type.list({ elementType: Type.string({}) }),
                 },
             ],
         };

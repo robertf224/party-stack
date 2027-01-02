@@ -1,5 +1,6 @@
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Fiber, Queue, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeFoundryBackend } from "./backend.js";
@@ -44,7 +45,7 @@ const ir: OntologyIR = {
         displayName: name,
         pluralDisplayName: name,
         primaryKey: "id",
-        properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
+        properties: [{ name: "id", displayName: "Id", type: Type.string({}) }],
     })),
 };
 const open = (socket: Socket) =>
@@ -73,7 +74,7 @@ test("Foundry acquisition waits for its own object-set ACK and buffers before co
                 let issueReady = false;
                 let projectReady = false;
                 const issue = yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset("Issue"))!.pipe(
+                    backend.watch!(objectDocument(objectSubset("Issue")))!.pipe(
                         Effect.tap(() =>
                             Effect.sync(() => {
                                 issueReady = true;
@@ -86,7 +87,7 @@ test("Foundry acquisition waits for its own object-set ACK and buffers before co
                 // The socket is already open and has sent the registration; neither is an ACK.
                 expect(issueReady).toBe(false);
                 const project = yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset("Project"))!.pipe(
+                    backend.watch!(objectDocument(objectSubset("Project")))!.pipe(
                         Effect.tap(() =>
                             Effect.sync(() => {
                                 projectReady = true;
@@ -124,9 +125,12 @@ test.each(["qos", "error"] as const)(
                     const sent = yield* Queue.unbounded<Request>();
                     socket = new Socket(sent);
                     const backend = yield* open(socket);
-                    const watch = yield* Effect.forkScoped(backend.watchSubset!(objectSubset("Issue"))!, {
-                        startImmediately: true,
-                    });
+                    const watch = yield* Effect.forkScoped(
+                        backend.watch!(objectDocument(objectSubset("Issue")))!,
+                        {
+                            startImmediately: true,
+                        }
+                    );
                     socket.acknowledge(yield* Queue.take(sent), status);
                     const result = yield* Effect.result(Fiber.join(watch));
                     // QoS backs off for minutes; a rejected object set is terminal.
@@ -151,9 +155,12 @@ test("Foundry connection loss fails an acquired watch instead of silently retain
                 const sent = yield* Queue.unbounded<Request>();
                 const socket = new Socket(sent);
                 const backend = yield* open(socket);
-                const acquired = yield* Effect.forkScoped(backend.watchSubset!(objectSubset("Issue"))!, {
-                    startImmediately: true,
-                });
+                const acquired = yield* Effect.forkScoped(
+                    backend.watch!(objectDocument(objectSubset("Issue")))!,
+                    {
+                        startImmediately: true,
+                    }
+                );
                 socket.acknowledge(yield* Queue.take(sent));
                 const watch = yield* Fiber.join(acquired);
                 socket.disconnect();
@@ -176,7 +183,7 @@ test("closing the acquisition scope cancels an unacknowledged Foundry registrati
                 const backend = yield* open(socket);
                 const scope = yield* Scope.fork(yield* Effect.scope);
                 yield* Effect.forkIn(
-                    Scope.provide(backend.watchSubset!(objectSubset("Issue"))!, scope),
+                    Scope.provide(backend.watch!(objectDocument(objectSubset("Issue")))!, scope),
                     scope,
                     {
                         startImmediately: true,
@@ -189,3 +196,52 @@ test("closing the acquisition scope cancels an unacknowledged Foundry registrati
         ).pipe(Effect.timeout("2 seconds"))
     );
 });
+
+test("a slow view repairs coverage without stalling another consumer of the same registration", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const sent = yield* Queue.unbounded<Request>();
+                const socket = new Socket(sent);
+                const backend = yield* open(socket);
+                const listen = backend.watch!(objectDocument(objectSubset("Issue")))!;
+                const slow = yield* Effect.forkScoped(listen, { startImmediately: true });
+                socket.acknowledge(yield* Queue.take(sent));
+                const lagging = yield* Fiber.join(slow);
+                const current = yield* listen;
+                for (let i = 0; i < 257; i++) {
+                    const key = "item-" + i;
+                    socket.message({
+                        type: "objectSetChanged",
+                        id: "remote-Issue",
+                        updates: [
+                            {
+                                type: "object",
+                                state: "ADDED_OR_UPDATED",
+                                object: { __primaryKey: key, id: key },
+                            },
+                        ],
+                    });
+                    expect(yield* Stream.runHead(current)).toMatchObject({
+                        _tag: "Some",
+                        value: { changes: [{ kind: "put", key }] },
+                    });
+                }
+                // The lagging client gets one invalidation, never a truncated series
+                // of row deltas masquerading as complete coverage.
+                expect(yield* Stream.runHead(lagging)).toMatchObject({ _tag: "Some", value: undefined });
+                socket.message({
+                    type: "objectSetChanged",
+                    id: "remote-Issue",
+                    updates: [
+                        { type: "object", state: "REMOVED", object: { __primaryKey: "end", id: "end" } },
+                    ],
+                });
+                expect(yield* Stream.runHead(lagging)).toMatchObject({
+                    _tag: "Some",
+                    value: { changes: [{ kind: "exit", key: "end" }] },
+                });
+            })
+        ).pipe(Effect.timeout(5000))
+    );
+}, 10000);

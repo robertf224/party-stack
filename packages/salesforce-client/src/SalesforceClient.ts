@@ -72,8 +72,8 @@ export interface SalesforceClientService {
         apiName: string
     ) => Effect.Effect<SalesforceInvocableActionDescribe, SalesforceError>;
     /**
-     * Describe several actions in Composite Batch requests of up to 25. An action Salesforce could
-     * not describe, such as one the user can't see, is `undefined`.
+     * Describe actions in Composite Batch requests of up to 25. A missing or hidden
+     * action is `undefined`. A failed batch or incomplete response fails discovery.
      */
     readonly describeInvocableActions: (
         actions: ReadonlyArray<SalesforceInvocableActionDescribeRequest>
@@ -106,7 +106,7 @@ export class SalesforceClient extends Context.Service<SalesforceClient, Salesfor
 const COMPOSITE_REQUEST_LIMIT = 25;
 
 const CompositeBatchResponse = Schema.Struct({
-    results: Schema.Array(Schema.Struct({ statusCode: Schema.Number, result: Schema.Unknown })),
+    results: Schema.Array(Schema.Struct({ statusCode: Schema.Int, result: Schema.Unknown })),
 });
 
 const ErrorBody = Schema.Array(
@@ -116,6 +116,20 @@ const decodeErrorBody = Schema.decodeUnknownOption(ErrorBody);
 
 const failure = (operation: string, reason: Reasons.SalesforceErrorReason) =>
     new SalesforceError({ operation, reason });
+
+const apiFailure = (operation: string, status: number, details: unknown) => {
+    const first = decodeErrorBody(details);
+    const issue = first._tag === "Some" ? first.value[0] : undefined;
+    return failure(
+        operation,
+        new Reasons.ApiError({
+            status,
+            errorCode: issue?.errorCode,
+            message: issue?.message ?? "Salesforce request failed with status " + status + ".",
+            details,
+        })
+    );
+};
 
 /** Normalize `v61.0` or `61.0` to `61.0`. */
 export const normalizeApiVersion = (apiVersion: string): string | undefined => {
@@ -196,19 +210,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
         } catch {
             // Keep a body that isn't JSON as text.
         }
-        const first = decodeErrorBody(details);
-        const issue = first._tag === "Some" ? first.value[0] : undefined;
-        return yield* Effect.fail(
-            failure(
-                operation,
-                new Reasons.ApiError({
-                    status: response.status,
-                    errorCode: issue?.errorCode,
-                    message: issue?.message ?? `Salesforce request failed with status ${response.status}.`,
-                    details,
-                })
-            )
-        );
+        return yield* Effect.fail(apiFailure(operation, response.status, details));
     });
 
     const decode =
@@ -268,16 +270,25 @@ const make = Effect.fnUntraced(function* (options: Options) {
                     },
                 }
             );
-            for (const [index] of batch.entries()) {
-                const entry = response.results[index];
-                describes.push(
-                    entry !== undefined && entry.statusCode >= 200 && entry.statusCode < 300
-                        ? yield* decode(
-                              "describeInvocableActions",
-                              SalesforceInvocableActionDescribe
-                          )(entry.result)
-                        : undefined
+            if (response.results.length !== batch.length)
+                return yield* Effect.fail(
+                    failure(
+                        "describeInvocableActions",
+                        new Reasons.InvalidResponse({
+                            message: "Salesforce returned the wrong number of batch results.",
+                        })
+                    )
                 );
+            for (const { statusCode, result } of response.results) {
+                if (statusCode >= 200 && statusCode < 300) {
+                    describes.push(
+                        yield* decode("describeInvocableActions", SalesforceInvocableActionDescribe)(result)
+                    );
+                    continue;
+                }
+                const error = apiFailure("describeInvocableActions", statusCode, result);
+                if (!Reasons.isMissingDescription(error)) return yield* Effect.fail(error);
+                describes.push(undefined);
             }
         }
         return describes;

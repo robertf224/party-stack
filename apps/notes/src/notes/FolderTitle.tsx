@@ -1,18 +1,17 @@
-import { defineFragment, useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import { Folder } from "lucide-react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
+import type { FragmentData } from "@party-stack/ontology/query";
 
-export const folderTitleFragment = defineFragment(objects.Notebook, (folder) => ({
+export const folderTitleFragment = query.fragment("Notebook", (folder) => ({
     name: folder.name,
     color: folder.color,
 }));
 
-export function FolderTitle({ folder }: { folder: FragmentRef<typeof folderTitleFragment> }) {
-    const { data: value } = useFragment(folder);
+export function FolderTitle({ folder }: { folder: FragmentData<typeof folderTitleFragment> }) {
     return (
         <>
-            <Folder className="view-icon" style={{ color: value?.color }} />
-            <span>{value?.name ?? "Notes"}</span>
+            <Folder className="view-icon" style={{ color: folder.color }} />
+            <span>{folder.name}</span>
         </>
     );
 }

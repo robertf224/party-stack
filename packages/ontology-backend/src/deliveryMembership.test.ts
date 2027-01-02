@@ -8,7 +8,7 @@ import {
     makeDeliveryManager,
     type DeliveryManager,
     type DeliveryOpenOptions,
-    type DeliveryPosition,
+    type DeliveryResume,
     type DeliveryRecord,
     type DeliverySubscription,
 } from "./delivery.js";
@@ -26,7 +26,7 @@ const openView = Effect.fnUntraced(function* (
         readonly generation: number;
         readonly rowSelection: string;
         readonly keys: readonly string[];
-        readonly resume?: DeliveryPosition;
+        readonly resume?: DeliveryResume;
         readonly binding?: string;
     }
 ) {
@@ -429,5 +429,48 @@ it.effect("pending actions publish immediately even when the row selection chang
         expect(attempts).toBe(1);
         expect(result[0]?.changes).toHaveLength(2);
         expect(result[0]?.changes[1]).toMatchObject({ kind: "put", record: { kind: "pending", id: "edit" } });
+    })
+);
+
+it.effect("a read-back supersedes buffered changes without resending unchanged rows", () =>
+    Effect.gen(function* () {
+        const manager = yield* makeDeliveryManager({ tables: yield* Memory.make(), namespace: "refresh" });
+        const stable = Array.from({ length: 250 }, (_, i) => "id" + i);
+        const source = { rowSelection: "all", generation: 1 };
+        const first = yield* openView(manager, { ...source, keys: [...stable, "kept", "dropped"] });
+        const installed = (yield* collect(first)).at(-1)!;
+        yield* first.acknowledge(installed);
+        const second = yield* openView(manager, {
+            ...source,
+            generation: 2,
+            keys: [...stable, "stale"],
+            resume: installed,
+        });
+        const buffered = (yield* collect(second)).at(-1)!;
+        expect(buffered.kind).toBe("patch");
+        const resumed = yield* openView(manager, {
+            ...source,
+            generation: 2,
+            keys: [...stable, "kept", "new"],
+            resume: { streamId: installed.streamId, sequence: installed.sequence, refresh: true },
+        });
+        const fresh = yield* collect(resumed);
+        expect(fresh[0]).toMatchObject({
+            streamId: installed.streamId,
+            previous: installed.sequence,
+            kind: "patch",
+        });
+        const rows = fresh.flatMap((f) => f.changes);
+        expect(rows).toContainEqual({ kind: "put", record: row("kept") });
+        expect(rows).toContainEqual({ kind: "put", record: row("new") });
+        expect(rows).toContainEqual({
+            kind: "remove",
+            ref: { kind: "base", objectType: "Row", key: "dropped" },
+        });
+        expect(rows).toHaveLength(4);
+        expect(
+            rows.some((r) => r.kind === "put" && r.record.kind === "base" && r.record.key === "stale")
+        ).toBe(false);
+        yield* resumed.acknowledge(fresh.at(-1)!);
     })
 );

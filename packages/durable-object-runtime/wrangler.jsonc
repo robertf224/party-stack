@@ -3,7 +3,8 @@
     "name": "party-stack-durable-object-runtime-test",
     "main": "temp/worker.js",
     "compatibility_date": "2026-08-27",
-    "compatibility_flags": ["nodejs_compat"],
+    "compatibility_flags": ["nodejs_compat", "enable_abortsignal_rpc"],
+    "worker_loaders": [{ "binding": "LOADER" }],
     "durable_objects": {
         "bindings": [
             {
@@ -11,6 +12,9 @@
                 "class_name": "DurableObjectOntologyTest",
             },
             { "name": "ALCHEMY_ONTOLOGY", "class_name": "AlchemyOntologyTest" },
+            { "name": "HOSTED_PAD", "class_name": "HostedPad" },
+            { "name": "CONNECTION", "class_name": "ConnectionTest" },
+            { "name": "HOSTED_EGRESS", "class_name": "HostedEgress" },
             { "name": "RUNTIME_ALARM", "class_name": "RuntimeAlarmTest" },
         ],
     },
@@ -29,5 +33,14 @@
             "tag": "v2",
             "new_sqlite_classes": ["RuntimeAlarmTest"],
         },
+        {
+            "tag": "v3",
+            "new_sqlite_classes": ["HostedPad"],
+        },
+        {
+            "tag": "v4",
+            "new_sqlite_classes": ["HostedEgress"],
+        },
+        { "tag": "v5", "new_sqlite_classes": ["ConnectionTest"] },
     ],
 }

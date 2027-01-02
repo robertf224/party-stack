@@ -1,7 +1,8 @@
 import { createOntologyClient } from "@party-stack/foundry-client";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { describe, expect, it } from "vite-plus/test";
 import { makeFoundryOntologyBackend } from "../adapter/makeFoundryOntologyBackend.js";
+import { functionDocumentation } from "../streamDeclaration.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import type { QueryTypeV2 } from "@osdk/foundry.ontologies";
 
@@ -46,7 +47,7 @@ describe("convertFoundryMetaFunction", () => {
                 return Response.json({ value: "ok" });
             },
         });
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             backend: makeFoundryOntologyBackend({ client, ir, watch: false }),
         });
@@ -196,4 +197,55 @@ describe("convertFoundryMetaFunction", () => {
             },
         });
     });
+});
+
+it("keeps normal list results and unwraps just the outer list on a stream declaration", () => {
+    const query = queryType({}, { type: "array", subType: { type: "array", subType: { type: "string" } } });
+    const expected = { kind: "list", value: { elementType: { kind: "string", value: {} } } };
+    expect(convertFoundryMetaFunction(query).returnType).toEqual({
+        kind: "list",
+        value: { elementType: expected },
+    });
+    expect(convertFoundryMetaFunction(query, true).returnType).toEqual({
+        kind: "stream",
+        value: { elementType: expected },
+    });
+});
+
+it.each([undefined, "Example."])(
+    "recovers a version-specific stream from the ordinary pull metadata (%s)",
+    (description) => {
+        const query = queryType({}, { type: "array", subType: { type: "string" } });
+        const result = convertFoundryMetaFunction({
+            ...query,
+            description: functionDocumentation(description, true),
+        });
+        expect(result.returnType).toEqual({
+            kind: "stream",
+            value: { elementType: { kind: "string", value: {} } },
+        });
+        expect(result.description).toBe(description);
+        expect(convertFoundryMetaFunction({ ...query, version: "1.0.1", description }).returnType.kind).toBe(
+            "list"
+        );
+    }
+);
+
+it("does not infer streaming from examples, partial tags or non-list outputs", () => {
+    const example = "For streaming use @partyStack stream";
+    const query = queryType({}, { type: "array", subType: { type: "string" } });
+    for (const description of [example, "@partyStack stream please", "@partyStack stream\nExample."]) {
+        expect(convertFoundryMetaFunction({ ...query, description })).toMatchObject({
+            description,
+            returnType: { kind: "list" },
+        });
+    }
+    expect(
+        convertFoundryMetaFunction({
+            ...query,
+            description: "@partyStack stream",
+            output: { type: "string" },
+        }).returnType.kind
+    ).toBe("string");
+    expect(() => functionDocumentation("Title\n@partyStack stream", false)).toThrow(/Reserved/);
 });

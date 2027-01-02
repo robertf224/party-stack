@@ -1,5 +1,5 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, and } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
@@ -23,21 +23,20 @@ export const ir: OntologyIR = {
             properties: properties.map((name) => ({
                 name,
                 displayName: name,
-                type: name === "favorite" || name === "trashed" ? o.boolean({}) : o.string({}),
+                type: name === "favorite" || name === "trashed" ? Type.boolean({}) : Type.string({}),
             })),
         },
     ],
     actionTypes: [
-        { name: "seed", displayName: "Seed", parameters: [], logic: [] },
+        { name: "seed", displayName: "Seed", parameters: [] },
         {
             name: "edit",
             displayName: "Edit",
             parameters: ["id", "bodyMarkdown"].map((name) => ({
                 name,
                 displayName: name,
-                type: o.string({}),
+                type: Type.string({}),
             })),
-            logic: [],
         },
     ],
 };

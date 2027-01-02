@@ -1,1 +1,1 @@
-export { makeLiveOntology } from "../live/LiveOntology.js";
+export { makeOntologyReplica, makeOntologyView } from "../live/OntologyReplica.js";

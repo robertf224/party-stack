@@ -1,4 +1,5 @@
-import { o, validate, type OntologyIR } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, validate, type OntologyIR } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import definition from "./ontology";
 import { transformPulledOntology } from "./transformPulledOntology";
@@ -6,8 +7,8 @@ import { transformPulledOntology } from "./transformPulledOntology";
 test("the app transform constrains issue images without losing Foundry metadata or mutating the pull", () => {
     const pulled: OntologyIR = structuredClone(definition);
     pulled.objectTypes = pulled.objectTypes.filter((type) => type.name !== "User");
-    const unconstrained = o.optional({
-        type: o.list({ elementType: o.attachment({ meta: { foundry: { kind: "attachment" } } }) }),
+    const unconstrained = Type.optional({
+        type: Type.list({ elementType: Type.attachment({ meta: { foundry: { kind: "attachment" } } }) }),
     });
     pulled.objectTypes
         .find((type) => type.name === "Issue")!
@@ -19,13 +20,11 @@ test("the app transform constrains issue images without losing Foundry metadata 
     }
     const before = structuredClone(pulled);
     const transformed = transformPulledOntology(pulled);
-    const expected = o.optional({
-        type: o.list({
-            elementType: o.attachment({
+    const expected = Type.optional({
+        type: Type.list({
+            elementType: Type.attachment({
                 meta: { foundry: { kind: "attachment" } },
-                constraint: {
-                    content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png", "image/jpeg"] }),
-                },
+                checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
             }),
         }),
     });
@@ -47,11 +46,11 @@ test("the app transform constrains issue images without losing Foundry metadata 
     expect(transformPulledOntology(transformed)).toEqual(transformed);
 });
 
-test("the app transform adds the user context when absent and reports removed attachment fields", () => {
-    const pulled: OntologyIR = { ...definition, context: undefined };
-    expect(transformPulledOntology(pulled).context).toMatchObject({
-        type: { kind: "struct", value: { fields: [{ name: "userId" }] } },
-        partition: [["userId"]],
+test("the app transform adds the user reference when absent and reports removed attachment fields", () => {
+    const pulled: OntologyIR = { ...definition, user: undefined };
+    expect(transformPulledOntology(pulled).user).toMatchObject({
+        kind: "objectReference",
+        value: { objectType: "User" },
     });
     expect(() => transformPulledOntology({ ...pulled, actionTypes: [] })).toThrow("createIssue.attachments");
 });

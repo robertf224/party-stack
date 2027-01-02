@@ -33,7 +33,7 @@ partition. The worker owns IndexedDB, attachment bytes, backend watches and dura
 outbox processing. Each tab has an isolated memory Replica and a scoped DbClient
 view; its queries drive selected-state replication through Effect RPC.
 
-The familiar LiveOntology API is a view over that replica. Outbox submission waits
+The familiar OntologyReplica API is a view over that replica. Outbox submission waits
 for the persistent worker's acceptance; direct actions wait for the remote receipt.
 Outbox inspection includes observed owner actions, and Tracing streams the
 worker's bounded trace buffer. Attachment creation stages bytes at the owner before

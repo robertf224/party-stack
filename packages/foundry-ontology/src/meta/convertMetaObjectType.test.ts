@@ -139,7 +139,7 @@ describe("convertFoundryMetaObjectType", () => {
             kind: "optional",
             value: {
                 type: {
-                    kind: "ref",
+                    kind: "reference",
                     value: { name: "DepartmentCode" },
                 },
             },

@@ -29,6 +29,11 @@ and memory replicas. BroadcastChannel carries storage invalidations for local
 private-state projections; it is not an RPC transport or leader-election service.
 Missing Web Locks fail explicitly for persistent storage.
 
+Built-in persistent tables use the [native multiEntry layout](../indexeddb-ontology-storage/TABLES.md#native-multientry-layout).
+Opening an old partition upgrades the database to v3. Close old tabs first.
+Older writers cannot reopen it. Attachment bytes stay in OPFS. This upgrade
+does not affect memory or custom tables.
+
 `storage: "memory"` selects isolated in-process storage. This is
 an explicit fallback choice, with memory lifetime; it does not recover pending
 work from an inaccessible persistent store. Worker support and storage access
@@ -57,4 +62,4 @@ points can supply `layer` to an Effect program or an outer ManagedRuntime.
 
 Browser tests cover native IndexedDB transactions/notifications, host-lock release
 on tab termination, and a SharedWorker owner with per-tab memory replicas and
-TanStack collections. Private browsing/storage access still requires platform testing.
+native live queries. Private browsing/storage access still requires platform testing.

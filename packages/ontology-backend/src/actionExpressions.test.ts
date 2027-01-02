@@ -1,26 +1,34 @@
 import { it } from "@effect/vitest";
-import { o, validate } from "@party-stack/ontology-spec";
+import {
+    Type,
+    Expression as IRExpression,
+    ObjectEdit,
+    recordExpression,
+    validate,
+    type OntologyReference,
+} from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { moduleInput } from "@party-stack/ontology-spec/utils";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 import { actionExpressions, executeAction, resolveReadActionParameters } from "./actions.js";
 import { BackendError } from "./errors.js";
-import { executeQuery } from "./query.js";
+import { readObjects, executeQuery } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OwnedTransaction } from "./owned.js";
 import type { Expression, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 const p = (name: string, type: TypeDef) => ({ name, displayName: name, type });
-const inputs = [p("n", o.double({})), p("text", o.string({})), p("flag", o.boolean({}))];
+const inputs = [p("n", Type.double({})), p("text", Type.string({})), p("flag", Type.boolean({}))];
 const definition = (): OntologyIR => ({
     types: [],
     objectTypes: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [{ name: "test", displayName: "Test", logic: [], parameters: [...inputs] }],
+    actionTypes: [{ name: "test", displayName: "Test", parameters: [...inputs] }],
 });
 const noIO: OwnedTransaction = {
     get: () => Effect.die("Unexpected lookup"),
@@ -63,6 +71,164 @@ test.each([
     expect(await Effect.runPromise(evaluate(expression))).toEqual(expected);
 });
 
+it.effect.prop(
+    "actions and planned and reference reads agree on dynamically indexed lists",
+    [Schema.Array(Schema.String), Schema.Int.check(Schema.isBetween({ minimum: -2, maximum: 12 }))],
+    ([values, index], { expect }) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            const parameters = [p("values", Type.list(Type.string())), p("index", Type.integer())];
+            ir.actionTypes[0]!.parameters = parameters;
+            const read = q.elementAt(q.input("values"), q.input("index"));
+            const args = { values, index };
+            const expected = values[index];
+            const action = actionExpressions({
+                ir,
+                tx: noIO,
+                request: { id: "read", name: "test", parameters: args },
+            });
+            expect(yield* action.evaluate(read)).toBe(expected);
+            for (const strategy of ["planned", "reference"] as const) {
+                const result = yield* executeQuery(
+                    { inputs: parameters, select: [q.selectField("item", read)] },
+                    {
+                        reader: { ir, loadSubset: (type, scan) => noIO.loadSubset(type, scan) },
+                        inputs: args,
+                        strategy,
+                    }
+                );
+                expect(result.value.item).toBe(expected);
+            }
+        }),
+    { arbitrary: { runs: 50 } }
+);
+
+const pin = { name: "editor", release: "r1", generation: 1 };
+const exportRef = (
+    ontology: string,
+    instance = 0,
+    provider: Expression = q.literal(pin),
+    serial: Expression = IRExpression.uuid()
+) =>
+    IRExpression.createOntology({
+        ontology,
+        instance,
+        inputs: recordExpression({ serial, [moduleInput(ontology)]: provider }),
+    });
+
+it.effect(
+    "each map position evaluates inputs once across export projections, including nested maps",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            let reads = 0;
+            const captures: { ref: OntologyReference; inputs: unknown }[] = [];
+            const ir = definition();
+            const request = { id: "first", name: "test", parameters: {} };
+            const start = (prediction: boolean) =>
+                actionExpressions({
+                    ir,
+                    request,
+                    prediction,
+                    resolveParameter: () => Effect.sync(() => String(++reads)),
+                    tx: {
+                        ...noIO,
+                        captureOntologyInputs: (ref, inputs) =>
+                            Effect.sync(() => {
+                                captures.push({ ref, inputs });
+                                return undefined;
+                            }),
+                    },
+                });
+            const from = (ontology: string, source: Expression = q.literal([["same", "same"], ["same"]])) =>
+                IRExpression.map({
+                    source,
+                    binding: "outer",
+                    body: IRExpression.map({
+                        source: q.local("outer"),
+                        binding: "inner",
+                        body: exportRef(
+                            ontology,
+                            0,
+                            q.literal(pin),
+                            q.concat(q.input("text"), q.local("inner"), IRExpression.uuid())
+                        ),
+                    }),
+                });
+            const rows = (a: ReturnType<typeof start>, ontology: string) =>
+                a
+                    .evaluate(from(ontology))
+                    .pipe(
+                        Effect.map((value) => (value as OntologyReference[][]).flat().map((ref) => ref.id))
+                    );
+            const evaluation = start(false);
+            const ids = yield* rows(evaluation, "notes");
+            expect(new Set(ids).size).toBe(3);
+            expect(yield* rows(evaluation, "archive")).toEqual(ids);
+            expect(yield* rows(evaluation, "notes")).toEqual(ids);
+            expect(captures).toHaveLength(6);
+            expect(reads).toBe(3);
+            for (const id of ids) {
+                const both = captures.filter(({ ref }) => ref.id === id);
+                const serial = (both[0]!.inputs as { serial: string }).serial;
+                expect(both.map((item) => item.inputs)).toEqual([
+                    { serial, [moduleInput("notes")]: pin },
+                    { serial, [moduleInput("archive")]: pin },
+                ]);
+            }
+            const predicted = start(true);
+            const optimistic = yield* rows(predicted, "notes");
+            expect(new Set(optimistic).size).toBe(3);
+            expect(optimistic.every((id) => id.startsWith("optimistic:") && !ids.includes(id))).toBe(true);
+            expect(yield* rows(predicted, "archive")).toEqual(optimistic);
+            expect(yield* rows(start(true), "archive")).toEqual(optimistic);
+            expect(captures).toHaveLength(6);
+            expect(
+                yield* Effect.isFailure(evaluation.evaluate(from("notes", q.literal([["different"]]))))
+            ).toBe(true);
+        })
+);
+
+it.effect(
+    "an instance grants only evaluated exports and rejects missing or substituted provider inputs",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            ir.actionTypes[0]!.returnType = Type.ontologyReference({ ontology: "notes" });
+            const evaluation = actionExpressions({
+                ir,
+                request: { id: "first", name: "test", parameters: {} },
+                tx: noIO,
+                prediction: true,
+            });
+            const notes = (yield* evaluation.evaluate(exportRef("notes"))) as OntologyReference;
+            const archive = { ontology: "archive", id: notes.id };
+            const type = Type.ontologyReference({ ontology: "archive" });
+            // Both exports have the same instance ID. A dynamic field must still
+            // require a separate grant for each export.
+            const dynamic = Type.ontologyReference();
+            expect(yield* evaluation.grants!.canWrite(dynamic, notes)).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(dynamic, archive)).toBe(false);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(false);
+            for (const bad of [
+                exportRef("archive", 0, q.literal({ ...pin, generation: 2 })),
+                exportRef("notes", 0, q.literal({ ...pin, release: "other" })),
+                exportRef("archive", 1, q.literal(null)),
+                exportRef("archive", -1),
+                IRExpression.createOntology({
+                    ontology: "archive",
+                    instance: 1,
+                    inputs: recordExpression({}),
+                }),
+            ])
+                expect(yield* Effect.isFailure(evaluation.evaluate(bad))).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(false);
+            expect(yield* evaluation.evaluate(exportRef("archive"))).toEqual(archive);
+            expect(yield* evaluation.grants!.canWrite(type, archive)).toBe(true);
+            expect(yield* evaluation.grants!.canWrite(dynamic, archive)).toBe(true);
+            expect(yield* evaluation.evaluate(exportRef("notes", 2))).not.toEqual(notes);
+        })
+);
+
 test("boolean/CASE/coalesce short circuit without evaluating failing branches", async () => {
     const invalid = q.divide(q.literal(1), q.literal(0));
     for (const [expression, expected] of [
@@ -91,12 +257,12 @@ test("partial defaults stay unresolved until required inputs are known, while se
     const ir = definition();
     ir.actionTypes[0]!.parameters.push(
         {
-            ...p("total", o.optional({ type: o.double({}) })),
+            ...p("total", Type.optional({ type: Type.double({}) })),
             defaultValue: q.add(q.input("n"), q.literal(1)),
         },
-        { ...p("fallbackTotal", o.double({})), defaultValue: q.coalesce(q.input("total"), q.literal(0)) },
+        { ...p("fallbackTotal", Type.double({})), defaultValue: q.coalesce(q.input("total"), q.literal(0)) },
         {
-            ...p("summary", o.string({})),
+            ...p("summary", Type.string({})),
             defaultValue: q.caseExpression({
                 branches: [{ condition: q.input("flag"), result: q.input("text") }],
                 else: q.literal("Disabled"),
@@ -174,11 +340,11 @@ it.live.prop(
             text: Schema.String.check(Schema.isMaxLength(8)),
         }),
     ],
-    ([tree, env]) =>
+    ([tree, env], { expect }) =>
         Effect.gen(function* () {
             const ir = definition();
             ir.actionTypes[0]!.parameters.push({
-                ...p("result", o.double({})),
+                ...p("result", Type.double({})),
                 defaultValue: tree.expression,
             });
             expect(validate(ir).kind).toBe("ok");
@@ -206,7 +372,7 @@ it.live.prop(
 
 test("computed defaults, map bindings and replay UUIDs compose in portable action writes", async () => {
     const ir = definition();
-    const uuid = o.Expression.uuid({});
+    const uuid = IRExpression.uuid({});
     const id = q.caseExpression({
         branches: [{ condition: q.input("flag"), result: uuid }],
         else: q.literal("disabled"),
@@ -218,35 +384,38 @@ test("computed defaults, map bindings and replay UUIDs compose in portable actio
             pluralDisplayName: "Results",
             primaryKey: "id",
             properties: [
-                p("id", o.string({})),
-                p("title", o.string({})),
-                p("values", o.list({ elementType: o.double({}) })),
-                p("otherId", o.string({})),
+                p("id", Type.string({})),
+                p("title", Type.string({})),
+                p("values", Type.list({ elementType: Type.double({}) })),
+                p("otherId", Type.string({})),
             ],
         },
     ];
     ir.actionTypes[0]!.parameters.push(
-        { ...p("id", o.string({})), defaultValue: id },
-        { ...p("title", o.string({})), defaultValue: q.concat(q.input("text"), q.literal("!")) }
+        { ...p("id", Type.string({})), defaultValue: id },
+        { ...p("title", Type.string({})), defaultValue: q.concat(q.input("text"), q.literal("!")) }
     );
-    ir.actionTypes[0]!.logic = [
-        o.ActionLogicStep.createObject({
-            objectType: "Result",
-            values: [
-                { property: ["id"], value: q.input("id") },
-                { property: ["title"], value: q.input("title") },
-                { property: ["otherId"], value: uuid },
-                {
-                    property: ["values"],
-                    value: o.Expression.map({
-                        source: q.literal([1, 2, 3]),
-                        binding: "item",
-                        body: q.add(q.local("item"), q.input("n")),
-                    }),
-                },
-            ],
-        }),
-    ];
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: [
+            ObjectEdit.createObject({
+                objectType: "Result",
+                values: [
+                    { property: ["id"], value: q.input("id") },
+                    { property: ["title"], value: q.input("title") },
+                    { property: ["otherId"], value: uuid },
+                    {
+                        property: ["values"],
+                        value: IRExpression.map({
+                            source: q.literal([1, 2, 3]),
+                            binding: "item",
+                            body: q.add(q.local("item"), q.input("n")),
+                        }),
+                    },
+                ],
+            }),
+        ],
+    };
     expect(validate(ir).kind).toBe("ok");
     const writes: Record<string, unknown>[] = [];
     const request = {
@@ -283,20 +452,24 @@ test("input/context reference paths use the same lookup target in actions and qu
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [p("id", o.string({})), p("title", o.string({}))],
+            properties: [p("id", Type.string({})), p("title", Type.string({}))],
         },
     ];
     ir.types = [
         {
             name: "Selection",
-            type: o.struct({
-                fields: [p("project", o.optional({ type: o.objectReference({ objectType: "Project" }) }))],
+            type: Type.struct({
+                fields: [
+                    p("project", Type.optional({ type: Type.objectReference({ objectType: "Project" }) })),
+                ],
             }),
         },
     ];
-    ir.actionTypes[0]!.parameters.push(p("selection", o.ref({ name: "Selection" })));
+    ir.actionTypes[0]!.parameters.push(p("selection", Type.reference({ name: "Selection" })));
     ir.context = {
-        type: o.struct({ fields: [p("selection", o.optional({ type: o.ref({ name: "Selection" }) }))] }),
+        type: Type.struct({
+            fields: [p("selection", Type.optional({ type: Type.reference({ name: "Selection" }) }))],
+        }),
     };
     const row = { id: "p1", title: "Project 1" };
     let gets = 0;
@@ -313,9 +486,9 @@ test("input/context reference paths use the same lookup target in actions and qu
     const values = { n: 1, text: "", flag: true, selection: { project: "p1" } };
     for (const reference of [
         q.context("selection", "project"),
-        o.Expression.getAt({ source: q.input("selection"), path: ["project"] }),
+        IRExpression.getAt({ source: q.input("selection"), path: ["project"] }),
     ]) {
-        const expression = o.Expression.getAt({ source: q.lookup(reference), path: ["title"] });
+        const expression = IRExpression.getAt({ source: q.lookup(reference), path: ["title"] });
         const context = { selection: { project: "p1" } };
         const action = actionExpressions({
             ir,
@@ -364,11 +537,11 @@ test("MAP bindings over an input list of references look each one up in actions 
             displayName: "Facility",
             pluralDisplayName: "Facilities",
             primaryKey: "id",
-            properties: [p("id", o.string({})), p("code", o.string({}))],
+            properties: [p("id", Type.string({})), p("code", Type.string({}))],
         },
     ];
     ir.actionTypes[0]!.parameters.push(
-        p("facilities", o.list({ elementType: o.objectReference({ objectType: "Facility" }) }))
+        p("facilities", Type.list({ elementType: Type.objectReference({ objectType: "Facility" }) }))
     );
     const rows = new Map([
         ["a1", { id: "a1", code: "F-001" }],
@@ -389,10 +562,10 @@ test("MAP bindings over an input list of references look each one up in actions 
                 )
             ),
     };
-    const expression = o.Expression.map({
+    const expression = IRExpression.map({
         source: q.input("facilities"),
         binding: "facility",
-        body: o.Expression.getAt({ source: q.lookup(q.local("facility")), path: ["code"] }),
+        body: IRExpression.getAt({ source: q.lookup(q.local("facility")), path: ["code"] }),
     });
     const values = { n: 1, text: "", flag: true, facilities: ["a1", "a2"] };
     expect(
@@ -418,7 +591,7 @@ test("MAP bindings over an input list of references look each one up in actions 
         ).value
     ).toEqual({ value: ["F-001", "F-002"] });
     // A MAP binding over a list that is not an input/context reference path is not a lookup target.
-    const literal = o.Expression.map({
+    const literal = IRExpression.map({
         source: q.literal(["a1"]),
         binding: "facility",
         body: q.lookup(q.local("facility")),
@@ -444,7 +617,10 @@ test("unsupported row-field lookups fail validation before source IO", async () 
             displayName: "Project",
             pluralDisplayName: "Projects",
             primaryKey: "id",
-            properties: [p("id", o.string({})), p("parent", o.objectReference({ objectType: "Project" }))],
+            properties: [
+                p("id", Type.string({})),
+                p("parent", Type.objectReference({ objectType: "Project" })),
+            ],
         },
     ];
     const query = {
@@ -476,9 +652,9 @@ test("unsupported row-field lookups fail validation before source IO", async () 
 
 test("COALESCE preserves loaded entity identity for subsequent relationship traversal", async () => {
     const ir = definition();
-    const reference = o.objectReference({ objectType: "Project" });
+    const reference = Type.objectReference({ objectType: "Project" });
     ir.actionTypes[0]!.parameters.push(
-        p("preferred", o.optional({ type: reference })),
+        p("preferred", Type.optional({ type: reference })),
         p("fallback", reference)
     );
     ir.objectTypes = [
@@ -488,9 +664,9 @@ test("COALESCE preserves loaded entity identity for subsequent relationship trav
             pluralDisplayName: "Projects",
             primaryKey: "id",
             properties: [
-                p("id", o.string({})),
-                p("title", o.string({})),
-                p("parentId", o.optional({ type: o.string({}) })),
+                p("id", Type.string({})),
+                p("title", Type.string({})),
+                p("parentId", Type.optional({ type: Type.string({}) })),
             ],
         },
     ];
@@ -503,15 +679,15 @@ test("COALESCE preserves loaded entity identity for subsequent relationship trav
             cardinality: "many",
         },
     ];
-    const expression = o.Expression.getAt({
-        source: o.Expression.related({
+    const expression = IRExpression.getAt({
+        source: IRExpression.related({
             source: q.coalesce(q.lookup(q.input("preferred")), q.lookup(q.input("fallback"))),
             link: "parent",
         }),
         path: ["title"],
     });
     ir.actionTypes[0]!.parameters.push({
-        ...p("result", o.optional({ type: o.string({}) })),
+        ...p("result", Type.optional({ type: Type.string({}) })),
         defaultValue: expression,
     });
     expect(validate(ir).kind).toBe("ok");
@@ -561,32 +737,35 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
             displayName: "Result",
             pluralDisplayName: "Results",
             primaryKey: "id",
-            properties: [p("id", o.string({})), p("value", o.double({}))],
+            properties: [p("id", Type.string({})), p("value", Type.double({}))],
         },
     ];
-    ir.actionTypes[0]!.logic = ["first", "second"].map((id) =>
-        o.ActionLogicStep.createObject({
-            objectType: "Result",
-            values: [
-                { property: ["id"], value: q.literal(id) },
-                {
-                    property: ["value"],
-                    value:
-                        id === "first"
-                            ? q.input("n")
-                            : q.caseExpression({
-                                  branches: [
-                                      {
-                                          condition: q.input("flag"),
-                                          result: q.divide(q.literal(1), q.literal(0)),
-                                      },
-                                  ],
-                                  else: q.add(q.input("n"), q.literal(1)),
-                              }),
-                },
-            ],
-        })
-    );
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: ["first", "second"].map((id) =>
+            ObjectEdit.createObject({
+                objectType: "Result",
+                values: [
+                    { property: ["id"], value: q.literal(id) },
+                    {
+                        property: ["value"],
+                        value:
+                            id === "first"
+                                ? q.input("n")
+                                : q.caseExpression({
+                                      branches: [
+                                          {
+                                              condition: q.input("flag"),
+                                              result: q.divide(q.literal(1), q.literal(0)),
+                                          },
+                                      ],
+                                      else: q.add(q.input("n"), q.literal(1)),
+                                  }),
+                    },
+                ],
+            })
+        ),
+    };
     expect(validate(ir).kind).toBe("ok");
     await Effect.runPromise(
         Effect.scoped(
@@ -611,7 +790,7 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
                     _tag: "Failure",
                     failure: { kind: "InvalidRequest" },
                 });
-                expect((yield* backend.loadSubset(objectSubset("Result"))).rows).toEqual([]);
+                expect((yield* readObjects(backend, objectSubset("Result"))).rows).toEqual([]);
                 expect((yield* backend.changes!.pull({})).commits).toEqual([]);
                 expect(
                     (yield* backend.applyAction({
@@ -620,7 +799,9 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
                         parameters: { n: 3, text: "", flag: false },
                     })).outcome
                 ).toBe("committed");
-                expect((yield* backend.loadSubset(objectSubset("Result"))).rows.map((r) => r.value)).toEqual([
+                expect(
+                    (yield* readObjects(backend, objectSubset("Result"))).rows.map((r) => r.value)
+                ).toEqual([
                     { id: "first", value: 3 },
                     { id: "second", value: 4 },
                 ]);
@@ -638,10 +819,10 @@ const projects = (): OntologyIR => {
             pluralDisplayName: "Projects",
             primaryKey: "id",
             properties: [
-                p("id", o.string({})),
-                p("title", o.string({})),
-                p("status", o.string({})),
-                p("parentId", o.optional({ type: o.string({}) })),
+                p("id", Type.string({})),
+                p("title", Type.string({})),
+                p("status", Type.string({})),
+                p("parentId", Type.optional({ type: Type.string({}) })),
             ],
         },
     ];
@@ -660,20 +841,20 @@ const projects = (): OntologyIR => {
 test("a resolution reads each looked-up object and related subset once, however many defaults read it", async () => {
     const ir = projects();
     const project = q.lookup(q.input("project"));
-    const own = (path: string) => o.Expression.getAt({ source: project, path: [path] });
+    const own = (path: string) => IRExpression.getAt({ source: project, path: [path] });
     const inherited = (path: string) =>
-        o.Expression.getAt({
-            source: o.Expression.related({ source: project, link: "parent" }),
+        IRExpression.getAt({
+            source: IRExpression.related({ source: project, link: "parent" }),
             path: [path],
         });
     ir.actionTypes[0]!.parameters = [
-        p("project", o.objectReference({ objectType: "Project" })),
+        p("project", Type.objectReference({ objectType: "Project" })),
         ...["title", "status", "parentId"].map((name) => ({
-            ...p(name, o.optional({ type: o.string({}) })),
+            ...p(name, Type.optional({ type: Type.string({}) })),
             defaultValue: own(name),
         })),
         ...["title", "status"].map((name) => ({
-            ...p(`parent${name}`, o.optional({ type: o.string({}) })),
+            ...p(`parent${name}`, Type.optional({ type: Type.string({}) })),
             defaultValue: inherited(name),
         })),
     ];
@@ -744,29 +925,32 @@ test("an executing action reads its own earlier writes through the transaction",
     // before one of its own steps changed the object.
     const ir = projects();
     ir.actionTypes[0]!.parameters = [
-        p("project", o.objectReference({ objectType: "Project" })),
-        p("other", o.objectReference({ objectType: "Project" })),
+        p("project", Type.objectReference({ objectType: "Project" })),
+        p("other", Type.objectReference({ objectType: "Project" })),
         {
-            ...p("before", o.optional({ type: o.string({}) })),
-            defaultValue: o.Expression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
+            ...p("before", Type.optional({ type: Type.string({}) })),
+            defaultValue: IRExpression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
         },
     ];
-    ir.actionTypes[0]!.logic = [
-        o.ActionLogicStep.updateObject({
-            object: { name: "project" },
-            values: [{ property: ["title"], value: q.literal("Renamed") }],
-        }),
-        o.ActionLogicStep.updateObject({
-            object: { name: "other" },
-            values: [
-                {
-                    property: ["title"],
-                    value: o.Expression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
-                },
-                { property: ["status"], value: q.input("before") },
-            ],
-        }),
-    ];
+    ir.actionTypes[0]!.program = {
+        kind: "atomic",
+        edits: [
+            ObjectEdit.updateObject({
+                object: { name: "project" },
+                values: [{ property: ["title"], value: q.literal("Renamed") }],
+            }),
+            ObjectEdit.updateObject({
+                object: { name: "other" },
+                values: [
+                    {
+                        property: ["title"],
+                        value: IRExpression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
+                    },
+                    { property: ["status"], value: q.input("before") },
+                ],
+            }),
+        ],
+    };
     expect(validate(ir).kind).toBe("ok");
     await Effect.runPromise(
         Effect.scoped(
@@ -788,9 +972,9 @@ test("an executing action reads its own earlier writes through the transaction",
                 yield* backend.applyAction({
                     id: "rename",
                     name: "test",
-                    parameters: { n: 0, text: "", flag: false, project: "one", other: "two" },
+                    parameters: { project: "one", other: "two" },
                 });
-                const rows = (yield* backend.loadSubset(objectSubset("Project"))).rows.map(
+                const rows = (yield* readObjects(backend, objectSubset("Project"))).rows.map(
                     (row) => row.value
                 );
                 expect(rows).toEqual([

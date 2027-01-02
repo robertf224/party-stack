@@ -1,16 +1,9 @@
-import {
-    defineFragment,
-    useFragment,
-    useOntology,
-    type FragmentData,
-    type FragmentRef,
-} from "@party-stack/ontology-react";
-import { eq, Query, type QueryResult } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { eq, type QueryResult } from "@party-stack/ontology/query";
 import { Archive, Ellipsis, FileText, Pin, Trash2 } from "lucide-react";
 import { Suspense } from "react";
 import { createPortal } from "react-dom";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { useBootSignal } from "./bootContext";
 import { NoteMenu, noteMenuFragment, noteShareFragment, ShareNoteButton } from "./NoteMenu";
 import { RichEditor, richEditorFragment } from "./RichEditor";
@@ -18,6 +11,7 @@ import { SecretEditor, secretEditorFragment } from "./SecretEditor";
 import { EditorLoading, IconButton, textError } from "./ui";
 import { useWorkspace } from "./workspaceContext";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
 export function NotePage({ noteId }: { noteId: string }) {
     return (
@@ -37,15 +31,15 @@ function MissingNote() {
 }
 
 export function noteQuery(noteId: string) {
-    return new Query()
-        .from({ note: objects.Note })
+    return query
+        .from({ note: "Note" })
         .where(({ note }) => eq(note.id, noteId))
-        .select(({ note }) => ({ document: documentEditorFragment.include(note) }))
-        .findOne();
+        .select(({ note }) => ({ document: documentEditorFragment(note) }))
+        .first();
 }
 type NoteQueryData = QueryResult<ReturnType<typeof noteQuery>>;
 function NoteQuery({ noteId }: { noteId: string }) {
-    const { data } = useLiveSuspenseQuery(() => noteQuery(noteId));
+    const { data } = useLiveSuspenseQuery(noteQuery(noteId));
     return <NoteQueryView noteId={noteId} data={data} />;
 }
 function NoteQueryView({ noteId, data }: { noteId: string; data: NoteQueryData | undefined }) {
@@ -57,24 +51,19 @@ function NoteQueryView({ noteId, data }: { noteId: string; data: NoteQueryData |
     );
 }
 
-export const documentEditorFragment = defineFragment(objects.Note, (note) => ({
+export const documentEditorFragment = query.fragment("Note", (note) => ({
     id: note.id,
     kind: note.kind,
     favorite: note.favorite,
     trashed: note.trashed,
     updatedAt: note.updatedAt,
-    menu: noteMenuFragment.include(note),
-    share: noteShareFragment.include(note),
-    richText: richEditorFragment.include(note),
-    vault: secretEditorFragment.include(note),
+    menu: noteMenuFragment(note),
+    share: noteShareFragment(note),
+    richText: richEditorFragment(note),
+    vault: secretEditorFragment(note),
 }));
 
-function DocumentEditor({ note }: { note: FragmentRef<typeof documentEditorFragment> }) {
-    const { data: value } = useFragment(note);
-    return value ? <DocumentEditorContent value={value} /> : <MissingNote />;
-}
-
-function DocumentEditorContent({ value }: { value: FragmentData<typeof documentEditorFragment> }) {
+function DocumentEditor({ note: value }: { note: FragmentData<typeof documentEditorFragment> }) {
     const ontology = useOntology<NotesOntology>();
     const { reportError, actionsTarget, cancelEditorFocus } = useWorkspace();
     const update = (parameters: Partial<NotesOntology["actionTypes"]["updateNote"]["parameters"]>) =>
