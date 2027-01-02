@@ -1,6 +1,7 @@
 import { Expression as IRExpression, QuerySelection as IRQuerySelection } from "../ir/generated/builders.js";
 import type { OntologyIR as PolicySchema, PolicyDef as Policy } from "../ir/generated/types.js";
 import type {
+    AttachmentField,
     CaseExpression,
     Expression,
     Query,
@@ -109,6 +110,8 @@ export const not = (expression: Expression): Expression => IRExpression.not({ ex
 export const cast = (expression: Expression, target: import("./conversions.js").CastTarget): Expression =>
     IRExpression.cast({ expression, target });
 export const length = (expression: Expression): Expression => IRExpression.length({ expression });
+export const metadata = (expression: Expression, field: AttachmentField): Expression =>
+    IRExpression.metadata({ expression, field });
 export const caseExpression = (options: CaseExpression): Expression => IRExpression.case(options);
 export const lookup = (reference: Expression): Expression => IRExpression.lookup({ reference });
 /** Existence needs a source and predicate, without a result projection. `flip` is a plan hint:
@@ -192,3 +195,5 @@ export function grants(api: PolicySchema): Policy {
         functions: api.functions.map((f) => ({ function: f.name, check: literal(true) })),
     };
 }
+
+export { queryImpact } from "./impact.js";

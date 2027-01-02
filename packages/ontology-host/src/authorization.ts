@@ -66,6 +66,7 @@ import {
     containsEgressReference,
 } from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";
+import { policyAccess } from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Schema, Scope, Stream } from "effect";
 import {
@@ -132,6 +133,7 @@ export const bindingReader = (
     readLimits?: ReadLimits
 ): QueryReader => ({
     ir: ir,
+    metadata: backend.attachments?.metadata,
     loadSubset: (type, query) => {
         const subset = objectSubset(type, query);
         return readObjects(backend, subset, { readLimits }).pipe(
@@ -320,6 +322,7 @@ const project = Effect.fnUntraced(function* (
                   (tx) =>
                       work({
                           ir: boundIr,
+                          metadata: tx.metadata,
                           loadSubset: (type, query) => tx.loadSubset(type, query),
                           loadGroupedSubset: tx.loadGroupedSubset,
                       }),
@@ -527,7 +530,14 @@ const project = Effect.fnUntraced(function* (
         // action's declared object access. Never delegate a narrower ordering proof.
         actionCapabilities: backend.actionCapabilities
             ?.filter((a) => ir.actionTypes.some((t) => t.name === a.name))
-            .map(({ access, ...rest }) => (supports && access ? { ...rest, access } : rest)),
+            .map(({ access, ...rest }) => {
+                const proof = supports
+                    ? access
+                    : execution === "owned" && access
+                      ? policyAccess(boundIr, rest.name, access, ir)
+                      : undefined;
+                return proof ? { ...rest, access: proof } : rest;
+            }),
 
         execute: (document, settings) => {
             if (settings?.coverage)

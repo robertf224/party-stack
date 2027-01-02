@@ -10,7 +10,14 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
-import { compileQuery, eq, ensureContent, slice, queryBuilder } from "@party-stack/ontology-spec/query";
+import {
+    compileQuery,
+    eq,
+    metadata,
+    ensureContent,
+    slice,
+    queryBuilder,
+} from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
@@ -1403,6 +1410,47 @@ const headerQuery = compileQuery(
         .select(({ i }) => ({ header: ensureContent(slice(i.file, { offset: 1, length: 3 })) }))
 ).document;
 
+it.effect("pins keep metadata available offline without fetching file contents", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const blobs = yield* makeBlobStorage({
+            namespace: "facts",
+            tables: f.tables,
+            bytes: new MemoryBlobBytesStore(),
+        });
+        const calls: string[] = [];
+        const replica = yield* makeReplica({
+            ...f,
+            ir,
+            namespace: "meta",
+            blobs,
+            live: false,
+            attachments: {
+                read: () => Effect.die("unexpected byte read"),
+                metadata: (file) =>
+                    Effect.sync(() => {
+                        calls.push(file.id);
+                        return { size: 42 };
+                    }),
+            },
+        });
+        const query = compileQuery(
+            issues
+                .from({ i: "Issue" })
+                .where(({ i }) => eq(metadata(i.file).size, 42))
+                .select(({ i }) => ({ size: metadata(i.file).size }))
+        ).document;
+        yield* replica.demand.pins.set({ name: "facts", query });
+        expect(yield* replica.query(query, { readFrom: "local" })).toMatchObject({ result: [{ size: 42 }] });
+        expect(calls).toEqual(["file-a"]);
+        const names = compileQuery(
+            issues.from({ i: "Issue" }).select(({ i }) => ({ fileName: metadata(i.file).name }))
+        ).document;
+        yield* replica.demand.pins.set({ name: "missing", query: names });
+        expect(calls).toEqual(["file-a", "file-a"]);
+        expect(yield* blobs.usage).toBe(0);
+    })
+);
 it.effect("content pins and local live reads share only the selected bytes after paging", () =>
     Effect.gen(function* () {
         const { blobs, replica, calls } = yield* contentFixture();

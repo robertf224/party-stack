@@ -16,7 +16,7 @@ import {
 import { SourcedEgressReference } from "@party-stack/ontology-spec/effect";
 import { deriveEgress, instantiate, deleteObject, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
-import { nodeContract, decodeGraph, build, module } from "@party-stack/ontology-storage/module";
+import { nodeContract, decodeGraph, build, moduleSignature } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { env } from "cloudflare:workers";
 import { Effect, Schema, Stream } from "effect";
@@ -436,7 +436,7 @@ it("a separately installed connector discovers a definition through a scoped gra
 it("an installed owned function borrows an account like an adapter and loses it on revocation", async () => {
     const calls: string[] = [];
     const customer = decodeGraph(handler);
-    const profile = module({
+    const profile = moduleSignature({
         exports: { ontology: nodeContract(customer).ontology },
         imports: { api: s.egressReference() },
     });

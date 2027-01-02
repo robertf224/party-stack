@@ -1,11 +1,5 @@
 export * from "./generated/types.js";
-export {
-    TypeDef as Type,
-    QuerySelection,
-    AttachmentContentConstraint,
-    Expression,
-    ObjectEdit,
-} from "./generated/builders.js";
+export { TypeDef as Type, QuerySelection, Expression, ObjectEdit } from "./generated/builders.js";
 export * from "./choices.js";
 export * from "./validate.js";
 export * from "./omitInvalid.js";

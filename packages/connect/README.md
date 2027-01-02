@@ -19,7 +19,7 @@ ACL schema in the core ontology.
 
 ## Hosted Connect
 
-`connectModule` is a module with a single set of typed imports. A registry can publish `connectModule.ir` as JSON. An installation UI can inspect the service and application forms, policy expressions and named egress grants without running the builder. Use `checkModuleInputs(ir, values)` from `@party-stack/ontology-storage/module` to validate edits. The trusted builder supplies these imports with `provide(connectModule, values)` and checks relationships such as which service owns each grant. Review the concrete network destinations in `host.plan` before deploying. Supply secrets separately through encrypted action parameters.
+`connectModule` is a module with a single set of typed imports. A registry can publish `connectModule.signature` as JSON. An installation UI can inspect the service and application forms, policy expressions and named egress grants without running the builder. Use `checkModuleInputs(ir, values)` from `@party-stack/ontology-storage/module` to validate edits. The trusted builder supplies these imports with `provide(connectModule, values)` and checks relationships such as which service owns each grant. Review the concrete network destinations in `host.plan` before deploying. Supply secrets separately through encrypted action parameters.
 
 Each installation exports `connections`, a public account projection, an activity projection and an HTTP callback router. The release contains the OAuth implementation, registration data, actions, subscriptions and renewal workflow. Supply an encrypted-values keyring in the platform, a platform JavaScript executor, authenticated installation and a plain HTTPS transport. No host callback receives the credential store.
 

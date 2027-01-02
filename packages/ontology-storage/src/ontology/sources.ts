@@ -43,6 +43,7 @@ export function withObjectSources(opts: {
     objectType: ObjectTypeDef;
     object: Record<string, unknown>;
     key?: string | number;
+    onAttachment?: Parameters<typeof mapSources>[4];
 }): Record<string, unknown> {
     const primaryKey = opts.key ?? opts.object[opts.objectType.primaryKey];
     if (typeof primaryKey !== "string" && typeof primaryKey !== "number") return opts.object;
@@ -59,11 +60,17 @@ export function withObjectSources(opts: {
                 .filter((property) => Object.hasOwn(opts.object, property.name))
                 .map((property) => [
                     property.name,
-                    mapSources(opts.ir, property.type, opts.object[property.name], {
-                        objectType: opts.objectType.name,
-                        primaryKey,
-                        property: property.name,
-                    }),
+                    mapSources(
+                        opts.ir,
+                        property.type,
+                        opts.object[property.name],
+                        {
+                            objectType: opts.objectType.name,
+                            primaryKey,
+                            property: property.name,
+                        },
+                        opts.onAttachment
+                    ),
                 ])
         ),
     };

@@ -316,6 +316,7 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "metadata":
         case "cast":
         case "length":
             return (
@@ -323,6 +324,10 @@ export function QueryExpression({
                     <span className="ps-query-keyword">{expression.kind}</span>(
                     {child(expression.value.expression)}
                     {expression.kind === "cast" ? ", " + expression.value.target : null})
+                    {expression.kind === "metadata" &&
+                        (expression.value.field === "width" || expression.value.field === "height"
+                            ? ".dimensions."
+                            : ".") + expression.value.field}
                 </span>
             );
         case "exists":

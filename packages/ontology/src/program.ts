@@ -1,6 +1,7 @@
 export {
     lookup,
     caseWhen,
+    forEach,
     subscribe,
     continueDelivery,
     createOntology,

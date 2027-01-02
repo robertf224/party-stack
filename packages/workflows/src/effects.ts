@@ -40,10 +40,17 @@ export function programEffects(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
             case "atomic":
                 return { ...step, kind: request.kind, effects: actionEffects(ir, request.action) };
             case "waitFor":
+                return {
+                    ...step,
+                    kind: request.kind,
+                    query: request.query,
+                    ...(declared.request.kind === "waitFor" && {
+                        at: declared.request.at,
+                        afterMs: declared.request.afterMs,
+                    }),
+                };
             case "snapshot":
                 return { ...step, kind: request.kind, query: request.query };
-            case "sleep":
-                return { ...step, kind: request.kind };
             case "notify": {
                 const source = declared.request;
                 if (source.kind === "fail") {

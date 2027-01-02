@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { failure } from "./deployments.js";
 import type { FollowReference } from "./binding.js";
 import type { OpenEgress, OwnedBackendService } from "@party-stack/ontology-backend/owned";
-import type { ModuleInterface, OntologyReference } from "@party-stack/ontology-spec";
+import type { ModuleSignature, OntologyReference } from "@party-stack/ontology-spec";
 
 export type ReadInputs = NonNullable<OwnedBackendService["instanceInputs"]>;
 export type Arguments = NonNullable<Effect.Success<ReturnType<ReadInputs>>> & {
@@ -13,7 +13,7 @@ const invalid = () => failure("InvalidConfiguration", "Missing or incompatible i
 /** Map each declared input onto the ordinary handler environment. Neither
  * raw property locators nor the authority used to reopen them reach the guest. */
 export const bindParameters = Effect.fnUntraced(function* (
-    spec: ModuleInterface | undefined,
+    spec: ModuleSignature | undefined,
     args: Arguments | undefined
 ) {
     if (!spec) return;

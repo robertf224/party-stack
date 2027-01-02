@@ -1,4 +1,5 @@
-import { Type, AttachmentContentConstraint, validate, type OntologyIR } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, validate, type OntologyIR } from "@party-stack/ontology-spec";
 import { expect, test } from "vite-plus/test";
 import definition from "./ontology";
 import { transformPulledOntology } from "./transformPulledOntology";
@@ -23,9 +24,7 @@ test("the app transform constrains issue images without losing Foundry metadata 
         type: Type.list({
             elementType: Type.attachment({
                 meta: { foundry: { kind: "attachment" } },
-                constraint: {
-                    content: AttachmentContentConstraint.image({ mediaTypes: ["image/png", "image/jpeg"] }),
-                },
+                checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
             }),
         }),
     });

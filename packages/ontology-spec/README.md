@@ -96,8 +96,8 @@ The deployment supplies the destination and permissions. The stored reference
 carries an opaque `grant` that must match the owning property when opened.
 Queries and parameter defaults cannot issue approvals.
 
-Use `checks` for deterministic predicates. Each check can supply a public `message`,
-a stable `code` and a relative `path`. Every check must pass. Use `or` within one
+Use `checks` for deterministic predicates. Each check can supply a public `message`
+and a stable `code`. Value errors use the actual location in the input. Every check must pass. Use `or` within one
 check for alternatives that share a diagnostic.
 
 ```ts
@@ -116,7 +116,6 @@ const book = s.actionType({
             test: ({ from, to }) => lt(from, to),
             code: "InvalidInterval",
             message: "Choose an end after the start.",
-            path: ["to"],
         },
     ],
 });
@@ -128,7 +127,25 @@ against a literal set. Both SDK generation and hand-authored models infer the
 literal union. String suggestions carry labels and do not close the set.
 To migrate raw string IR, replace the old enum constraint with `stringChoices(options)`
 or replace a regex with `checks: [patternCheck(pattern)]`. Regenerate pulled schemas.
-Attachment byte and image constraints still require trusted file metadata.
+Attachment checks use the same `metadata(file)` expression as filters and projections.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { lte, metadata } from "@party-stack/ontology-spec/expression";
+
+const photo = s.attachment({
+    checks: [
+        { test: (file) => lte(metadata(file).size, 5_000_000), message: "Choose a file up to 5 MB." },
+        { test: (file) => lte(metadata(file).dimensions.width, 4096), message: "Check the image width." },
+    ],
+});
+```
+
+Queries can read `name`, `type`, `size`, `dimensions.width` and `dimensions.height`
+from a visible attachment property. Each field is optional. A caller-supplied handle
+alone gives no read access. The owned backend checks the metadata recorded for the
+uploaded bytes before committing an action. In a replica, a local-only query can
+use cached metadata even when it has no file bytes.
 
 Programs compile to an atomic block of object edits. The callback supplies `createObject`
 and `objectReference`. Import `updateObject`, `deleteObject` and `caseWhen` from
@@ -147,10 +164,44 @@ The query entry point exports a separate `caseWhen` for choosing a value.
 The [workflows library](../workflows/README.md) uses the same branch syntax
 for sequences of operations across transactions.
 
-An owned backend executes `program`. A replica uses `prediction` when present and
-otherwise uses `program`. Supply a separate prediction for an externally implemented
-action or when the server does more than the client can predict. To disable speculative edits for one action, return `[]` from its `prediction`. Policy projection publishes only visible
-edits as a prediction. Low-level tools use `{ kind: "atomic", edits: [...] }` for both.
+Use `forEach({ item: items }, ({ item }) => [createObject("Item", { id: item.id })])`
+to bind a list element inside a transaction. An error in any iteration rolls back all
+edits. Use the expression `map` to compute a new list without writing objects.
+
+An owned backend executes `program`. A replica uses an explicit `prediction` first,
+then a registered local handler, then `program`. Set `prediction: false` to skip
+optimistic edits. Policy projection publishes only visible edits as a prediction.
+An updated prediction replays pending actions on open and preserves cached rows.
+Low-level tools use `{ kind: "atomic", edits: [...] }` for both.
+
+Use `policy` when a decision depends on the caller or other rows. Its callback
+builds queries and expressions against the declared schema. The `bind` fields
+come from the authority, even if the caller supplies another value.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { eq } from "@party-stack/ontology-spec/query";
+
+const notes = s.ontology({
+    user: s.string(),
+    objectTypes: {
+        Note: s.objectType({ primaryKey: "id", properties: { id: s.string(), owner: s.string() } }),
+    },
+    actionTypes: ({ createObject }) => ({
+        add: s.actionType({
+            parameters: { id: s.string(), owner: s.string() },
+            program: ({ id, owner }) => [createObject("Note", { id, owner })],
+        }),
+    }),
+    policy: ({ query, user }) => ({
+        objects: query
+            .from({ n: "Note" })
+            .where(({ n }) => eq(n.owner, user()))
+            .select(({ n }) => ({ id: n.id, owner: n.owner })),
+        actions: { add: () => ({ check: true, bind: { owner: user() } }) },
+    }),
+});
+```
 
 Generated union constructors are named after their union. Use `Type.list(Type.string())`,
 `Type.reference("Status")`, `Type.objectReference("Task")` or `Expression.now()` from

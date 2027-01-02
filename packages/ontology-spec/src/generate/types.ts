@@ -7,7 +7,7 @@ import {
     type TypeAliasDeclarationStructure,
 } from "ts-morph";
 import { allowedValues } from "../ir/choices.js";
-import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { attachmentMediaTypes } from "../ir/choices.js";
 import { actionReadProperties } from "../query/visibility.js";
 import { callerType } from "../utils/context.js";
 import { hasAttachments, unwrapType } from "../utils/types.js";
@@ -94,16 +94,10 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
                 : `v.OntologyReference<${JSON.stringify(type.value.ontology)}>`;
 
         case "attachment": {
-            const content = type.value.constraint?.content;
-            const mediaTypes = content?.kind === "image" ? content.value.mediaTypes : undefined;
-            const handle =
-                content?.kind !== "image"
-                    ? "v.attachment"
-                    : mediaTypes
-                      ? `v.attachment<${union(mediaTypes.map((mediaType) => JSON.stringify(mediaType)))}>`
-                      : `v.attachment<${union(
-                            ImageMediaTypeOptions.map((option) => JSON.stringify(option.value))
-                        )}>`;
+            const mediaTypes = attachmentMediaTypes(type.value);
+            const handle = mediaTypes
+                ? `v.attachment<${union(mediaTypes.map((mediaType) => JSON.stringify(mediaType)))}>`
+                : "v.attachment";
             return ctx.attachmentInputs ? union([handle, "Blob"]) : handle;
         }
 

@@ -108,7 +108,7 @@ const app = (activity: PrivateModule = entry) =>
                                     parameters,
                                     request: {
                                         kind: "waitFor",
-                                        timeoutMs: 1000,
+                                        afterMs: literal(1000),
                                         query: {
                                             select: [
                                                 sub("approvals", {

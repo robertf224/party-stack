@@ -127,6 +127,7 @@ export function resolveQuerySources(
             case "subscribe":
             case "not":
             case "cast":
+            case "metadata":
             case "length":
                 return { ...e, value: { ...e.value, expression: visit(e.value.expression) } } as Expression;
             case "case":

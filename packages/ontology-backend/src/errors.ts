@@ -387,8 +387,7 @@ function publicCheck(
             (check) =>
                 check.code === issue.code &&
                 (check.code !== undefined || check.message === issue.message) &&
-                (check.path?.length ?? 0) === path.length - offset &&
-                (check.path ?? []).every((key, i) => path[i + offset] === key)
+                path.length === offset
         );
         if (!matches || matches.length !== 1) return;
         const [rule] = matches;
@@ -521,15 +520,10 @@ export function schemaValidationIssues(error: Schema.SchemaError): readonly Vali
                 // configured diagnostics. Arbitrary schema messages can
                 // contain private values and must never be forwarded.
                 const configured = checkDetails(issue.filter);
-                if (
-                    !configured ||
-                    (configured.code === undefined &&
-                        configured.message === undefined &&
-                        !configured.path?.length)
-                )
+                if (!configured || (configured.code === undefined && configured.message === undefined))
                     return visit(issue.issue, path);
                 issues.push({
-                    path: [...path, ...(configured.path ?? [])],
+                    path,
                     category: "custom",
                     source: "parameter",
                     ...(configured.code !== undefined && { code: configured.code }),

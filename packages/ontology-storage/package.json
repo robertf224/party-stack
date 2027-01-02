@@ -64,6 +64,7 @@
     "dependencies": {
         "@noble/hashes": "^2.3.0",
         "@party-stack/ontology-spec": "workspace:*",
+        "image-dimensions": "^2.5.1",
         "semver": "^7.8.6",
         "temporal-polyfill": "^0.3.0"
     },

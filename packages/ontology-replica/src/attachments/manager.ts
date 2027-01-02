@@ -14,8 +14,8 @@ import {
     type ByteInput,
     type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
+import { measureBlobDimensions, probeDimensions, isMovie } from "@party-stack/ontology-storage/blobs";
 import { Effect, Exit, Fiber, RcMap, Scope, Semaphore, Stream, Queue } from "effect";
-import { measureBlobDimensions, isMovie, movieDimensions } from "./dimensions.js";
 import type { BlobReadOptions, BlobMetadataOptions, PartialBlobMetadata } from "./types.js";
 
 export interface BlobManagerService {
@@ -380,25 +380,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 });
                 const type =
                     record?.type ?? (settings.meta?.attachment as { type?: string } | undefined)?.type;
-                if (isMovie(type))
-                    return yield* movieDimensions((offset, length) =>
-                        get(offset, length).pipe(
-                            Effect.flatMap((blob) =>
-                                blob
-                                    ? Effect.promise(async () => new Uint8Array(await blob.arrayBuffer()))
-                                    : Effect.succeed(undefined)
-                            )
-                        )
-                    );
-                for (const length of [4096, 65536, 1048576]) {
-                    const prefix = yield* get(0, length);
-                    if (!prefix) return;
-                    const measured = yield* Effect.tryPromise(() => measureBlobDimensions(prefix)).pipe(
-                        Effect.option
-                    );
-                    if (measured._tag === "Some") return measured.value;
-                    if (prefix.size < length) break;
-                }
+                return yield* probeDimensions(type, get);
             });
             const metadata = Effect.fnUntraced(function* (id: string, settings: BlobMetadataOptions = {}) {
                 const select = settings.select ?? ["size", "type", "name"];
@@ -408,6 +390,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                     const found = yield* dimensions(id, record, settings, true);
                     if (found) record = yield* boundary(storage.updateMetadata(id, { dimensions: found }));
                 }
+                if (settings.readThrough === "cache") return { id, ...pickMetadata(record) };
                 if (
                     missing().length &&
                     !hasBlobBytes(record) &&
@@ -436,7 +419,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 if (missing().length) record = yield* boundary(storage.metadata(id));
                 if (hasBlobBytes(record) && missing().length === 1 && missing()[0] === "name")
                     record = yield* boundary(storage.updateMetadata(id, { name: null }));
-                if (missing().length) {
+                if (missing().length && (settings.readThrough ?? "content") === "content") {
                     const blob = yield* read(id, settings);
                     const patch: PartialBlobMetadata = {
                         size: blob.size,

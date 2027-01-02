@@ -1,6 +1,8 @@
-import { inputPath, compileRecord, recordExpression } from "@party-stack/ontology-spec";
+import { directInputPath, inputPath, compileRecord, recordExpression } from "@party-stack/ontology-spec";
+import { queryImpact, resolveQuerySources } from "@party-stack/ontology-spec/query/ir";
 import {
     bindLookupScope,
+    userObjectName,
     getActionTargetType,
     resolveType,
     unwrapType,
@@ -54,14 +56,21 @@ export function actionEffects(ir: OntologyIR, action: Action): ActionEffects {
     for (const check of action.checks ?? []) visit(check.test);
     visit(action.program);
     const codes = new Set(action.checks?.flatMap((check) => (check.code === undefined ? [] : [check.code])));
-    return { access: access(ir, action), errorCodes: [...codes], operations: [...operations] };
+    const rule = ir.policy?.actions?.find((r) => r.actionType === action.name);
+    if (rule) visit(rule);
+    const raw = access(ir, action);
+    return {
+        access: raw && policyAccess(ir, action.name, raw),
+        errorCodes: [...codes],
+        operations: [...operations],
+    };
 }
 
 /** Only the authoritative interpreter can make this inference. In particular
  * an adapter's optimistic program is not evidence about the remote writes.
  * All direct object inputs count, even those only read by a lookup. */
 function access(ir: OntologyIR, action: OntologyIR["actionTypes"][number]): ActionAccess | undefined {
-    if (!action.program?.edits.length || ir.policy) return;
+    if (!action.program?.edits.length) return;
     const keys = new Map<string, string>();
     const reads = new Map<string, ObjectAccess>();
     const writes: ObjectAccess[] = [];
@@ -209,14 +218,36 @@ function access(ir: OntologyIR, action: OntologyIR["actionTypes"][number]): Acti
     if (!action.parameters.every((p) => !p.defaultValue || local(p.defaultValue))) return;
     // Reserve the union of possible writes. Evaluating the guard here
     // would require a snapshot as well as the serialized action inputs.
-    function collect(edits: readonly ObjectEdit[]): boolean {
+    type Loop = Pick<Extract<ObjectEdit, { kind: "forEach" }>["value"], "source" | "binding">;
+    function collect(
+        edits: readonly ObjectEdit[],
+        scope: LookupScope = new Map(),
+        loops: readonly Loop[] = []
+    ): boolean {
         for (const step of edits) {
-            if (step.kind === "if") {
-                if (!local(step.value.condition) || !collect(step.value.then) || !collect(step.value.else))
+            if (step.kind === "forEach") {
+                const { source, binding, edits: body } = step.value;
+                if (
+                    !local(source, scope) ||
+                    !collect(body, bindLookupScope(ir, step.value, action.parameters, scope), [
+                        ...loops,
+                        { source, binding },
+                    ])
+                )
                     return false;
                 continue;
             }
-            if (step.kind !== "deleteObject" && !step.value.values.every((v) => local(v.value))) return false;
+            if (step.kind === "if") {
+                if (
+                    !local(step.value.condition, scope) ||
+                    !collect(step.value.then, scope, loops) ||
+                    !collect(step.value.else, scope, loops)
+                )
+                    return false;
+                continue;
+            }
+            if (step.kind !== "deleteObject" && !step.value.values.every((v) => local(v.value, scope)))
+                return false;
             if (step.kind === "createObject") {
                 const type = ir.objectTypes.find((t) => t.name === step.value.objectType);
                 if (!type) return false;
@@ -228,7 +259,16 @@ function access(ir: OntologyIR, action: OntologyIR["actionTypes"][number]): Acti
                     writes.push({ objectType: type.name });
                     continue;
                 }
-                const key = id.value;
+                // The same map evaluator used by expressions can derive a flat
+                // set of keys from a list of inputs. Nested lists would need
+                // flattening and may have unbounded fanout, so reserve the type.
+                if (loops.length > 1) {
+                    writes.push({ objectType: type.name });
+                    continue;
+                }
+                const key: Expression = loops[0]
+                    ? { kind: "map", value: { ...loops[0], body: id.value } }
+                    : id.value;
                 try {
                     compileRecord(recordExpression({ key }));
                     writes.push({ objectType: type.name, key });
@@ -251,4 +291,85 @@ function access(ir: OntologyIR, action: OntologyIR["actionTypes"][number]): Acti
     for (const name of written) reads.delete(name);
     const precise = [...reads.values(), ...nested].filter((r) => !indirect.has(r.objectType));
     return { reads: [...precise, ...Array.from(indirect, (objectType) => ({ objectType }))], writes };
+}
+
+// Resolve and analyze a view's grants once, even on a backend with many
+// actions. Cache only the schema analysis, never an access decision or user.
+type GrantReads = Map<string, string[][]>;
+const grantsByType = new WeakMap<OntologyIR, GrantReads | null>();
+function grantReads(ir: OntologyIR) {
+    const previous = grantsByType.get(ir);
+    if (previous !== undefined) return previous;
+    const grants: GrantReads = new Map();
+    if (ir.policy)
+        for (const selection of resolveQuerySources(ir, ir.policy.objects).select) {
+            const grant = queryImpact(ir, selection);
+            if (grant.external) {
+                grantsByType.set(ir, null);
+                return null;
+            }
+            const root = selection.kind === "sub" ? selection.value.query.from.source.objectType : undefined;
+            // owner = user() can only change the visibility of the same row.
+            // A bounded window, a join or another occurrence of a type can
+            // affect a different key, so reserve all dependent rows.
+            const reads = [...grant.dependencies].filter(
+                (t) => t !== root || !grant.perKey || grant.occurrences.get(t) !== 1
+            );
+            if (!reads.length) continue;
+            for (const t of grant.dependencies) {
+                const groups = grants.get(t);
+                if (groups) groups.push(reads);
+                else grants.set(t, [reads]);
+            }
+        }
+    grantsByType.set(ir, grants);
+    return grants;
+}
+
+/** Widen the receiver's proof with the reads required by the current
+ * authorization layer. An adapter prediction is never a proof. */
+export function policyAccess(
+    ir: OntologyIR,
+    name: string,
+    access: ActionAccess,
+    visible?: OntologyIR
+): ActionAccess | undefined {
+    const rule = ir.policy?.actions?.find((r) => r.actionType === name);
+    if (ir.policy && !rule) return;
+    const reserved = new Set<string>();
+    const account = userObjectName(ir);
+    if (account) reserved.add(account);
+    const bound = new Set(rule?.bind?.map((b) => b.parameter));
+    const all = [...access.reads, ...access.writes];
+    if (visible || bound.size) {
+        const exposed = visible?.actionTypes.find((a) => a.name === name);
+        for (const { key } of all) {
+            if (!key) continue;
+            // Never publish private key literals or trust a caller-supplied
+            // value for a parameter that the policy will replace.
+            const root = directInputPath(key)?.[0];
+            if (!root || bound.has(root) || (visible && !exposed?.parameters.some((p) => p.name === root)))
+                return;
+        }
+    }
+    if (rule) {
+        const check = queryImpact(ir, rule);
+        if (check.external) return;
+        for (const t of check.dependencies) reserved.add(t);
+        const grants = grantReads(ir);
+        if (!grants) return;
+        for (const objectType of new Set(all.map((a) => a.objectType)))
+            for (const group of grants.get(objectType) ?? [])
+                for (const dependency of group) reserved.add(dependency);
+    }
+    const reads = access.reads.filter((r) => !reserved.has(r.objectType));
+    for (const objectType of reserved) reads.push({ objectType });
+    if (
+        visible &&
+        [...reads, ...access.writes].some(
+            ({ objectType }) => !visible.objectTypes.some((t) => t.name === objectType)
+        )
+    )
+        return;
+    return { reads, writes: access.writes };
 }

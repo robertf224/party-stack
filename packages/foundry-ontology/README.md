@@ -110,6 +110,18 @@ are preserved as suggestions. Object-query and struct-field prefills are omitted
 until the expression model supports them, and failures from the private endpoint
 do not prevent public action metadata from loading.
 
+Submission criteria stay with Foundry. The public action metadata used here
+doesn't supply their predicates. A private OMS response can include rules
+with their own read permissions, even when a rule only compares two inputs.
+Pulling an ontology never copies those rules or messages into action checks.
+
+For a partial form, the adapter can use criteria visible to the current user
+to report a condition that cannot pass. An unresolved or redacted alternative
+can leave the result uncertain. A complete form uses Foundry’s `VALIDATE_ONLY`
+mode and shows the configured failure message when Foundry provides one.
+Foundry checks the actual submission. Direct function deployment rejects
+modules with action types, including ones with input-only checks.
+
 ## Native backend integration
 
 Object, metadata and Admin Users reads use the shared backend query planner.

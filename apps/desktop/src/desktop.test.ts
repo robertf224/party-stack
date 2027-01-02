@@ -187,6 +187,39 @@ test(
 );
 
 test(
+    "a stalled release retains its active package without blocking another app's install",
+    () =>
+        Effect.gen(function* () {
+            const reads: string[] = [];
+            const connection = { online: true, reads, hold: undefined as Promise<void> | undefined };
+            const desktop = yield* setup(connection);
+            yield* Effect.promise(async () => {
+                await desktop.install("music", "music@1");
+                await wait(desktop, ({ apps }) => expect(apps.music?.current?.manifest.version).toBe(1));
+                const download = Promise.withResolvers<void>();
+                reads.length = 0;
+                connection.hold = download.promise;
+                try {
+                    await desktop.request("music", "music@2");
+                    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0));
+                    // Only the already-started update is stalled. A separate app
+                    // must be able to verify and activate before that read returns.
+                    connection.hold = undefined;
+                    await desktop.install("documents", "documents@1");
+                    await wait(desktop, ({ apps }) => {
+                        expect(apps.documents?.current?.manifest.version).toBe(1);
+                        expect(apps.music?.current?.manifest.version).toBe(1);
+                    });
+                } finally {
+                    download.resolve();
+                }
+                await wait(desktop, ({ apps }) => expect(apps.music?.current?.manifest.version).toBe(2));
+            });
+        }).pipe(Effect.provide(memory()), Effect.scoped, Effect.runPromise),
+    15000
+);
+
+test(
     "only the final owner of a replica with pending edits must stay installed",
     () =>
         Effect.gen(function* () {

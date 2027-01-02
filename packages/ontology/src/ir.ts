@@ -4,5 +4,5 @@ export {
     Expression,
     ObjectEdit,
     QuerySelection,
-    AttachmentContentConstraint,
+    mediaTypeCheck,
 } from "@party-stack/ontology-spec";

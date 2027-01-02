@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { imageDimensionsFromStream } from "image-dimensions";
-import type { BlobDimensions } from "./types.js";
+import type { BlobMetadata } from "./model.js";
+type BlobDimensions = NonNullable<BlobMetadata["dimensions"]>;
 
 export async function measureBlobDimensions(blob: Blob): Promise<BlobDimensions> {
     const dimensions = await imageDimensionsFromStream(blob.stream());
@@ -87,5 +88,29 @@ export const movieDimensions = Effect.fnUntraced(function* <E>(
                 track.dimensions = rotated ? { width: height, height: width } : { width, height };
         }
         if (track?.video && track.dimensions) return track.dimensions;
+    }
+});
+
+/** Probe a bounded header, using a local extent or a native byte range when possible. */
+export const probeDimensions = Effect.fnUntraced(function* <E>(
+    type: string | undefined,
+    get: (offset: number, length: number) => Effect.Effect<Blob | undefined, E>
+) {
+    if (isMovie(type))
+        return yield* movieDimensions((offset, length) =>
+            get(offset, length).pipe(
+                Effect.flatMap((blob) =>
+                    blob
+                        ? Effect.promise(async () => new Uint8Array(await blob.arrayBuffer()))
+                        : Effect.succeed(undefined)
+                )
+            )
+        );
+    for (const length of [4096, 65536, 1048576]) {
+        const prefix = yield* get(0, length);
+        if (!prefix) return;
+        const measured = yield* Effect.tryPromise(() => measureBlobDimensions(prefix)).pipe(Effect.option);
+        if (measured._tag === "Some") return measured.value;
+        if (prefix.size < length) break;
     }
 });

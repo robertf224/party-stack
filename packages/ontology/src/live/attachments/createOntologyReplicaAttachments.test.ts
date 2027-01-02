@@ -1,5 +1,7 @@
 import { objectExecutor, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { Type, AttachmentContentConstraint, slice as byteSlice } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, slice as byteSlice } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asPlatformLayer } from "@party-stack/runtime/testing";
@@ -103,11 +105,7 @@ describe("createOntologyReplicaAttachments", () => {
                             name: "file",
                             displayName: "File",
                             type: Type.attachment({
-                                constraint: {
-                                    content: AttachmentContentConstraint.image({
-                                        mediaTypes: ["image/png", "image/jpeg"],
-                                    }),
-                                },
+                                checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
                             }),
                         },
                     ],
@@ -144,14 +142,10 @@ describe("createOntologyReplicaAttachments", () => {
                             name: "file",
                             displayName: "File",
                             type: Type.attachment({
-                                constraint: {
-                                    size: { max: 10 },
-                                    content: AttachmentContentConstraint.image({
-                                        dimensions: {
-                                            width: { max: 100 },
-                                        },
-                                    }),
-                                },
+                                checks: [
+                                    { test: q.lte(q.metadata(q.input("value"), "size"), q.literal(10)) },
+                                    mediaTypeCheck(),
+                                ],
                             }),
                         },
                     ],

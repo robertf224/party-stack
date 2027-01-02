@@ -436,6 +436,11 @@ export const actionExpressions = (options: {
             }
             case "exists":
                 return yield* failure("EXISTS is not supported in action expressions yet.", "NotImplemented");
+            case "metadata":
+                return yield* failure(
+                    "Attachment metadata requires a query or an attachment check.",
+                    "NotImplemented"
+                );
             case "count":
             case "sum":
             case "avg":
@@ -474,8 +479,8 @@ export const actionExpressions = (options: {
             }
         }
     });
-    const evaluate = (expression: Expression, location: readonly (string | number)[] = []) =>
-        raw(expression, location).pipe(
+    const evaluate = (expression: Expression, location: readonly (string | number)[] = [], locals?: Local) =>
+        raw(expression, location, locals).pipe(
             Effect.map(unwrapped),
             Effect.catchTag("UnresolvedActionInput", (error) =>
                 Effect.fail(failure(`Missing action parameter "${error.parameter}".`))
@@ -524,24 +529,54 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     expressions.grants?.read(action.parameters, parameters);
     // A prediction can describe a remote or opaque action. Never use one
     // to modify the authority, including during an atomic continuation.
-    const program = options.prediction ? (action.prediction ?? action.program) : action.program;
+    // An explicitly supplied portable prediction (including an empty
+    // opt-out) replaces the local handler. A registered local predictor
+    // takes precedence over guessing from the authoritative edits.
+    const mutator = options.prediction && action.prediction ? undefined : options.mutators?.[request.name];
+    const program = options.prediction
+        ? (action.prediction ?? (mutator ? undefined : action.program))
+        : action.program;
+    let remaining = 100_000;
     const executeEdits = Effect.fnUntraced(function* (
         edits: readonly ObjectEdit[],
-        path: readonly (number | string)[]
+        path: readonly (number | string)[],
+        locals?: Local
     ): Effect.fn.Return<void, BackendError> {
         for (const [index, step] of edits.entries()) {
+            if (--remaining < 0) return yield* failure("Atomic edit budget exceeded.");
+            if (step.kind === "forEach") {
+                const { source, binding, edits: body } = step.value;
+                const list = yield* expressions.evaluate(
+                    source,
+                    ["program", "edits", ...path, index, "source"],
+                    locals
+                );
+                if (list === undefined) continue;
+                if (!Array.isArray(list) || !body.length)
+                    return yield* failure("Expected a list and edits in forEach.");
+                const lookup = bindLookupScope(ir, step.value, action.parameters, locals?.lookup);
+                for (const [i, item] of list.entries()) {
+                    yield* executeEdits(body, [...path, index, "item", i], {
+                        binding,
+                        item,
+                        index: i,
+                        source,
+                        parent: locals,
+                        lookup,
+                    });
+                }
+                continue;
+            }
             if (step.kind === "if") {
                 // Use CASE's predicate semantics and evaluate it only once,
                 // even when an edit changes the object it reads.
-                const condition = yield* expressions.evaluate(step.value.condition, [
-                    "program",
-                    "edits",
-                    ...path,
-                    index,
-                    "condition",
-                ]);
+                const condition = yield* expressions.evaluate(
+                    step.value.condition,
+                    ["program", "edits", ...path, index, "condition"],
+                    locals
+                );
                 const branch = (yield* scalar(() => booleanValue(condition))) ? "then" : "else";
-                yield* executeEdits(step.value[branch], [...path, index, branch]);
+                yield* executeEdits(step.value[branch], [...path, index, branch], locals);
                 continue;
             }
             let type: ObjectTypeDef | undefined;
@@ -569,13 +604,11 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
             }
             const changes = [];
             for (const assignment of step.value.values) {
-                const value = yield* expressions.evaluate(assignment.value, [
-                    "program",
-                    "edits",
-                    ...path,
-                    index,
-                    ...assignment.property,
-                ]);
+                const value = yield* expressions.evaluate(
+                    assignment.value,
+                    ["program", "edits", ...path, index, ...assignment.property],
+                    locals
+                );
                 if (value === undefined) continue;
                 const target = targetType(ir, type, assignment.property);
                 if (expressions.grants) {
@@ -621,7 +654,6 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
         }
     });
     if (program) yield* executeEdits(program.edits, []);
-    const mutator = options.mutators?.[request.name];
     const result = mutator
         ? yield* mutator(
               {

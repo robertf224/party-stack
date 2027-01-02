@@ -111,12 +111,6 @@ export const TypeDef = {
     unknown: emptyVariant<"unknown", Extract<t.TypeDef, { kind: "unknown" }>["value"]>("unknown"),
 };
 
-export type AttachmentContentConstraint = t.AttachmentContentConstraint;
-
-export const AttachmentContentConstraint = {
-    image: emptyVariant<"image", Extract<t.AttachmentContentConstraint, { kind: "image" }>["value"]>("image"),
-};
-
 export type Expression = t.Expression;
 
 export const Expression = {
@@ -137,6 +131,10 @@ export const Expression = {
     >("localReference", "name"),
     getAt: <const Value extends Extract<t.Expression, { kind: "getAt" }>["value"]>(value: Value) => ({
         kind: "getAt" as const,
+        value,
+    }),
+    metadata: <const Value extends Extract<t.Expression, { kind: "metadata" }>["value"]>(value: Value) => ({
+        kind: "metadata" as const,
         value,
     }),
     lookup: singleVariant<"lookup", "reference", Extract<t.Expression, { kind: "lookup" }>["value"]>(
@@ -314,6 +312,10 @@ export const ObjectEdit = {
     ) => ({ kind: "deleteObject" as const, value }),
     if: <const Value extends Extract<t.ObjectEdit, { kind: "if" }>["value"]>(value: Value) => ({
         kind: "if" as const,
+        value,
+    }),
+    forEach: <const Value extends Extract<t.ObjectEdit, { kind: "forEach" }>["value"]>(value: Value) => ({
+        kind: "forEach" as const,
         value,
     }),
 };

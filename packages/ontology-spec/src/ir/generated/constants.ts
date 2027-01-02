@@ -134,3 +134,11 @@ export const LinkCardinalityOptions = [
     { value: "one", label: "One" },
     { value: "many", label: "Many" },
 ] as const;
+
+export const AttachmentFieldOptions = [
+    { value: "size" },
+    { value: "name" },
+    { value: "type" },
+    { value: "width" },
+    { value: "height" },
+] as const;

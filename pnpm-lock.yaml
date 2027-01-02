@@ -2348,9 +2348,6 @@ importers:
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime
-      image-dimensions:
-        specifier: ^2.5.1
-        version: 2.5.1
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
@@ -2539,6 +2536,9 @@ importers:
       '@party-stack/ontology-spec':
         specifier: workspace:*
         version: link:../ontology-spec
+      image-dimensions:
+        specifier: ^2.5.1
+        version: 2.5.1
       semver:
         specifier: ^7.8.6
         version: 7.8.6

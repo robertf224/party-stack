@@ -1,6 +1,6 @@
 import { compileCheck } from "../checks.js";
 import { valueChecks, allowedValues } from "../ir/choices.js";
-import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { attachmentMediaTypes } from "../ir/choices.js";
 import { modelNames } from "./utils/modelNames.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
@@ -124,11 +124,8 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
                     ? "__Values.OntologyReference()"
                     : `__Values.OntologyReference(${literal(type.value.ontology)})`;
             case "attachment": {
-                const content = type.value.constraint?.content;
-                const mediaType =
-                    content?.kind === "image"
-                        ? `__Schema.Literals(${literal(content.value.mediaTypes ?? ImageMediaTypeOptions.map((option) => option.value))})`
-                        : "__Schema.String";
+                const types = attachmentMediaTypes(type.value);
+                const mediaType = types ? `__Schema.Literals(${literal(types)})` : "__Schema.String";
                 return struct([
                     { name: "id", schema: "__Schema.String" },
                     { name: "type", schema: `__Schema.optional(${mediaType})` },

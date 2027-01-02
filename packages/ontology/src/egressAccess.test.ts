@@ -124,12 +124,12 @@ it.effect(
 
 it.effect("the issuer input and the platform must independently authorize delegation", ({ expect }) =>
     Effect.gen(function* () {
-        expect(egressAccessModule.ir.imports).toContainEqual(
+        expect(egressAccessModule.signature.imports).toContainEqual(
             expect.objectContaining({ name: "destination", type: { kind: "egressAuthorityReference" } })
         );
         const use = egress(origin + "/reports");
         expect(() =>
-            checkModuleInputs(egressAccessModule.ir, { reviewers: ["alice"], destination: use })
+            checkModuleInputs(egressAccessModule.signature, { reviewers: ["alice"], destination: use })
         ).toThrow(/authority/);
         // @ts-expect-error a use-only dependency cannot be supplied as an issuer
         expect(() => provide(egressAccessModule, { reviewers: ["alice"], destination: use })).toThrow(

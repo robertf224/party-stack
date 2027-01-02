@@ -39,7 +39,7 @@ import { fingerprint } from "./identity.js";
 import {
     describeModule,
     instanceFields,
-    moduleInterfaceSchema,
+    moduleSignatureSchema,
     moduleOutputs,
     openContractId,
     declaredOutput,
@@ -58,7 +58,7 @@ export { contractId };
 import type {
     ModuleNode,
     NamedPackage,
-    ModuleInterface,
+    ModuleSignature,
     ModuleField,
     NamedTypeDef,
     TypeDef,
@@ -104,12 +104,12 @@ const httpRouter = Schema.Struct({
 });
 const instance = Schema.Struct({
     router: Schema.optionalKey(httpRouter),
-    parameters: Schema.optionalKey(moduleInterfaceSchema),
+    parameters: Schema.optionalKey(moduleSignatureSchema),
     // Public configuration belongs to the installed instance. A release
     // can be installed with different data without repackaging its code.
     constants: Schema.optionalKey(
         Schema.Struct({
-            signature: moduleInterfaceSchema,
+            signature: moduleSignatureSchema,
             values: Schema.Record(text, Schema.Unknown),
         })
     ),
@@ -209,7 +209,7 @@ const instance = Schema.Struct({
             reference: Schema.optional(Schema.Literal(true)),
             // A module supplied at instance creation occupies an import
             // edge. It contributes no implementation node to this release.
-            module: Schema.optionalKey(moduleInterfaceSchema),
+            module: Schema.optionalKey(moduleSignatureSchema),
             output: Schema.optionalKey(text),
         })
     ),
@@ -1140,7 +1140,7 @@ export interface ModuleLock {
                 >;
                 readonly imports: Readonly<Record<string, string>>;
                 readonly modules?: Readonly<
-                    Record<string, { readonly output: string; readonly signature: ModuleInterface }>
+                    Record<string, { readonly output: string; readonly signature: ModuleSignature }>
                 >;
             }
         >
@@ -1220,7 +1220,7 @@ export function validateInstallable(graph: ReleaseGraph): void {
 
 /** A parameter on a private dependency is an input to the whole instance.
  * A child reference establishes a new input boundary of its own. */
-export function implementationInputs(graph: ReleaseGraph, id: string): ModuleInterface | undefined {
+export function implementationInputs(graph: ReleaseGraph, id: string): ModuleSignature | undefined {
     return collectInputs(graph, id)?.inputs;
 }
 
@@ -1235,7 +1235,7 @@ function collectInputs(graph: ReleaseGraph, root: string | ReleaseNode["imports"
     }
     const modules = new Map<string, string>();
     const visited = new Set<string>();
-    function parameters(spec: ModuleInterface) {
+    function parameters(spec: ModuleSignature) {
         for (const field of spec.imports) {
             if (modules.has(field.name)) throw new TypeError("Conflicting module input.");
             merge(fields, field.name, field);
@@ -1279,7 +1279,7 @@ function collectInputs(graph: ReleaseGraph, root: string | ReleaseNode["imports"
 /** Each crossed reference introduces a new set of parameters. Only fixed
  * resources constructed inside that boundary inherit its inputs. */
 export function instanceParameters(graph: ReleaseGraph, owner: ReleaseNode) {
-    const result = new Map<string, { inputs: ModuleInterface; modules: ReadonlyMap<string, string> }>();
+    const result = new Map<string, { inputs: ModuleSignature; modules: ReadonlyMap<string, string> }>();
     for (const [target, edge] of Object.entries(owner.imports)) {
         if (!edge.reference) continue;
         const entry = collectInputs(graph, edge);

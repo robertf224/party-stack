@@ -1,3 +1,4 @@
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
     decodeFoundryUserProfilePictureAttachment,
@@ -21,14 +22,7 @@ describe("Foundry user", () => {
                 type: {
                     kind: "attachment",
                     value: {
-                        constraint: {
-                            content: {
-                                kind: "image",
-                                value: {
-                                    mediaTypes: ["image/png", "image/jpeg", "image/gif", "image/svg+xml"],
-                                },
-                            },
-                        },
+                        checks: [mediaTypeCheck(["image/png", "image/jpeg", "image/gif", "image/svg+xml"])],
                     },
                 },
             },

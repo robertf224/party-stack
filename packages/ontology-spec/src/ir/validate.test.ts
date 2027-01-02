@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-    TypeDef as IRType,
-    AttachmentContentConstraint,
-    Expression as IRExpression,
-    ObjectEdit,
-} from "./generated/builders.js";
+import { mediaTypeCheck } from "../ir/choices.js";
+import * as q from "../query/ir.js";
+import { TypeDef as IRType, Expression as IRExpression, ObjectEdit } from "./generated/builders.js";
 import { omitInvalid } from "./omitInvalid.js";
 import { validate, ValidationResult } from "./validate.js";
 import type { OntologyIR, TypeDef } from "./generated/types.js";
@@ -539,16 +536,15 @@ describe("Ontology Validation", () => {
                     {
                         name: "Image",
                         type: IRType.attachment({
-                            constraint: {
-                                size: { min: 1, max: 10_000_000 },
-                                content: AttachmentContentConstraint.image({
-                                    mediaTypes: ["image/png", "image/jpeg"],
-                                    dimensions: {
-                                        width: { min: 320, max: 4096 },
-                                        height: { min: 320, max: 4096 },
-                                    },
-                                }),
-                            },
+                            checks: [
+                                { test: q.gte(q.metadata(q.input("value"), "size"), q.literal(1)) },
+                                { test: q.lte(q.metadata(q.input("value"), "size"), q.literal(10_000_000)) },
+                                { test: q.gte(q.metadata(q.input("value"), "width"), q.literal(320)) },
+                                { test: q.lte(q.metadata(q.input("value"), "width"), q.literal(4096)) },
+                                { test: q.gte(q.metadata(q.input("value"), "height"), q.literal(320)) },
+                                { test: q.lte(q.metadata(q.input("value"), "height"), q.literal(4096)) },
+                                mediaTypeCheck(["image/png", "image/jpeg"]),
+                            ],
                         }),
                     },
                 ],
@@ -556,28 +552,14 @@ describe("Ontology Validation", () => {
             expectOk(validate(valid));
 
             const invalid: OntologyIR = {
-                ...emptyOntology,
+                ...valid,
                 types: [
-                    {
-                        name: "Image",
-                        type: IRType.attachment({
-                            constraint: {
-                                size: { min: 10, max: 1 },
-                                content: AttachmentContentConstraint.image({
-                                    mediaTypes: ["image/avif" as never],
-                                    dimensions: {
-                                        width: { min: -1 },
-                                    },
-                                }),
-                            },
-                        }),
-                    },
+                    { name: "Image", type: IRType.attachment({ checks: [{ test: IRExpression.now() }] }) },
                 ],
             };
-            const errors = getErrors(validate(invalid));
-            expect(errors).toContain('Unsupported image media type: "image/avif".');
-            expect(errors).toContain("Range min must be less than or equal to max.");
-            expect(errors).toContain("Range min must be a finite, non-negative number.");
+            expect(getErrors(validate(invalid))).toContain(
+                "Checks require deterministic expressions over their declared inputs."
+            );
         });
     });
 

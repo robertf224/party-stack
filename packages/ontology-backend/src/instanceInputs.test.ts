@@ -10,7 +10,7 @@ import { createOntology, instantiate } from "@party-stack/ontology-spec/program"
 import { uuid } from "@party-stack/ontology-spec/query";
 import { moduleInput, moduleReferenceType } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { module, moduleFingerprint } from "@party-stack/ontology-storage/module";
+import { moduleSignature, moduleFingerprint } from "@party-stack/ontology-storage/module";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -169,7 +169,7 @@ it.effect(
         }).pipe(Effect.scoped)
 );
 
-const suite = module({
+const suite = moduleSignature({
     imports: { serial: s.string() },
     exports: { notes: s.ontologyReference(), archive: s.ontologyReference() },
 });

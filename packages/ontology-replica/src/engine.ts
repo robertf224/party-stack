@@ -948,9 +948,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const definitions = new Map(options.ir.objectTypes.map((type) => [type.name, type]));
     // A projected contract may allow submission but omit the implementation.
     // Resolving defaults alone doesn't predict the result of the action.
-    const predictors = new Set(options.customActions);
-    for (const action of options.ir.actionTypes)
-        if ((action.prediction ?? action.program)?.edits.length) predictors.add(action.name);
+    const predictors = new Set<string>();
+    for (const action of options.ir.actionTypes) {
+        const predicts = action.prediction
+            ? action.prediction.edits.length
+            : options.customActions?.has(action.name) || action.program?.edits.length;
+        if (predicts) predictors.add(action.name);
+    }
     const encryptedProperties = new Map<string, readonly string[]>();
     const rowReaders = new Map<string, RowReader>();
     yield* Effect.sync(() => {
@@ -1126,14 +1130,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         try: () => ontologyDefinitionSignatures(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
     }).pipe(Effect.withSpan("Replica.make.definitionSignatures"));
-    const sameDefinitionContract = (stored: string) => {
+    // A projected predictor is replay code. A change must reach a live
+    // replica (wire identity still includes it), but existing rows and
+    // coverage have no dependency on it. Only relax local cache adoption.
+    const dataContract = (ir: OntologyIR) =>
+        ontologyDefinitionContractSignature({
+            ...ir,
+            actionTypes: ir.actionTypes.map(({ prediction: _prediction, ...action }) => action),
+        });
+    let localContract: string | undefined;
+    const sameDefinitionContract = (stored: string, localCache = false) => {
         if (stored === signature) return true;
         try {
             const definition = Table.make<OntologyIR>({ name: "replica-definition" }).decode(stored);
-            return (
-                ontologyDefinitionContractSignature(definition) === contractSignature &&
-                changedIdTypes(definition, options.ir).size === 0
-            );
+            if (changedIdTypes(definition, options.ir).size) return false;
+            if (ontologyDefinitionContractSignature(definition) === contractSignature) return true;
+            return localCache && dataContract(definition) === (localContract ??= dataContract(options.ir));
         } catch {
             return false;
         }
@@ -1838,7 +1850,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         if (previous.position.source !== sourceId)
             return yield* fault("SourceMismatch", "Unexpected replica source.");
         if (
-            sameDefinitionContract(previous.signature) &&
+            sameDefinitionContract(previous.signature, true) &&
             (change === "reset" || change.migrate.revision === previous.revision)
         )
             return;
@@ -1903,7 +1915,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* checkSource(current);
         let plan: DefinitionResetPlan | undefined;
         let rules: readonly RowRewrite[] | undefined;
-        if (stored?.rewrite && (migrating || !sameDefinitionContract(stored.signature)))
+        if (stored?.rewrite && (migrating || !sameDefinitionContract(stored.signature, true)))
             return yield* missingPosition();
         if (upgrade && migrating) {
             (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
@@ -1920,7 +1932,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 retain: retainBaseBlobs,
             });
             current = resetPosition(current);
-        } else if (stored && !sameDefinitionContract(stored.signature)) {
+        } else if (stored && !sameDefinitionContract(stored.signature, true)) {
             if (options.onDefinitionChange !== "reset")
                 return yield* fault(
                     "SchemaMismatch",

@@ -261,6 +261,8 @@ test("portable expression variants preserve links, context, transformations and 
         { kind: "concat", value: { expressions: [literal("a"), literal("b")] } },
         { kind: "coalesce", value: { expressions: [literal(undefined), literal(null)] } },
         { kind: "deriveEgress", value: { egress: "directory" } },
+        { kind: "metadata", value: { expression: field("a", "photo"), field: "width" } },
+        { kind: "metadata", value: { expression: field("a", "photo"), field: "size" } },
         { kind: "uuid", value: {} },
         { kind: "now", value: {} },
     ];
@@ -269,6 +271,9 @@ test("portable expression variants preserve links, context, transformations and 
         .join("");
     for (const text of [
         "lookup",
+        "metadata",
+        ".dimensions.width",
+        ".size",
         "author",
         "context.user.id",
         "deriveEgress(&quot;directory&quot;)",

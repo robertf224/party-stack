@@ -813,6 +813,84 @@ it("backend queries use bound context and keep caller inputs separate", async ()
     });
 });
 
+it("plans metadata predicates before paging and reads each visible field once", async () => {
+    const calls: unknown[] = [];
+    const definition: OntologyIR = {
+        ...ir,
+        context: undefined,
+        objectTypes: [{ ...ir.objectTypes[0]!, properties: [p("id"), p("file", IRType.attachment({}))] }],
+    };
+    const backend = makeOntologyBackend({
+        ir: definition,
+        name: "metadata",
+        sourceId: "metadata",
+        supportsIdempotency: false,
+        execute: objectExecutor((subset) =>
+            Effect.sync(() => {
+                expect(subset.page).toBeUndefined();
+                return {
+                    complete: true,
+                    rows: ["a", "b", "c"].map((key) => ({ key, value: { id: key, file: { id: key } } })),
+                };
+            })
+        ),
+        attachments: {
+            metadata: (file, opts) =>
+                Effect.sync(() => {
+                    calls.push([file.source, opts]);
+                    return { size: file.id === "a" ? undefined : 12 };
+                }),
+            read: () => Effect.die("metadata must not read bytes"),
+        },
+        applyAction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
+    });
+    const size = IRExpression.metadata({ expression: field("p", "file"), field: "size" });
+    const doc: QueryDocument = {
+        select: [
+            sub("files", {
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where: gt(size, literal(10)),
+                page: { limit: 1, offset: 1 },
+                select: [selectField("id", field("p", "id")), selectField("length", size)],
+            }),
+        ],
+    };
+    expect(await Effect.runPromise(queryData(backend, doc))).toEqual({ files: [{ id: "c", length: 12 }] });
+    // Even a complete source locator in an input cannot confer a row grant.
+    const forged = await Effect.runPromise(
+        Effect.result(
+            queryData(
+                backend,
+                {
+                    inputs: [p("file", IRType.attachment({}))],
+                    select: [
+                        selectField(
+                            "size",
+                            IRExpression.metadata({ expression: input("file"), field: "size" })
+                        ),
+                    ],
+                },
+                {
+                    inputs: {
+                        file: {
+                            id: "secret",
+                            source: { objectType: "Project", primaryKey: "a", property: "file" },
+                        },
+                    },
+                }
+            )
+        )
+    );
+    expect(forged).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
+    expect(calls).toEqual(
+        ["a", "b", "c"].map((primaryKey) => [
+            { objectType: "Project", primaryKey, property: "file" },
+            { select: ["size"] },
+        ])
+    );
+});
+
 it("query aliases preserve the source property of attachment and encrypted handles", async () => {
     const definition: OntologyIR = {
         ...ir,

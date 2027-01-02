@@ -7,7 +7,8 @@ import {
 import { makeReplicaHost } from "@party-stack/ontology-host";
 import { replicaResolver, makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
@@ -41,9 +42,7 @@ const ir: OntologyIR = {
                     displayName: "Pages",
                     type: Type.list({
                         elementType: Type.attachment({
-                            constraint: {
-                                content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
-                            },
+                            checks: [mediaTypeCheck(["image/png"])],
                         }),
                     }),
                 },

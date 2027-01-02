@@ -1,6 +1,7 @@
 import { Temporal } from "temporal-polyfill";
 import { prepareInvocation } from "./delivery.js";
 import { checkArguments, inferredKey, analyzeRows, actionParameters } from "./invocations.js";
+import { literal } from "./query/ir.js";
 import { compileQuery, type TypedQuery } from "./query/typed.js";
 import type { TypedOntology } from "./author.js";
 import type { OntologyIR, QueryDocument } from "./ir/index.js";
@@ -235,14 +236,15 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
                       }).epochMilliseconds
                   )
                 : undefined;
-        const trigger = query
-            ? {
-                  kind: "waitFor" as const,
-                  query,
-                  ...(rule.timeoutMs !== undefined && { timeoutMs: rule.timeoutMs }),
-              }
-            : undefined;
-        if (trigger) prepareInvocation(ir, [], trigger);
+        if (rule.timeoutMs !== undefined && (!Number.isSafeInteger(rule.timeoutMs) || rule.timeoutMs <= 0))
+            throw new TypeError("A delivery timeout must be positive milliseconds.");
+        const gate =
+            query &&
+            prepareInvocation(ir, [], {
+                kind: "waitFor",
+                query,
+                ...(rule.timeoutMs !== undefined && { afterMs: literal(rule.timeoutMs) }),
+            });
         if (rule.onResult) {
             if (!action.returnType || Object.hasOwn(rule.onResult.parameters ?? {}, "result"))
                 throw new TypeError("The action must supply the result.");
@@ -260,7 +262,7 @@ export function analyzeSubscription(ir: OntologyIR, rule: SubscriptionDefinition
             action,
             parameters: rule.parameters,
             at,
-            trigger,
+            gate,
             onResult: rule.onResult,
         } as const;
     }

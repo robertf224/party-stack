@@ -3,7 +3,7 @@ import { actionParameters, analyzeFields, analyzeRows, checkArguments } from "./
 import { validateTransaction } from "./ir/validate.js";
 import { planTemporalQuery } from "./query/temporal.js";
 import { analyzeQueryDocument } from "./query/validate.js";
-import { analyzeRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
+import { prepareRecord, compileRecord, recordExpression, type RecordExpression } from "./records.js";
 import { resolveType } from "./utils/types.js";
 import type {
     AtomicProgram,
@@ -38,25 +38,55 @@ export type Invocation =
           readonly batchSize?: number;
           readonly flushMs?: number;
       }
-    | { readonly kind: "sleep"; readonly milliseconds: Expression }
-    | { readonly kind: "sleepUntil"; readonly timestamp: Expression }
-    | { readonly kind: "waitFor"; readonly query: QueryDocument; readonly timeoutMs?: number }
+    | {
+          /** Wake when a query first matches or the clock reaches the given
+           * deadline. With no query the clock is the only condition. */
+          readonly kind: "waitFor";
+          readonly query?: QueryDocument;
+          readonly afterMs?: Expression;
+          readonly at?: Expression;
+      }
     | {
           readonly kind: "snapshot";
           readonly query: QueryDocument;
-          readonly key: string;
+          readonly key?: string;
       };
 
 function validateDelay(value: unknown) {
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-        throw new TypeError("Sleep requires non-negative whole milliseconds.");
+        throw new TypeError("Expected non-negative whole milliseconds.");
     return value;
 }
 
-function projection(ir: OntologyIR, fields: FieldDef[], expr: RecordExpression) {
-    const { issues, types } = analyzeRecord(ir, fields, expr);
-    if (issues.length) throw new TypeError("Invalid delivery expression. " + issues[0]!.message);
-    return { evaluate: compileRecord(expr), types };
+function deadline(ir: OntologyIR, fields: FieldDef[], wait: Extract<Invocation, { kind: "waitFor" }>) {
+    const { afterMs, at, query } = wait;
+    if (afterMs !== undefined && at !== undefined)
+        throw new TypeError("Choose either an absolute or a relative deadline.");
+    const value = at ?? afterMs;
+    if (!value) {
+        if (!query) throw new TypeError("Expected a wait condition.");
+        return;
+    }
+    const { types, evaluate } = prepareRecord(ir, fields, recordExpression({ value }));
+    const type = types.get("value");
+    const kind = type && resolveType(ir, type).kind;
+    if (afterMs !== undefined) {
+        if (!["integer", "float", "double"].includes(kind ?? ""))
+            throw new TypeError("Expected a duration in milliseconds.");
+        if (value.kind === "literal") validateDelay(value.value.value);
+    } else if (kind !== "timestamp") throw new TypeError("Expected a timestamp.");
+    return {
+        inputs: evaluate.inputs,
+        resolve: (args: Record<string, unknown>, started: number) => {
+            const result = evaluate(args).value;
+            if (afterMs !== undefined) {
+                const ms = validateDelay(started + validateDelay(result));
+                return Temporal.Instant.fromEpochMilliseconds(ms).epochMilliseconds;
+            }
+            if (!(result instanceof Temporal.Instant)) throw new TypeError("Expected a timestamp.");
+            return result.round({ smallestUnit: "millisecond", roundingMode: "ceil" }).epochMilliseconds;
+        },
+    };
 }
 
 function read(ir: OntologyIR, fields: FieldDef[], query: QueryDocument) {
@@ -102,7 +132,7 @@ export function prepareInvocation(ir: OntologyIR, fields: FieldDef[], request: I
         }
         case "applyAction": {
             const action = actionParameters(ir, request.action);
-            const { types, evaluate } = projection(ir, fields, request.parameters);
+            const { types, evaluate } = prepareRecord(ir, fields, request.parameters);
             checkArguments(ir, action.parameters, types);
             const name = save;
             if (action.returnType && name) fields.push({ name, displayName: name, type: action.returnType });
@@ -123,7 +153,7 @@ export function prepareInvocation(ir: OntologyIR, fields: FieldDef[], request: I
                 throw new TypeError("Action concurrency must be between 1 and 128.");
             if (save !== undefined) throw new TypeError("A batch cannot bind a single receipt.");
             const action = actionParameters(ir, request.action);
-            const { types, evaluate } = projection(
+            const { types, evaluate } = prepareRecord(
                 ir,
                 fields,
                 recordExpression({ items: request.parameters })
@@ -141,7 +171,7 @@ export function prepareInvocation(ir: OntologyIR, fields: FieldDef[], request: I
             const type = resolveType(ir, fn.returnType);
             if (save !== undefined && type.kind === "stream")
                 throw new TypeError("A delivery cannot checkpoint a function stream.");
-            const { types, evaluate } = projection(ir, fields, request.parameters);
+            const { types, evaluate } = prepareRecord(ir, fields, request.parameters);
             checkArguments(ir, fn.parameters, types);
             if (type.kind === "stream") {
                 const { batchSize = 32, flushMs = 32 } = request;
@@ -171,61 +201,46 @@ export function prepareInvocation(ir: OntologyIR, fields: FieldDef[], request: I
             if (name) fields.push({ name, displayName: name, type: fn.returnType });
             return { kind: request.kind, function: fn.name, parameters: evaluate, result: name };
         }
-        case "sleep":
-        case "sleepUntil": {
-            const relative = request.kind === "sleep";
-            const value = relative ? request.milliseconds : request.timestamp;
-            const { types, evaluate } = projection(ir, fields, recordExpression({ value }));
-            const type = types.get("value");
-            const kind = type && resolveType(ir, type).kind;
-            if (relative ? !["integer", "float", "double"].includes(kind ?? "") : kind !== "timestamp")
-                throw new TypeError(
-                    relative ? "Sleep requires milliseconds." : "SleepUntil requires a timestamp."
-                );
-            if (relative && value.kind === "literal") validateDelay(value.value.value);
-            return {
-                kind: "sleep" as const,
-                inputs: evaluate.inputs,
-                deadline: (args: Record<string, unknown>, started: number) => {
-                    const result = evaluate(args).value;
-                    if (relative) {
-                        const at = validateDelay(started + validateDelay(result));
-                        // Restrict all wakes to the range expressible by a timestamp.
-                        return Temporal.Instant.fromEpochMilliseconds(at).epochMilliseconds;
-                    }
-                    if (!(result instanceof Temporal.Instant)) throw new TypeError("Expected a timestamp.");
-                    return result.round({ smallestUnit: "millisecond", roundingMode: "ceil" })
-                        .epochMilliseconds;
-                },
-            };
-        }
         case "waitFor": {
-            const { timeoutMs } = request;
-            if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
-                throw new TypeError("A delivery timeout must be positive milliseconds.");
-            return { kind: request.kind, ...read(ir, fields, request.query), timeoutMs };
+            const clock = deadline(ir, fields, request);
+            return request.query
+                ? { kind: request.kind, clock, ...read(ir, fields, request.query) }
+                : { kind: request.kind, clock, query: undefined };
         }
         case "snapshot": {
-            const { query, name } = read(ir, fields, request.query);
+            const root = request.query.select[0];
+            const one = root?.kind === "sub" && root.value.cardinality === "one";
+            if (one && request.key !== undefined) throw new TypeError("A single read cannot iterate.");
+            // Normalize first()/aggregate to one batch so both use the same
+            // temporal reader, column validation and projection as iteration.
+            if (request.query.select.length !== 1) throw new TypeError("Expected a single snapshot query.");
+            const document: QueryDocument = one
+                ? { ...request.query, select: [{ ...root, value: { ...root.value, cardinality: "many" } }] }
+                : request.query;
+            const { query, name } = read(ir, fields, document);
             const { fields: columns } = analyzeFields(ir, query);
+            if (columns.has("~row")) throw new TypeError("Select explicit fields for a saved snapshot.");
             const members = Array.from(columns, ([name, type]) => {
                 if (!type) throw new TypeError("Missing column type for " + name);
                 return { name, displayName: name, type };
             });
-            const { keyType } = analyzeRows(ir, query, request.key, members);
+            const keyType =
+                request.key === undefined ? undefined : analyzeRows(ir, query, request.key, members).keyType;
             const item: TypeDef = { kind: "struct", value: { fields: members } };
-            if (save)
-                fields.push({
-                    name: save,
-                    displayName: save,
-                    type: { kind: "list", value: { elementType: item } },
-                });
+            const single = one && root.value.query.groupBy?.keys.length === 0;
+            const type: TypeDef = !one
+                ? { kind: "list", value: { elementType: item } }
+                : single
+                  ? item
+                  : { kind: "optional", value: { type: item } };
+            if (save) fields.push({ name: save, displayName: save, type });
             return {
                 kind: request.kind,
                 query,
                 name,
                 key: request.key,
                 keyType,
+                one,
                 item,
                 result: save,
                 parameters: [...columns.keys()],
@@ -292,7 +307,7 @@ export function preparePrivateActions(
         function validate(e: Expression) {
             if (e.kind === "case") {
                 for (const branch of e.value.branches) {
-                    const type = projection(
+                    const type = prepareRecord(
                         ir,
                         inputs,
                         recordExpression({ value: branch.condition })
@@ -332,7 +347,7 @@ export function preparePrivateActions(
                 )
                     throw new TypeError("Expected a declared private action and its arguments.");
                 const target = source.actions[address.value.value]!;
-                const { types } = projection(ir, inputs, args);
+                const { types } = prepareRecord(ir, inputs, args);
                 // A checked list access is optional in a general expression.
                 // Decode the actual message against its destination on every send.
                 for (const f of args.value.fields) {
@@ -354,8 +369,8 @@ export function preparePrivateActions(
                 }
                 const result = fields.get("result");
                 if (result && result.kind !== "struct") throw new TypeError("Expected a result struct.");
-                checkOutput?.(result ? projection(ir, inputs, result).types : undefined);
-                if (result && !checkOutput) projection(ir, inputs, result);
+                checkOutput?.(result ? prepareRecord(ir, inputs, result).types : undefined);
+                if (result && !checkOutput) prepareRecord(ir, inputs, result);
             }
         }
         validate(expr);
@@ -376,7 +391,7 @@ export function preparePrivateActions(
             )
                 throw new TypeError("Invalid action result binding.");
             const request = prepareInvocation(ir, fields, action.request, save);
-            if (onTimeout && (request.kind !== "waitFor" || request.timeoutMs === undefined))
+            if (onTimeout && (request.kind !== "waitFor" || !request.query || !request.clock))
                 throw new TypeError("A timeout handler requires a query deadline.");
             return [
                 name,

@@ -35,7 +35,7 @@ import type { OntologyStorageError } from "@party-stack/ontology-storage";
 type Values = Record<string, unknown>;
 const isBatch = Schema.is(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)));
 type Prepared = ReturnType<typeof prepareInvocation>;
-type Waiting = Extract<Prepared, { kind: "waitFor" }>;
+type Waiting = Extract<Prepared, { kind: "waitFor"; name: string }>;
 type Selection = Extract<Prepared, { kind: "snapshot" }>;
 type DispatchRequest = Extract<Prepared, { kind: "applyAction" | "applyActions" | "call" | "stream" }>;
 type PlanRow = Record<string, unknown>;
@@ -65,18 +65,22 @@ export interface HostedDeliveries {
     ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
 function validatedRows(request: Selection, rows: readonly PlanRow[]) {
+    if (request.one && rows.length > 1) throw new TypeError("Expected a single snapshot row.");
     const keys = new Set<string>();
-    return rows.map((row) => {
-        const raw = row[request.key];
-        const key =
-            request.keyType === "integer" ? (Number.isSafeInteger(raw) ? String(raw) : undefined) : raw;
-        if (typeof key !== "string" || !key || keys.has(key))
-            throw new TypeError("Expected unique keys in a delivery selection.");
-        keys.add(key);
+    const items = rows.map((row) => {
+        if (request.key !== undefined) {
+            const raw = row[request.key];
+            const key =
+                request.keyType === "integer" ? (Number.isSafeInteger(raw) ? String(raw) : undefined) : raw;
+            if (typeof key !== "string" || !key || keys.has(key))
+                throw new TypeError("Expected unique keys in a delivery selection.");
+            keys.add(key);
+        }
         return Object.fromEntries(
             request.parameters.flatMap((name) => (Object.hasOwn(row, name) ? [[name, row[name]]] : []))
         );
     });
+    return request.one ? items[0] : items;
 }
 const inputsFor = (request: Waiting | Selection, values: Values) =>
     request.query.inputs?.length
@@ -145,18 +149,14 @@ export function invoker(
         });
     });
     const expired = (reply: Reply, run: Run) => reply(run, { expired: true });
-    const timeout = (request: Waiting, run: Run) =>
-        request.timeoutMs === undefined
-            ? undefined
-            : Math.min(Number.MAX_SAFE_INTEGER, run.started! + request.timeoutMs);
     const select = Effect.fnUntraced(function* (
         { backend, maintain, principal }: DeliverySource,
         run: Run,
         reply: Reply,
         request: Waiting | Selection,
-        claimed: QueryWrites | null
+        claimed: QueryWrites | null,
+        until?: number
     ) {
-        const until = request.kind === "waitFor" ? timeout(request, run) : undefined;
         const inputs = inputsFor(request, run.values);
         if (owner && request.kind === "waitFor") {
             // A match shares one bit, never the observer's authority, data or
@@ -441,18 +441,6 @@ export function invoker(
                 : run.values;
         return yield* reply(running, { values });
     });
-    const sleep = Effect.fnUntraced(function* (
-        run: Run,
-        reply: Reply,
-        request: Extract<Prepared, { kind: "sleep" }>
-    ) {
-        // The first claim persisted started before evaluating this expression.
-        // A restart or a duplicate alarm must never reset a relative delay.
-        const resolved = yield* Effect.result(Effect.try(() => request.deadline(run.values, run.started!)));
-        if (resolved._tag === "Failure") return yield* finish(run, "failed", "InvalidRequest");
-        if (resolved.success <= (yield* Clock.currentTimeMillis)) return yield* reply(run);
-        return yield* store.update({ ...run, status: "sleeping", deadline: resolved.success });
-    });
     const invoke = Effect.fn("Delivery.invoke")(function* (
         claim: Claim,
         request: Prepared,
@@ -461,7 +449,23 @@ export function invoker(
     ) {
         const { run } = claim;
         if (request.kind === "notify") return yield* reply(run);
-        if (request.kind === "sleep") return yield* sleep(run, reply, request);
+        let until: number | undefined;
+        if (request.kind === "waitFor") {
+            // Both clock-only and query waits measure relative deadlines from
+            // the same persisted start. Activation never extends the timeout.
+            const clock = request.clock;
+            if (clock) {
+                const at = yield* Effect.result(Effect.try(() => clock.resolve(run.values, run.started!)));
+                if (at._tag === "Failure") return yield* finish(run, "failed", "InvalidRequest");
+                until = at.success;
+            }
+            if (!request.query) {
+                if (until === undefined) return yield* finish(run, "failed", "InvalidRequest");
+                return until <= (yield* Clock.currentTimeMillis)
+                    ? yield* reply(run)
+                    : yield* store.update({ ...run, status: "sleeping", deadline: until });
+            }
+        }
         // No installer fallback, including after a restart or a revoked grant.
         const source: DeliverySource | undefined = hosted
             ? run.user === undefined
@@ -484,7 +488,7 @@ export function invoker(
             return yield* failed(run, result.failure);
         }
         if (request.kind === "waitFor" || request.kind === "snapshot")
-            return yield* select(source, run, reply, request, claim.claimed);
+            return yield* select(source, run, reply, request, claim.claimed, until);
         return yield* dispatch(source.backend, run, reply, request);
     });
     return { invoke, finish, failed };

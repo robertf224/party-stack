@@ -10,7 +10,7 @@ import { deploy, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentUser } from "@party-stack/ontology-backend/policy";
 import { schema as s } from "@party-stack/ontology-spec";
 import { continueDelivery, subscribe, updateObject } from "@party-stack/ontology-spec/program";
-import { and, eq, lte, now } from "@party-stack/ontology-spec/query";
+import { and, count, eq, lte, map, now } from "@party-stack/ontology-spec/query";
 import { encodeValue } from "@party-stack/ontology-storage/driver";
 import { buildModule, hasOntologyStorage } from "@party-stack/ontology-storage/module";
 import { Runtime } from "@party-stack/runtime";
@@ -21,7 +21,6 @@ import { Temporal } from "temporal-polyfill";
 import { deliverPrivate } from "./delivery.js";
 import { deliveryStore as workflowStore } from "./deliveryStore.js";
 import { fixture } from "./fixture.js";
-import { fingerprint } from "./identity.js";
 import { reconcileActivities } from "./modules.js";
 import { activateDeliveries, deliveryScope as workflowScope } from "./receivers.js";
 
@@ -1501,5 +1500,95 @@ it.effect("a domain rejection publishes only its static code and skips the join"
         yield* instance.wake;
         expect((yield* live.state("other"))?.status).toBe("completed");
         expect(yield* instance.decision("bob")).toMatchObject({ message: "done" });
+    })
+);
+
+it.effect(
+    "saved projections and aggregates survive a restart and list iteration ignores later rows",
+    ({ expect }) =>
+        Effect.gen(function* () {
+            const { host } = yield* setup;
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(host(), scope);
+            const live = yield* Scope.provide(first.start(), scope);
+            yield* first.runtime.scheduler.start;
+            for (const id of ["a", "b"]) yield* first.application(id);
+            const plan = workflow({
+                ontology,
+                parameters: { candidate: s.string() },
+                steps: ({ query, parameters, snapshot, waitFor, forEach, applyAction }) => {
+                    const applications = query
+                        .from({ a: "Application" })
+                        .where(({ a }) => eq(a.candidate, parameters.candidate));
+                    const total = snapshot(applications.aggregate(() => ({ count: count() })));
+                    const selected = snapshot(applications.select(({ a }) => ({ id: a.id })));
+                    const example = snapshot(
+                        applications
+                            .where(({ a }) => eq(a.id, "a"))
+                            .select(({ a }) => ({ id: a.id }))
+                            .first()
+                    );
+                    waitFor({ afterMs: 30 });
+                    const ids = map({ a: selected }, ({ a }) => a.id);
+                    forEach(ids, (application) => {
+                        const clearance = applyAction("request", { candidate: application });
+                        applyAction("credit", { application, clearance });
+                    });
+                    return { total: total.count, example };
+                },
+            });
+            yield* live.start(plan, input);
+            yield* first.wake;
+            expect(yield* live.state(input.id)).toMatchObject({ status: "sleeping" });
+            yield* Scope.close(scope, Exit.void);
+            const fresh = yield* host();
+            const recovered = yield* fresh.start();
+            yield* fresh.runtime.scheduler.start;
+            yield* fresh.application("late");
+            yield* TestClock.adjust(30);
+            yield* fresh.wake;
+            expect(yield* recovered.state(input.id)).toMatchObject({
+                status: "completed",
+                result: { total: 2, example: { id: "a" } },
+            });
+            expect(yield* fresh.check("a")).toMatchObject({ clearance: "report-a" });
+            expect(yield* fresh.check("b")).toMatchObject({ clearance: "report-b" });
+            expect(yield* fresh.check("late")).toBeUndefined();
+        })
+);
+
+it.effect("empty first reads can cross a wait and an absolute deadline races a query", ({ expect }) =>
+    Effect.gen(function* () {
+        const active = yield* provide();
+        const runner = yield* active.start();
+        yield* active.runtime.scheduler.start;
+        const plan = workflow({
+            ontology,
+            parameters: { until: s.timestamp() },
+            steps: ({ query, snapshot, parameters, waitFor, applyAction }) => {
+                const rows = query.from({ a: "Application" }).select(({ a }) => ({ id: a.id }));
+                const first = snapshot(rows.first());
+                waitFor(rows, {
+                    until: parameters.until,
+                    onTimeout: () => {
+                        applyAction("close", { candidate: "ada", message: "expired" });
+                    },
+                });
+                return { first };
+            },
+        });
+        yield* runner.start(plan, {
+            id: "empty",
+            parameters: { until: Temporal.Instant.fromEpochNanoseconds(12_500_000n) },
+        });
+        yield* active.wake;
+        expect(yield* runner.state("empty")).toMatchObject({ status: "waiting", deadline: 13 });
+        yield* TestClock.adjust(12);
+        yield* active.wake;
+        expect(yield* active.decision()).toBeUndefined();
+        yield* TestClock.adjust(1);
+        yield* active.wake;
+        expect(yield* active.decision()).toMatchObject({ message: "expired" });
+        expect(yield* runner.state("empty")).toMatchObject({ status: "completed", result: {} });
     })
 );

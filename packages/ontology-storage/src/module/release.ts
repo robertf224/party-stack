@@ -169,8 +169,6 @@ const operations = [
         batchSize: Schema.optional(Schema.Int),
         flushMs: Schema.optional(Schema.Int),
     }),
-    Schema.Struct({ kind: Schema.Literal("sleep"), milliseconds: ExpressionSchema }),
-    Schema.Struct({ kind: Schema.Literal("sleepUntil"), timestamp: ExpressionSchema }),
     Schema.Struct({
         kind: Schema.Literal("applyAction"),
         action: text,
@@ -184,13 +182,14 @@ const operations = [
     }),
     Schema.Struct({
         kind: Schema.Literal("waitFor"),
-        query: QueryDocumentSchema,
-        timeoutMs: Schema.optional(Schema.Int),
+        query: Schema.optional(QueryDocumentSchema),
+        at: Schema.optional(ExpressionSchema),
+        afterMs: Schema.optional(ExpressionSchema),
     }),
     Schema.Struct({
         kind: Schema.Literal("snapshot"),
         query: QueryDocumentSchema,
-        key: text,
+        key: Schema.optional(text),
     }),
 ] as const;
 const fields = Schema.Array(Schema.Struct({ name: text, displayName: Schema.String, type: TypeDefSchema }));

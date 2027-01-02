@@ -211,7 +211,6 @@ export type Check = {
     test: Expression;
     code?: string;
     message?: string;
-    path?: Array<string>;
 };
 
 /** A renderer-independent icon name from @party-stack/icons. */
@@ -529,41 +528,10 @@ export type ImageMediaType =
     | "image/svg+xml"
     | "image/webp";
 
-/** Constrains intrinsic pixel dimensions. */
-export type DimensionsConstraint = {
-    width?: {
-        min?: v.integer;
-        max?: v.integer;
-    };
-    height?: {
-        min?: v.integer;
-        max?: v.integer;
-    };
-};
-
-/** Constraints specific to image attachments. */
-export type ImageAttachmentConstraint = {
-    mediaTypes?: Array<ImageMediaType>;
-    dimensions?: DimensionsConstraint;
-};
-
-/** Content-specific attachment constraints. */
-export type AttachmentContentConstraint = v.Union<{
-    image: ImageAttachmentConstraint;
-}>;
-
-/** Constraints applied to an attachment. */
-export type AttachmentConstraint = {
-    size?: {
-        min?: v.double;
-        max?: v.double;
-    };
-    content?: AttachmentContentConstraint;
-};
-
-/** A file handle with optional constraints. */
+/** A file handle. Checks run against verified file metadata. */
 export type AttachmentTypeDef = {
-    constraint?: AttachmentConstraint;
+    /** All predicates must hold. A value provides the input value, an action provides its parameters. */
+    checks?: Array<Check>;
     meta?: Record<string, unknown>;
 };
 
@@ -653,6 +621,15 @@ export type GetAtExpression = {
     path: Array<string>;
 };
 
+/** One immutable fact about a file. */
+export type AttachmentField = "size" | "name" | "type" | "width" | "height";
+
+/** Reads one fact about a readable attachment. */
+export type MetadataExpression = {
+    expression: Expression;
+    field: AttachmentField;
+};
+
 /** Resolves an object reference to its ontology object. */
 export type LookupExpression = {
     reference: Expression;
@@ -720,6 +697,7 @@ export type Expression = v.Union<{
     contextReference: ContextReferenceExpression;
     localReference: LocalReferenceExpression;
     getAt: GetAtExpression;
+    metadata: MetadataExpression;
     lookup: LookupExpression;
     related: RelatedExpression;
     struct: StructExpression;
@@ -795,12 +773,20 @@ export type ConditionalEdit = {
     else: Array<ObjectEdit>;
 };
 
-/** An object edit or conditional group of edits in an atomic program. */
+/** Evaluate a list once and apply the body to each element in order. */
+export type ForEachEdit = {
+    source: Expression;
+    binding: string;
+    edits: Array<ObjectEdit>;
+};
+
+/** A mutation, conditional or iteration in an atomic program. */
 export type ObjectEdit = v.Union<{
     createObject: CreateObjectEdit;
     updateObject: UpdateObjectEdit;
     deleteObject: DeleteObjectEdit;
     if: ConditionalEdit;
+    forEach: ForEachEdit;
 }>;
 
 /** A single transaction, also usable as a durable program instruction or a replica prediction. */

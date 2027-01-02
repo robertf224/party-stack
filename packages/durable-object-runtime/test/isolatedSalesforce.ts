@@ -2,7 +2,7 @@ import { connectModule } from "@party-stack/connect/server";
 import { compose, implementOntology, owned, provide, router, schema as s } from "@party-stack/ontology-spec";
 import { instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { eq, input, field, literal, or, selectField, sub, user } from "@party-stack/ontology-spec/query/ir";
-import { moduleReference, module } from "@party-stack/ontology/module";
+import { moduleReference, module, moduleSignature } from "@party-stack/ontology/module";
 import type { ModuleNode } from "@party-stack/ontology-spec";
 
 const origin = "https://forms.example.my.salesforce.com";
@@ -56,7 +56,7 @@ const { connections, callbackRouter } = provide(connectModule, {
 
 // Neither a URL, account credential nor connector code is required to
 // author a form. The installer approves a separate package for this slot.
-const crm = module({
+const crm = moduleSignature({
     exports: { crm: s.ontologyReference() },
     imports: { api: s.egressReference() },
 });
@@ -95,7 +95,7 @@ const forms = s.ontology({
                     data: instantiate(lookup(connector).deployment, { api }).crm,
                 }),
             ],
-            prediction: () => [],
+            prediction: false,
         }),
     }),
     policy: {

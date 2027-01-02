@@ -1,7 +1,6 @@
 import {
     applyLensToObjectType,
     schema as s,
-    AttachmentContentConstraint,
     type Lens,
     type ObjectTypeDef,
 } from "@party-stack/ontology-spec";
@@ -24,13 +23,7 @@ export const foundryAdminOntology = s.ontology({
                 familyName: s.optional(s.string()),
                 email: s.optional(s.string()),
                 profilePicture: s.optional(
-                    s.attachment({
-                        constraint: {
-                            content: AttachmentContentConstraint.image({
-                                mediaTypes: ["image/png", "image/jpeg", "image/gif", "image/svg+xml"],
-                            }),
-                        },
-                    })
+                    s.image(["image/png", "image/jpeg", "image/gif", "image/svg+xml"])
                 ),
             },
         }),

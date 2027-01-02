@@ -10,7 +10,7 @@ import {
     type OntologyReference,
 } from "@party-stack/ontology-spec";
 import { instantiate } from "@party-stack/ontology-spec/program";
-import { build, module, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
+import { build, moduleSignature, decodeGraph, encodeGraph } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { authenticatedHost, session } from "./installation.fixture.js";
@@ -26,7 +26,7 @@ const notes = s.ontology({
         }),
     }),
 });
-const editor = module({ exports: { store: notes } });
+const editor = moduleSignature({ exports: { store: notes } });
 const workspace = s.ontology({
     id: "workspace",
     user: s.string(),
@@ -45,7 +45,7 @@ const workspace = s.ontology({
         }),
     }),
 });
-const app = module({ exports: { workspace } });
+const app = moduleSignature({ exports: { workspace } });
 const directory = s.ontology({
     id: "directory",
     user: s.string(),

@@ -5,9 +5,10 @@ import { validEgressSlot } from "../utils/handleTypes.js";
 import { queryBrand } from "./brand.js";
 import { resolveQuerySource } from "./sources.js";
 import type { Value } from "../author.js";
-import type { ModuleReference, ModuleSignature } from "../composition.js";
+import type { ModuleReference, TypedModuleSignature } from "../composition.js";
 import type {
     Expression,
+    AttachmentField,
     FieldDef,
     OntologyIR,
     Query,
@@ -19,7 +20,7 @@ import type {
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
 import type { ProvidedInputs } from "../utils/moduleInputs.js";
-import type { date, timestamp, EgressReference, OntologyReference } from "../utils/values.js";
+import type { attachment, date, timestamp, EgressReference, OntologyReference } from "../utils/values.js";
 import type { CastSource, CastTarget, Scalar } from "./conversions.js";
 import type { ObjectQuerySource } from "./ir.js";
 
@@ -127,7 +128,7 @@ export type RowRef<O extends OntologyDefinition, N extends string, S extends Exp
  */
 // Preserve declaration information when a builder traverses an object
 // parameter. This never enters the expression, the wire value or a receipt.
-type Declaration = { readonly module?: ModuleSignature; readonly lookupFields?: Record<string, Value> };
+type Declaration = { readonly module?: TypedModuleSignature; readonly lookupFields?: Record<string, Value> };
 const fieldSchema = Symbol.for("@party-stack/ontology-spec/query/v1/field");
 export const declarationOf = (ref: object): Declaration | undefined => Reflect.get(ref, fieldSchema);
 export const refOf = (ir: Expression, field?: Value, fields?: Record<string, Value>): never =>
@@ -145,7 +146,7 @@ export const refOf = (ir: Expression, field?: Value, fields?: Record<string, Val
                   : Reflect.get(target, key),
     }) as never;
 const local = (name: string) => IRExpression.localReference({ name });
-const single = <V>(record: Record<string, V>, where: string): [string, V] => {
+export const single = <V>(record: Record<string, V>, where: string): [string, V] => {
     const entries = Object.entries(record);
     if (entries.length !== 1) throw new Error(`${where} takes one named source, like { issue: "Issue" }.`);
     return entries[0]!;
@@ -237,6 +238,18 @@ const pattern =
  * matches `text` as typed. `ilike` compares lowercased.
  */
 export const like = pattern("like");
+/** Each accessed field emits one scalar read, so a size check never asks
+ * the provider for dimensions. Missing facts remain absent. */
+export function metadata<S extends ExprScope, I>(value: Expr<attachment | Nullish, S, I>) {
+    const field = <T>(field: AttachmentField) =>
+        expr<T | undefined, S, I>(IRExpression.metadata({ expression: irOf(value), field }), value);
+    return {
+        size: field<number>("size"),
+        type: field<string>("type"),
+        name: field<string>("name"),
+        dimensions: { width: field<number>("width"), height: field<number>("height") },
+    };
+}
 /** `like`, comparing lowercased. */
 export const ilike = pattern("ilike");
 /** Search a string with a literal RE2 pattern. Anchor with ^ and $ for a full match. */
@@ -406,13 +419,13 @@ type OutputReference<O extends string | OntologyIR> = Expr<
         O extends { readonly Type: infer D extends OntologyDefinition } ? D : OntologyDefinition
     >
 >;
-type Instance<M extends ModuleSignature> = {
+type Instance<M extends TypedModuleSignature> = {
     readonly [K in keyof M["exports"]]: OutputReference<M["exports"][K]["target"]>;
 };
 
 /** A pin chooses a release. One invocation creates an instance whose named
  * outputs are ordinary ontology references. Only used outputs are allocated. */
-export function instantiate<const M extends ModuleSignature, const A extends InstanceArguments<M>>(
+export function instantiate<const M extends TypedModuleSignature, const A extends InstanceArguments<M>>(
     provider: Expr<ModuleReference<M>, "row">,
     ...args: keyof InstanceArguments<M> extends never
         ? []
@@ -539,7 +552,7 @@ export const timeBucket = <
         options.origin
     );
 
-type ElementOf<L> =
+export type ElementOf<L> =
     L extends Expr<infer List, ExprScope, unknown>
         ? NonNullable<List> extends readonly (infer E)[]
             ? E

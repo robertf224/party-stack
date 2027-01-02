@@ -1,8 +1,8 @@
 import {
     Type,
-    analyzeRecord,
+    prepareRecord,
     cloneDefinition,
-    compileRecord,
+    type compileRecord,
     inputPath,
     prepareInvocation,
     recordExpression,
@@ -25,12 +25,14 @@ import {
     literal,
     lt,
 } from "@party-stack/ontology-spec/query/ir";
+import { resolveType } from "@party-stack/ontology-spec/utils";
 
 /** Build-time syntax only. The release contains a collection of private
  * actions and expression-valued subscriptions, with no control graph. */
 export type DeliveryRequest =
     | { readonly kind: "if"; readonly condition: Expression }
     | { readonly kind: "fail"; readonly code: string }
+    | { readonly kind: "forEach"; readonly source: Expression; readonly input: string }
     | Invocation
     | (Extract<Invocation, { kind: "snapshot" }> & { readonly input: string });
 
@@ -53,12 +55,6 @@ export interface DeliveryPlan<P = Record<string, unknown>> {
 
 const choose = (condition: Expression, result: Expression, fallback: Expression) =>
     caseExpression({ branches: [{ condition, result }], else: fallback });
-
-function projection(ir: OntologyIR, fields: FieldDef[], expr: RecordExpression) {
-    const { issues } = analyzeRecord(ir, fields, expr);
-    if (issues.length) throw new TypeError("Invalid workflow expression. " + issues[0]!.message);
-    return compileRecord(expr);
-}
 
 function orderOf(plan: DeliveryPlan<unknown>) {
     const names = Object.keys(plan.receivers);
@@ -110,7 +106,8 @@ interface Operation {
 }
 
 function invocation(request: DeliveryRequest): Invocation {
-    if (request.kind === "if" || request.kind === "fail") return { kind: "notify" };
+    if (request.kind === "if" || request.kind === "fail" || request.kind === "forEach")
+        return { kind: "notify" };
     if (request.kind === "snapshot") return { kind: request.kind, query: request.query, key: request.key };
     return request;
 }
@@ -137,10 +134,14 @@ function references(value: unknown, visit: (name: string) => Expression | undefi
 
 /** Lower a single row-local action to a normal list-valued argument. A
  * batch can only name one destination and has no control flow of its own. */
-export function batchArguments(input: string, parameters: RecordExpression): Expression {
+export function batchArguments(
+    input: string,
+    parameters: RecordExpression,
+    source: Expression = inputPath(input)
+): Expression {
     const body = cloneDefinition(parameters);
     references(body, (name) => (name === input ? { kind: "localReference", value: { name } } : undefined));
-    return { kind: "map", value: { binding: input, source: inputPath(input), body } };
+    return { kind: "map", value: { binding: input, source, body } };
 }
 
 /** Intersect incoming scopes before checking a shared tail. An input must
@@ -152,7 +153,7 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
         throw new TypeError("Choose distinct parameter names.");
     const declared = new Set(inputs.map((f) => f.name));
     for (const { request, save } of Object.values(plan.receivers)) {
-        if (request.kind === "snapshot" && "input" in request) declared.add(request.input);
+        if ("input" in request) declared.add(request.input);
         if (save) declared.add(save);
     }
     const available = new Map([[plan.entry, inputs]]);
@@ -177,18 +178,30 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
             throw new TypeError("Invalid delivery binding.");
         if (node.otherwise !== undefined && node.request.kind !== "if")
             throw new TypeError("An otherwise branch requires a condition.");
-        if (
-            (node.each !== undefined) !== (node.request.kind === "snapshot" && "input" in node.request) ||
-            (node.each !== undefined && save !== undefined)
-        )
-            throw new TypeError("A snapshot requires an item handler.");
+        const iterating = "input" in node.request;
+        if ((node.each !== undefined) !== iterating || (iterating && save !== undefined))
+            throw new TypeError("A loop requires an item handler.");
         const source = invocation(node.request);
         const request = prepareInvocation(ir, fields, source, save);
-        if (node.onTimeout && (request.kind !== "waitFor" || request.timeoutMs === undefined))
+        if (node.onTimeout && (request.kind !== "waitFor" || !request.query || !request.clock))
             throw new TypeError("A timeout handler requires a query deadline.");
         if (save) producers.set(fields.at(-1)!, index);
         const captures = new Set<string>();
         let loop: Iteration | undefined;
+        function iteration(input: string, elementType: TypeDef): Iteration {
+            const item = field(input, elementType);
+            const rows = field(input + "_rows", Type.list({ elementType }));
+            const ordinal = field(input + "_index", Type.integer({}));
+            if (
+                !input.trim() ||
+                before.some((f) => f.name === input) ||
+                declared.has(rows.name) ||
+                declared.has(ordinal.name)
+            )
+                throw new TypeError("Invalid snapshot input.");
+            producers.set(item, index);
+            return { item, rows, index: ordinal, carry: new Set() };
+        }
         switch (request.kind) {
             case "snapshot": {
                 if (node.request.kind !== "snapshot") throw new TypeError("Missing snapshot input.");
@@ -197,26 +210,13 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
                     if (!save) throw new TypeError("A snapshot must supply a binding or an item handler.");
                     break;
                 }
-                const { input } = node.request;
-                const item = field(input, request.item);
-                loop = {
-                    item,
-                    rows: field(input + "_rows", Type.list({ elementType: request.item })),
-                    index: field(input + "_index", Type.integer({})),
-                    carry: new Set(),
-                };
-                if (
-                    !input.trim() ||
-                    before.some((f) => f.name === input) ||
-                    declared.has(loop.rows.name) ||
-                    declared.has(loop.index.name)
-                )
-                    throw new TypeError("Invalid snapshot input.");
-                producers.set(item, index);
+                if (request.key === undefined) throw new TypeError("Expected a unique snapshot key.");
+                loop = iteration(node.request.input, request.item);
                 break;
             }
             case "waitFor":
-                for (const f of request.query.inputs ?? []) captures.add(f.name);
+                for (const f of request.query?.inputs ?? []) captures.add(f.name);
+                for (const f of request.clock?.inputs ?? []) captures.add(f);
                 break;
             case "atomic":
                 // Reauthorization needs every entry argument. Earlier private
@@ -228,19 +228,28 @@ export function analyzeDelivery(ir: OntologyIR, plan: DeliveryPlan<unknown>) {
                 });
                 break;
             case "notify":
+                if (node.request.kind === "forEach") {
+                    const { evaluate, types } = prepareRecord(
+                        ir,
+                        fields,
+                        recordExpression({ items: node.request.source })
+                    );
+                    for (const f of evaluate.inputs) captures.add(f);
+                    const type = types.get("items");
+                    const list = type && resolveType(ir, type);
+                    if (!list || list.kind !== "list") throw new TypeError("Expected a list for iteration.");
+                    loop = iteration(node.request.input, list.value.elementType);
+                }
                 if (node.request.kind === "if") {
                     const predicate = choose(node.request.condition, literal(true), literal(false));
-                    const check = projection(ir, fields, recordExpression({ predicate }));
+                    const check = prepareRecord(ir, fields, recordExpression({ predicate })).evaluate;
                     for (const f of check.inputs) captures.add(f);
                 }
-                break;
-            case "sleep":
-                for (const f of request.inputs) captures.add(f);
                 break;
             default:
                 for (const f of request.parameters.inputs) captures.add(f);
         }
-        const project = output && projection(ir, fields, output);
+        const project = output && prepareRecord(ir, fields, output).evaluate;
         if (project && (parent || (node.after && (node.request.kind !== "if" || node.otherwise))))
             throw new TypeError("A nonterminal receiver cannot return a result.");
         for (const input of project?.inputs ?? []) {
@@ -382,13 +391,14 @@ export function compileWorkflow(ir: OntologyIR, plan: DeliveryPlan<unknown>): Pr
     function iterate(name: string, initial: boolean): Expression {
         const node = plan.receivers[name]!;
         const { rows, index, item } = actions.get(name)!.op.loop!;
-        const all = inputPath(rows.name);
+        const all = initial && node.request.kind === "forEach" ? node.request.source : inputPath(rows.name);
         const ordinal = cast(initial ? literal(0) : add(inputPath(index.name), literal(1)), "integer");
         return choose(
             lt(ordinal, length(all)),
             submit(
                 node.each!,
                 {
+                    [rows.name]: all,
                     [item.name]: elementAt(all, ordinal),
                     [index.name]: ordinal,
                 },
@@ -412,7 +422,7 @@ export function compileWorkflow(ir: OntologyIR, plan: DeliveryPlan<unknown>): Pr
               : node.request.kind === "if"
                 ? choose(node.request.condition, resume(node.after), resume(node.otherwise))
                 : resume(node.after);
-        const save = op.loop?.rows.name ?? node.save;
+        const save = node.request.kind === "forEach" ? undefined : (op.loop?.rows.name ?? node.save);
         compiled.push([
             actionType,
             {

@@ -29,11 +29,6 @@ export default {
                         displayName: "Message",
                         type: IRType.optional({ type: IRType.string() }),
                     },
-                    {
-                        name: "path",
-                        displayName: "Path",
-                        type: IRType.optional({ type: IRType.list({ elementType: IRType.string() }) }),
-                    },
                 ],
             }),
         },
@@ -458,132 +453,11 @@ export default {
             }),
         },
         {
-            name: "DimensionsConstraint",
-            description: "Constrains intrinsic pixel dimensions.",
-            type: IRType.struct({
-                fields: [
-                    {
-                        name: "width",
-                        displayName: "Width",
-                        type: IRType.optional({
-                            type: IRType.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: IRType.optional({ type: IRType.integer({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: IRType.optional({ type: IRType.integer({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                    {
-                        name: "height",
-                        displayName: "Height",
-                        type: IRType.optional({
-                            type: IRType.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: IRType.optional({ type: IRType.integer({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: IRType.optional({ type: IRType.integer({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "ImageAttachmentConstraint",
-            description: "Constraints specific to image attachments.",
-            type: IRType.struct({
-                fields: [
-                    {
-                        name: "mediaTypes",
-                        displayName: "Media types",
-                        type: IRType.optional({
-                            type: IRType.list({ elementType: IRType.reference({ name: "ImageMediaType" }) }),
-                        }),
-                    },
-                    {
-                        name: "dimensions",
-                        displayName: "Dimensions",
-                        type: IRType.optional({
-                            type: IRType.reference({ name: "DimensionsConstraint" }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "AttachmentContentConstraint",
-            description: "Content-specific attachment constraints.",
-            type: IRType.union({
-                variants: [
-                    {
-                        name: "image",
-                        type: IRType.reference({ name: "ImageAttachmentConstraint" }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "AttachmentConstraint",
-            description: "Constraints applied to an attachment.",
-            type: IRType.struct({
-                fields: [
-                    {
-                        name: "size",
-                        displayName: "Size",
-                        type: IRType.optional({
-                            type: IRType.struct({
-                                fields: [
-                                    {
-                                        name: "min",
-                                        displayName: "Minimum",
-                                        type: IRType.optional({ type: IRType.double({}) }),
-                                    },
-                                    {
-                                        name: "max",
-                                        displayName: "Maximum",
-                                        type: IRType.optional({ type: IRType.double({}) }),
-                                    },
-                                ],
-                            }),
-                        }),
-                    },
-                    {
-                        name: "content",
-                        displayName: "Content",
-                        type: IRType.optional({
-                            type: IRType.reference({ name: "AttachmentContentConstraint" }),
-                        }),
-                    },
-                ],
-            }),
-        },
-        {
             name: "AttachmentTypeDef",
-            description: "A file handle with optional constraints.",
+            description: "A file handle. Checks run against verified file metadata.",
             type: IRType.struct({
                 fields: [
-                    {
-                        name: "constraint",
-                        displayName: "Constraint",
-                        type: IRType.optional({ type: IRType.reference({ name: "AttachmentConstraint" }) }),
-                    },
+                    checks,
                     {
                         name: "meta",
                         displayName: "Meta",
@@ -948,6 +822,31 @@ export default {
             }),
         },
         {
+            name: "AttachmentField",
+            description: "One immutable fact about a file.",
+            type: IRType.string(
+                stringChoices(["size", "name", "type", "width", "height"].map((value) => ({ value })))
+            ),
+        },
+        {
+            name: "MetadataExpression",
+            description: "Reads one fact about a readable attachment.",
+            type: IRType.struct({
+                fields: [
+                    {
+                        name: "expression",
+                        displayName: "Expression",
+                        type: IRType.reference({ name: "Expression" }),
+                    },
+                    {
+                        name: "field",
+                        displayName: "Field",
+                        type: IRType.reference({ name: "AttachmentField" }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "LookupExpression",
             description: "Resolves an object reference to its ontology object.",
             type: IRType.struct({
@@ -1133,6 +1032,10 @@ export default {
                         type: IRType.reference({ name: "GetAtExpression" }),
                     },
                     {
+                        name: "metadata",
+                        type: IRType.reference({ name: "MetadataExpression" }),
+                    },
+                    {
                         name: "lookup",
                         type: IRType.reference({ name: "LookupExpression" }),
                     },
@@ -1272,8 +1175,23 @@ export default {
             }),
         },
         {
+            name: "ForEachEdit",
+            description: "Evaluate a list once and apply the body to each element in order.",
+            type: IRType.struct({
+                fields: [
+                    { name: "source", displayName: "Source", type: IRType.reference({ name: "Expression" }) },
+                    { name: "binding", displayName: "Binding", type: IRType.string({}) },
+                    {
+                        name: "edits",
+                        displayName: "Edits",
+                        type: IRType.list({ elementType: IRType.reference({ name: "ObjectEdit" }) }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "ObjectEdit",
-            description: "An object edit or conditional group of edits in an atomic program.",
+            description: "A mutation, conditional or iteration in an atomic program.",
             type: IRType.union({
                 variants: [
                     {
@@ -1291,6 +1209,10 @@ export default {
                     {
                         name: "if",
                         type: IRType.reference({ name: "ConditionalEdit" }),
+                    },
+                    {
+                        name: "forEach",
+                        type: IRType.reference({ name: "ForEachEdit" }),
                     },
                 ],
             }),

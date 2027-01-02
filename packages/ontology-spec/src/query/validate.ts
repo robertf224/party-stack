@@ -49,6 +49,7 @@ export function selectedProperty(expression: Expression): { binding: string; pro
 
 /** Declarations shared only by expressions belonging to a single action. */
 export interface ActionInputs {
+    readonly locals?: LookupScope;
     readonly fields: readonly FieldDef[];
     readonly inputTypes: ReadonlyMap<string, TypeDef>;
     readonly valueTypes: ReadonlyMap<string, TypeDef>;
@@ -366,6 +367,23 @@ export function analyzeQueryDocument(
                 const type = Type[target]();
                 return source.kind === "optional" ? Type.optional(type) : type;
             }
+            case "metadata": {
+                if (options.execution === "action")
+                    issue(
+                        "Read attachment metadata in a query or an attachment check before the atomic edit.",
+                        path
+                    );
+                const file = identity(child(e.value.expression, "expression"));
+                if (file.kind !== "attachment") issue("metadata requires an attachment.", path);
+                const { field } = e.value;
+                return Type.optional(
+                    field === "name" || field === "type"
+                        ? Type.string({})
+                        : field === "size"
+                          ? Type.double({})
+                          : Type.integer({})
+                );
+            }
             case "length": {
                 const value = identity(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))
@@ -582,7 +600,10 @@ export function analyzeQueryDocument(
                             issue("Authorization grants cannot request attachment bytes.", p);
                         if (!contentType(s.value.expression, type))
                             issue("Content requires an attachment or a literal byte slice.", p);
-                    } else if (options.mode === "entity" || options.mode === "pin") {
+                    } else if (
+                        options.mode === "entity" ||
+                        (options.mode === "pin" && s.value.expression.kind !== "metadata")
+                    ) {
                         const property = selectedProperty(s.value.expression);
                         if (
                             !property ||
@@ -725,7 +746,9 @@ export function analyzeQueryDocument(
         else querySources.delete(value.from.binding);
     }
     if (inputs.size !== fields.length) issue("Duplicate query input name.", ["inputs"]);
-    selections(document.select, new Map(), ["select"]);
+    const root = new Map(actionInputs?.locals);
+    if (actionInputs?.locals) lookupScopes.set(root, actionInputs.locals);
+    selections(document.select, root, ["select"]);
     return { issues, expressionTypes };
 }
 

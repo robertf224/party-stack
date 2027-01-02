@@ -2,6 +2,7 @@ import { makeOntologyBackend, type ActionBinding, type BackendError } from "@par
 import { patternCheck } from "@party-stack/ontology-spec";
 import { schema as s } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { lte, metadata, gte } from "@party-stack/ontology-spec/expression";
 import { userId, type UserId } from "@party-stack/ontology-spec/utils";
 import { collectByteBlob, defaultBlobBufferLimit, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import { decodeGraph } from "@party-stack/ontology-storage/module";
@@ -24,7 +25,12 @@ export const registryOntology = s.ontology({
         publish: s.actionType({
             parameters: {
                 release: digest,
-                graph: s.attachment({ constraint: { size: { min: 1, max: defaultBlobBufferLimit } } }),
+                graph: s.attachment({
+                    checks: [
+                        { test: (v) => gte(metadata(v).size, 1) },
+                        { test: (v) => lte(metadata(v).size, defaultBlobBufferLimit) },
+                    ],
+                }),
             },
             returnType: digest,
         }),

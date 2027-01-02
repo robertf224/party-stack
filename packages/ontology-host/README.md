@@ -707,7 +707,7 @@ cannot revive them. This leaves the child’s storage and any external account
 alone. On upgrade, existing inputs are matched to their live owners once.
 
 A package can supply an implementation after the application ships. Use
-`module` without a build function to describe the imports that package can
+`moduleSignature` to describe the imports that package can
 receive and the ontologies it must export. Supply the signature to `provide`
 directly or as the upstream of a proxy or replica. It stays on the import
 in the release graph. The host resolves that import when a caller opens
@@ -715,7 +715,7 @@ an instance.
 
 ```ts
 const imports = { api: s.egressReference(), version: s.string() };
-const directory = module({ imports, exports: { ontology: Directory } });
+const directory = moduleSignature({ imports, exports: { ontology: Directory } });
 const app = provide(implementOntology(App), { directory });
 
 // On a Connector object or action parameter, declare a typed choice.
@@ -762,7 +762,7 @@ fresh approval. HTTP installers include the same `for` target at review and
 activation.
 
 The same import can accept a separately installed owned ontology. For example,
-`module({ exports: { ontology: Notes } })` accepts either `build(implementOntology(Notes))` or
+`moduleSignature({ exports: { ontology: Notes } })` accepts either `build(implementOntology(Notes))` or
 a packaged `adapter(Notes, ...)` with no additional inputs. Each call to
 `instantiate(lookup(bookRef).provider).ontology` creates a distinct instance. The
 package can compose owned implementations, bundled adapters, proxies,
@@ -782,7 +782,7 @@ can run subscriptions and workflows as their creators. These providers
 cannot take instance inputs. Background work receives no session claims and
 checks the installation chain on each wake.
 
-Use `module({ exports: { directory: s.ontologyReference() } })` when the
+Use `moduleSignature({ exports: { directory: s.ontologyReference() } })` when the
 schema is unknown. The export name `directory` identifies the binding.
 The action selects `instantiate(…).directory`. A reviewed package can supply
 a fixed schema or discover it when an account opens. The installer still checks the
@@ -804,7 +804,7 @@ and select its named outputs. The host verifies the entire signature as a unit.
 For example, if `Customers` and `Orders` have IDs `"customers"` and `"orders"`,
 
 ```ts
-const crm = module({ exports: { customers: Customers, orders: Orders } });
+const crm = moduleSignature({ exports: { customers: Customers, orders: Orders } });
 const office = provide(implementOntology(Office), crm.exports);
 const customerGraph = build({
     exports: { customers: implementOntology(Customers), orders: implementOntology(Orders) },
@@ -833,7 +833,7 @@ covers both path restrictions and revoking a previously opened connection.
 ```ts
 // In the application
 const imports = { api: s.egressReference() };
-const profile = module({ imports, exports: { ontology: Profile } });
+const profile = moduleSignature({ imports, exports: { ontology: Profile } });
 const parameters = { provider: s.moduleReference(profile) };
 // In the action program
 const { ontology: ref } = instantiate(provider, { api: lookup(account).access });
@@ -1115,7 +1115,39 @@ Use `imports: { source: s.ontologyReference(tasks), http: s.egressReference() }`
 destination too. Supply the concrete `egress(...)` once at assembly and
 pass it to the specific implementations or adapters that use it.
 
-For installer forms, `module({ imports, exports, build }).ir` is plain data.
+Declare a shared ontology contract once when different packages can supply
+the same exports. Each implementation can add its own installation inputs.
+For example, a remote CRM adapter needs a destination. The application using
+the CRM asks only for the ontology.
+
+```ts
+import { schema as s } from "@party-stack/ontology-spec";
+import { egress, implementOntology, module, moduleSignature, provide } from "@party-stack/ontology/module";
+import { Contacts, contactsAdapter } from "./contacts.js";
+
+const CRM = moduleSignature({ exports: { crm: Contacts } });
+const local = module(CRM, () => ({ crm: implementOntology(Contacts) }));
+const remote = module(CRM, {
+    imports: { api: s.egressReference() },
+    build: ({ api }) => ({ crm: provide(contactsAdapter, { api }) }),
+});
+
+const ownedCRM = provide(local);
+const hostedCRM = provide(remote, { api: egress("https://crm.example") });
+
+const app = module({
+    imports: { contacts: CRM.exports.crm },
+    build: ({ contacts }) => ({ contacts }),
+});
+const installed = provide(app, { contacts: hostedCRM.crm }); // or ownedCRM.crm
+```
+
+`CRM.signature` and `local.signature` have no imports.
+`remote.signature` includes the grant that its installer must supply.
+Both builders check the returned ontology against the same public declaration.
+A builder may add imports but cannot replace those in the declaration.
+
+For installer forms, `module({ imports, exports, build }).signature` is plain data.
 Both sides take schema types. A named ontology declaration also pins its
 contract. An ID alone lets the installer choose a definition with that ID.
 Object reference fields validate the key type. Authorization and object
@@ -1131,7 +1163,7 @@ const configured = module({
     exports: { source: tasks, reviewer: s.objectReference("User"), limit: s.integer() },
     build: ({ source, reviewer, limit }) => ({ source, reviewer, limit }),
 });
-const form = JSON.parse(JSON.stringify(configured.ir));
+const form = JSON.parse(JSON.stringify(configured.signature));
 checkModuleInputs(form, { source: implementOntology(tasks), reviewer: "pat", limit: 20 });
 ```
 
@@ -1139,7 +1171,7 @@ The same validation runs on assembly. Only top-level resource slots can
 receive authority. A stored reference by itself cannot supply a provider.
 Source packages may omit `exports` to return authoring helpers. A factory's
 code stays on the build machine. For a packaged implementation,
-`releaseInterface(release)` describes the unresolved resources and the
+`releaseSignature(release)` describes the unresolved resources and the
 exported ontology without running the code. Values have already been
 compiled into this release. Bind the remaining providers with `provide`.
 Use named ontology contracts for publishing and keep credentials out of

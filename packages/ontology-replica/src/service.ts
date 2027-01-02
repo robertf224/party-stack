@@ -96,6 +96,8 @@ export interface ReplicaConfiguration {
     readonly ir: OntologyIR;
     /**
      * What to do when the stored cache was written under a different definition contract.
+     * A prediction-only change replays queued actions on open without resetting cached rows
+     * or coverage. An explicit migration still verifies the installed revision.
      * `"error"` (default) fails with `SchemaMismatch`. `"reset"` clears cached data when the
      * replica opens, inside its startup transaction so a failed open rolls it back. It clears
      * only object types whose own contract (properties, primary key, constraints) changed or
@@ -435,6 +437,28 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
           })
         : undefined;
     const blobs = options.blobs;
+    const metadata = (
+        localOnly: boolean
+    ): import("@party-stack/ontology-backend/query").QueryReader["metadata"] =>
+        manager
+            ? (file, settings) =>
+                  manager
+                      .metadata(file.id, {
+                          select: settings?.select,
+                          readThrough: localOnly ? "cache" : "metadata",
+                          meta: { attachment: file },
+                      })
+                      .pipe(
+                          Effect.map((info) => ({
+                              type: info.type,
+                              size: info.size,
+                              name: info.name ?? undefined,
+                              dimensions: info.dimensions ?? undefined,
+                          }))
+                      )
+            : localOnly
+              ? undefined
+              : remoteAttachments?.metadata;
     const contentCache =
         blobs &&
         (yield* Effect.gen(function* () {
@@ -452,6 +476,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             });
             return {
                 blobs,
+                metadata,
                 hold: ({ attachment, range }: ContentRequest) =>
                     RcMap.get(
                         holds,
@@ -635,6 +660,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     ...options,
                     engine,
                     live: options.live !== false,
+                    metadata: metadata(false),
                     attachments,
                     usage: Effect.suspend(() => usage),
                 }).pipe(Effect.provideService(Runtime, runtime))

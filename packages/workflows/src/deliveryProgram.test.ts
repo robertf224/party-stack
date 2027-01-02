@@ -1,7 +1,7 @@
 import { preparePrivateActions, inputPath, recordExpression } from "@party-stack/ontology-spec";
 import { Expression } from "@party-stack/ontology-spec";
 import * as s from "@party-stack/ontology-spec/author";
-import { eq } from "@party-stack/ontology-spec/query";
+import { count, eq, map } from "@party-stack/ontology-spec/query";
 import { expect, test } from "vite-plus/test";
 import { compileWorkflow, analyzeDelivery } from "./compiler.js";
 import { program as build } from "./deliveryProgram.js";
@@ -48,8 +48,8 @@ test("programs close over parameters and prior receipts without capturing unrela
     if (start?.kind !== "applyAction" || hold?.kind !== "waitFor" || batch?.kind !== "snapshot")
         throw new Error("Missing steps.");
     expect(start.parameters({ order: "a", privateNote: "hidden" })).toEqual({ order: "a" });
-    expect(hold.query.inputs?.map((f) => f.name)).toEqual([start.result]);
-    expect(batch.query.inputs).toEqual(hold.query.inputs);
+    expect(hold.query?.inputs?.map((f) => f.name)).toEqual([start.result]);
+    expect(batch.query.inputs).toEqual(hold.query?.inputs);
     expect(batch.key).toBe("box");
     expect(result?.({ [start.result!]: "value" })).toEqual({ reservation: "value" });
 });
@@ -115,11 +115,13 @@ test("sleeps have typed, deterministic deadlines", () => {
         },
     });
     const [first, next] = analyzeDelivery(ontology, program).map((node) => node.request);
-    if (first?.kind !== "sleep" || next?.kind !== "sleep") throw new Error("Expected a sleep");
-    expect(first.deadline({}, 40)).toBe(60);
-    expect(next.deadline({ delay: 30 }, 60)).toBe(90);
+    if (first?.kind !== "waitFor" || !first.clock || next?.kind !== "waitFor" || !next.clock)
+        throw new Error("Expected a sleep");
+    expect(first.clock.resolve({}, 40)).toBe(60);
+    const clock = next.clock;
+    expect(clock.resolve({ delay: 30 }, 60)).toBe(90);
     for (const delay of [-1, 0.1, Number.NaN, Number.MAX_SAFE_INTEGER])
-        expect(() => next.deadline({ delay }, 60)).toThrow(/milliseconds/);
+        expect(() => clock.resolve({ delay }, 60)).toThrow(/milliseconds/);
     expect(() => build({ ontology, parameters: {}, steps: ({ sleep }) => sleep(-1) })).toThrow(
         /milliseconds/
     );
@@ -537,7 +539,7 @@ test("serialized private messages suffice for nested loops, empty branches, join
                 seen.push("reserve:" + String(args.order));
                 values[request.result!] = args.order;
             } else seen.push(String(args.reservation) + ":" + String(args.box));
-        } else if (request.kind === "sleep") seen.push("wait");
+        } else if (request.kind === "waitFor" && !request.query) seen.push("wait");
         else throw new Error("Unexpected request.");
         reply = action.onResult(values);
     }
@@ -565,8 +567,8 @@ test("caseWhen dispatches only the first match and an empty arm discards private
     const select = (order: string) => start({ order, secret: "confidential" }).subscription!;
     const fast = select("fast");
     const wait = actions.get(fast.actionType)!.request;
-    if (wait.kind !== "sleep") throw new Error("Expected a direct delay.");
-    expect(wait.deadline(fast.parameters, 100)).toEqual(105);
+    if (wait.kind !== "waitFor" || !wait.clock) throw new Error("Expected a direct delay.");
+    expect(wait.clock.resolve(fast.parameters, 100)).toEqual(105);
     expect(fast.parameters).toEqual({ order: "fast" });
     const send = select("ship");
     expect(actions.get(send.actionType)!.request.kind).toEqual("applyAction");
@@ -681,6 +683,78 @@ test("concurrency is explicit and only a single action body can opt in", () => {
     expect(programEffects(ontology, make(1, true)).steps.map((s) => s.kind)).toEqual([
         "snapshot",
         "applyAction",
-        "sleep",
+        "waitFor",
     ]);
+});
+
+test("clock and query conditions lower to one wait instruction, including a deadline race", () => {
+    const plan = build({
+        ontology,
+        parameters: { at: s.timestamp(), delay: s.integer() },
+        steps: ({ parameters, sleep, waitFor, query, fail }) => {
+            sleep(parameters.delay);
+            waitFor({ afterMs: parameters.delay });
+            waitFor({ at: parameters.at });
+            const rows = query.from({ p: "Package" }).select(({ p }) => ({ id: p.id }));
+            waitFor(rows, { until: parameters.at, onTimeout: () => fail("Late") });
+        },
+    });
+    expect(plan.receivers.$step0!.request).toEqual(plan.receivers.$step1!.request);
+    const graph = compileWorkflow(ontology, plan);
+    const requests = Object.values(graph.actions).map((a) => a.request.kind);
+    expect(requests).toEqual(["waitFor", "waitFor", "waitFor", "waitFor", "notify"]);
+    expect(() => preparePrivateActions(ontology, graph)).not.toThrow();
+    // Untrusted serialized plans must be checked without relying on builder types.
+    const replaceFirst = (deadline: { at?: Expression; afterMs?: Expression }) =>
+        preparePrivateActions(ontology, {
+            ...graph,
+            actions: {
+                ...graph.actions,
+                waitFor_0: { ...graph.actions.waitFor_0!, request: { kind: "waitFor", ...deadline } },
+            },
+        });
+    expect(() => replaceFirst({})).toThrow(/condition/);
+    expect(() => replaceFirst({ at: inputPath("at"), afterMs: inputPath("delay") })).toThrow(/either/);
+});
+
+test("list expressions, saved rows and aggregate results feed ordinary actions", () => {
+    const plan = build({
+        ontology,
+        parameters: { alternative: s.string() },
+        steps: ({ parameters, query, snapshot, forEach, applyAction }) => {
+            const packages = query.from({ p: "Package" });
+            const first = snapshot(packages.select(({ p }) => ({ id: p.id })).first());
+            const total = snapshot(packages.aggregate(() => ({ items: count() })));
+            const boxes = snapshot(packages.select(({ p }) => ({ id: p.id })));
+            const labels = map({ row: boxes }, ({ row }) => row.id);
+            forEach(labels, (box) => applyAction("ship", { box, reservation: parameters.alternative }));
+            return { first, count: total.items };
+        },
+    });
+    const compiled = compileWorkflow(ontology, plan);
+    const { actions } = preparePrivateActions(ontology, compiled);
+    const loop = actions.get("notify_3")!;
+    const first = loop.onResult({ alternative: "r", $step2: [{ id: "a" }, { id: "b" }] }).subscription!;
+    expect(first.parameters).toMatchObject({ $step3: "a", $step3_index: 0, $step3_rows: ["a", "b"] });
+    const next = actions.get(first.actionType)!.onResult(first.parameters).subscription!;
+    expect(next.parameters).toMatchObject({ $step3: "b", $step3_index: 1 });
+    expect(programEffects(ontology, plan).steps[3]).toMatchObject({
+        kind: "forEach",
+        dependencies: ["$step0", "$step1", "$step2"],
+    });
+});
+
+test("concurrent list iteration uses the same receipt and dependency checks as a query", () => {
+    const plan = build({
+        ontology,
+        parameters: { orders: s.list(s.string()) },
+        steps: ({ parameters, forEach, applyAction }) => {
+            forEach(parameters.orders, (order) => applyAction("reserve", { order }), { concurrency: 4 });
+        },
+    });
+    const [step] = analyzeDelivery(ontology, plan);
+    const batch = step!.request;
+    if (batch.kind !== "applyActions") throw new Error("Expected a batch.");
+    expect(batch.parameters({ orders: ["a", "b"] })).toEqual({ items: [{ order: "a" }, { order: "b" }] });
+    expect(() => preparePrivateActions(ontology, compileWorkflow(ontology, plan))).not.toThrow();
 });

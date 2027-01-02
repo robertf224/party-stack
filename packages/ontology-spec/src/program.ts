@@ -1,4 +1,4 @@
-import { ObjectEdit } from "./ir/generated/builders.js";
+import { Expression, ObjectEdit } from "./ir/generated/builders.js";
 import { lookup as readReference } from "./query/ir.js";
 import {
     caseWhen as selectValue,
@@ -7,6 +7,8 @@ import {
     refOf,
     declarationOf,
     exprIr,
+    single,
+    type ElementOf,
     lower,
     numberInstances,
     projectRecord,
@@ -38,6 +40,22 @@ export function caseWhen(...args: [Branch, ...Branch[]] | [Branch, ...Branch[], 
         edits = [ObjectEdit.if({ condition: lower(branch.when), then: [...branch.then()], else: edits })];
     }
     return edits[0]!;
+}
+
+/** Like map, bind each element of a list. All iterations share one transaction. */
+export function forEach<
+    const Source extends Record<string, Expr<readonly unknown[] | null | undefined, "row", unknown>>,
+>(
+    source: Source,
+    body: (item: { readonly [K in keyof Source]: Ref<ElementOf<Source[K]>> }) => readonly ObjectEdit[]
+): ObjectEdit {
+    const [binding, list] = single(source, "forEach");
+    const item = refOf(Expression.localReference({ name: binding }));
+    return ObjectEdit.forEach({
+        source: list[exprIr],
+        binding,
+        edits: [...body({ [binding]: item } as never)],
+    });
 }
 
 /** Store the subscription proposed by the receiving action in this transaction.

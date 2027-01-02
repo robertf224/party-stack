@@ -113,7 +113,8 @@ export function mapSources(
     ir: OntologyIR,
     definition: TypeDef,
     value: unknown,
-    source?: OntologyReference["source"]
+    source?: OntologyReference["source"],
+    onAttachment?: (file: import("@party-stack/ontology-spec/values").attachment) => void
 ) {
     return walk(ir, definition, value, (type, item) => {
         if (!Predicate.isObject(item)) return item;
@@ -130,10 +131,15 @@ export function mapSources(
                 ...(typeof item.grant === "string" && { grant: item.grant }),
                 ...(source && { source }),
             };
-        if (type.kind === "attachment" && typeof item.id === "string")
-            return source
-                ? { ...item, source }
-                : { id: item.id, ...(typeof item.type === "string" && { type: item.type }) };
+        if (type.kind === "attachment" && typeof item.id === "string") {
+            const file = {
+                id: item.id,
+                ...(typeof item.type === "string" && { type: item.type }),
+                ...(source && { source }),
+            };
+            onAttachment?.(file);
+            return file;
+        }
         if (source && type.kind === "encrypted" && typeof item.ciphertext === "string")
             return { ciphertext: item.ciphertext, source };
         return item;

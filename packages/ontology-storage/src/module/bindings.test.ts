@@ -8,6 +8,7 @@ import {
     decodeGraph,
     encodeGraph,
     module,
+    moduleSignature,
     nodeContract,
 } from "./index.js";
 
@@ -20,8 +21,8 @@ const code = { javascript: "export default () => {}" };
 const unknown = adapter("directory", code);
 
 test("a dynamic module export accepts static or discovered schemas, while an actual empty schema is pinned", () => {
-    const open = module({ exports: { directory: s.ontologyReference() } });
-    const pinned = module({ exports: { ontology: empty } });
+    const open = moduleSignature({ exports: { directory: s.ontologyReference() } });
+    const pinned = moduleSignature({ exports: { ontology: empty } });
     expect(open.exports.directory.target).toBe("directory");
     expect(pinned.exports.ontology.target).toEqual(empty);
     const inputs = module({
@@ -30,7 +31,7 @@ test("a dynamic module export accepts static or discovered schemas, while an act
     });
     const defaults = { open: unknown, pinned: implementOntology(empty), account: adapter(empty, code) };
     expect(provide(inputs, defaults).open).toBeDefined();
-    const ir = JSON.parse(JSON.stringify(inputs.ir));
+    const ir = JSON.parse(JSON.stringify(inputs.signature));
     expect(ir.imports[0]).not.toHaveProperty("contract");
     expect(ir.imports[1].contract).toBe(contractId(empty));
     expect(checkModuleInputs(ir, { ...defaults, open: implementOntology(directory) }).open).toBeDefined();
@@ -65,7 +66,7 @@ test("proxying a discovered schema cannot satisfy an empty static contract", () 
     });
     const consumer = implementOntology(app);
     const requiresEmpty = implementOntology(app, { imports: { directory: empty } });
-    const slot = module({ exports: { directory: s.ontologyReference() } });
+    const slot = moduleSignature({ exports: { directory: s.ontologyReference() } });
     const dynamic = nodeContract(build(unknown)).id;
     expect(dynamic).not.toBe(contractId(empty));
     for (const directory of [
@@ -84,11 +85,13 @@ test("proxying a discovered schema cannot satisfy an empty static contract", () 
 test("optional and required input names agree across provision and instance allocation", () => {
     const imports = { region: s.string(), label: s.optional(s.string()) };
     const app = module({ imports, build: (inputs) => inputs });
-    const selected = module({ imports, exports: { ontology: directory } });
+    const selected = moduleSignature({ imports, exports: { ontology: directory } });
     const one = provide(app, { region: "west" });
     const fixed = adapter(directory, { imports: imports, run: code });
     expect(one).toEqual({ region: "west" });
-    expect(() => checkModuleInputs(app.ir, { label: "Office" })).toThrow(/Missing module input region/);
+    expect(() => checkModuleInputs(app.signature, { label: "Office" })).toThrow(
+        /Missing module input region/
+    );
     const owner = s.ontology({
         id: "locations",
         objectTypes: {

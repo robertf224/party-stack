@@ -44,7 +44,7 @@ export {
     type ModuleType,
     moduleReference,
     type ModuleReference,
-    type ModuleSignature,
+    type TypedModuleSignature,
     type ModuleTargets,
     type ModuleOutput,
     type ActionEdit,
@@ -89,7 +89,7 @@ export {
     type ModuleRequirements,
     type ModuleArguments,
     type ModuleInputs,
-    type ModuleInterface,
+    type ModuleSignature,
     type ModuleField,
     type ModuleNode,
     type NamedPackage,
@@ -114,8 +114,9 @@ export {
 } from "@party-stack/ontology-spec";
 export {
     module,
+    moduleSignature,
     checkModuleInputs,
-    releaseInterface,
+    releaseSignature,
     generateMigration,
     revisionOf,
     compileUpgradePlan,

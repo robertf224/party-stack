@@ -372,6 +372,7 @@ function projectExpression(opts: {
             const right = projectExpression({ ...opts, expression: opts.expression.value.right });
             return left && right ? { kind: opts.expression.kind, value: { left, right } } : undefined;
         }
+        case "metadata":
         case "exists":
             return undefined;
     }
@@ -379,6 +380,7 @@ function projectExpression(opts: {
 
 function projectAssignments(opts: {
     assignments: PropertyAssignment[];
+    lookupScope?: LookupScope;
 
     context: Record<string, unknown> | undefined;
 
@@ -395,6 +397,7 @@ function projectAssignments(opts: {
         if (!propertyName || !allowedProperties.includes(propertyName)) return [];
         const projectedValue = projectExpression({
             expression: assignment.value,
+            lookupScope: opts.lookupScope,
 
             context: opts.context,
 
@@ -414,6 +417,7 @@ function projectEdits(
     opts: {
         context: Record<string, unknown> | undefined;
         ir: OntologyIR;
+        lookupScope?: LookupScope;
         actionType: ActionTypeDef;
         visibleParameters: Set<string>;
         visibleObjectTypes: Set<string>;
@@ -424,6 +428,27 @@ function projectEdits(
     const projected: ObjectEdit[] = [];
     const actionName = opts.actionType.name;
     for (const step of edits) {
+        if (step.kind === "forEach") {
+            const source = projectExpression({
+                ...opts,
+                actionName,
+                expression: step.value.source,
+                projectFixedParameterValues: true,
+            });
+            if (!source) continue;
+            const edits = projectEdits(step.value.edits, {
+                ...opts,
+                lookupScope: bindLookupScope(
+                    opts.ir,
+                    step.value,
+                    opts.actionType.parameters,
+                    opts.lookupScope
+                ),
+            });
+            if (edits.length)
+                projected.push({ kind: "forEach", value: { source, binding: step.value.binding, edits } });
+            continue;
+        }
         if (step.kind === "if") {
             const condition = projectExpression({
                 ...opts,
@@ -687,7 +712,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
                               })
                             : undefined,
                     })),
-                ...(edits.length && { prediction: { kind: "atomic" as const, edits } }),
+                ...((edits.length || prediction) && { prediction: { kind: "atomic" as const, edits } }),
             };
         });
 

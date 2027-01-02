@@ -240,7 +240,7 @@ test("a public action packages private delivery handlers and their result messag
                         },
                         delay: {
                             parameters,
-                            request: { kind: "sleep", milliseconds: q.literal(100) },
+                            request: { kind: "waitFor", afterMs: q.literal(100) },
                             onResult: message("check", ticket),
                         },
                         check: {
@@ -256,7 +256,7 @@ test("a public action packages private delivery handlers and their result messag
                                         }),
                                     ],
                                 },
-                                timeoutMs: 5_000,
+                                afterMs: q.literal(5_000),
                             },
                             onResult: message("archiveTicket", ticket),
                             onTimeout: recordExpression({}),

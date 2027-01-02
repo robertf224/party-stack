@@ -50,10 +50,18 @@ export function analyzeRecord(
     };
 }
 
+/** Resolve a projection's result types and compile the same checked expression.
+ * Private action deliveries and workflow authoring share this validation. */
+export function prepareRecord(ir: OntologyIR, inputs: readonly FieldDef[], expr: RecordExpression) {
+    const { issues, types } = analyzeRecord(ir, inputs, expr);
+    if (issues.length) throw new TypeError("Invalid record expression. " + issues[0]!.message);
+    return { evaluate: compileRecord(expr), types };
+}
+
 /** The deterministic, row-local part of the expression language. Compile once per
  * plan, rejecting even unreachable volatile branches before opening a transaction.
  * Scalar operations and short-circuiting have the same semantics as in queries. */
-export function compileRecord(expression: RecordExpression) {
+export function compileRecord(expression: RecordExpression, attachment = false) {
     const inputs = new Set<string>();
     let remaining = 10_000;
     function compile(e: Expression, depth: number, names: readonly string[] = []): Compute {
@@ -75,9 +83,17 @@ export function compileRecord(expression: RecordExpression) {
                 return () => cloneDefinition(value);
             }
             case "inputReference": {
+                if (attachment) throw new TypeError("Attachment checks require metadata.");
                 const { name } = e.value;
                 inputs.add(name);
                 return (input) => (Object.hasOwn(input, name) ? input[name] : undefined);
+            }
+            case "metadata": {
+                const { expression, field } = e.value;
+                if (!attachment || expression.kind !== "inputReference" || expression.value.name !== "value")
+                    throw new TypeError("Metadata in checks requires the attachment being checked.");
+                inputs.add(field);
+                return (input) => input[field];
             }
             case "getAt": {
                 const read = child(e.value.source);

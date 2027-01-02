@@ -187,19 +187,24 @@ test("a static module export carries its inline implementation but no assembly v
     const directory = await mkdtemp(resolve(import.meta.dirname, "../.test-source-"));
     try {
         const entry = resolve(directory, "entry.ts");
-        const source = [
-            'import {implementOntology,module,provide,egress} from "@party-stack/ontology/module";',
-            'import * as s from "@party-stack/ontology/schema";',
-            'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
-            "const reader=module({imports:{upstream:s.egressReference(),service:s.egressReference(),label:s.string()},build({upstream:service,label}){",
+        const body = [
             "return {reader:provide(implementOntology(contract,{functions:{status:{imports:{service:s.egressReference()},run:async (_,{ egress, env })=>{",
             'const api=await egress.open(env.service);return (await api.fetch("/api/status")).text()',
             "}}}}),{service})};",
-            "}});",
-            'const upstream=egress("https://status.example/api",{handler:{run:async r=>{await r.forward({path:"/api/selected"})}}});',
-            'const service=egress("https://other.example/api",{handler:{run:async r=>{await r.forward({path:"/api/unused"})}}});',
-            'export default provide(reader,{upstream,service,label:"assembly-only"}).reader;',
         ].join("\n");
+        const fixture = (declaration: string) =>
+            [
+                'import {implementOntology,module,moduleSignature,provide,egress} from "@party-stack/ontology/module";',
+                'import * as s from "@party-stack/ontology/schema";',
+                'const contract=s.ontology({id:"reader",functions:{status:s.functionSignature({parameters:{},returnType:s.string()})}});',
+                "const imports={upstream:s.egressReference(),service:s.egressReference(),label:s.string()};",
+                declaration,
+                'const upstream=egress("https://status.example/api",{handler:{run:async r=>{await r.forward({path:"/api/selected"})}}});',
+                'const service=egress("https://other.example/api",{handler:{run:async r=>{await r.forward({path:"/api/unused"})}}});',
+                'export default provide(reader,{upstream,service,label:"assembly-only"}).reader;',
+            ].join("\n");
+        const implementation = `{imports,build({upstream:service,label}){${body}}}`;
+        const source = fixture(`const reader=module(${implementation});`);
         await writeFile(entry, source);
         const graph = await Effect.runPromise(bundleDeployment(entry));
         if (!("nodes" in graph)) throw new Error("Expected a deployment.");
@@ -209,6 +214,13 @@ test("a static module export carries its inline implementation but no assembly v
         // have the same name as the local function's import.
         expect(JSON.stringify(graph)).toContain("/api/selected");
         expect(JSON.stringify(graph)).not.toContain("/api/unused");
+        for (const declaration of [
+            `const signature=moduleSignature({exports:{reader:contract}});const reader=module(signature,${implementation});`,
+            `const signature=moduleSignature({imports,exports:{reader:contract}});const reader=module(signature,({upstream:service,label})=>{${body}});`,
+        ]) {
+            await writeFile(entry, fixture(declaration));
+            expect((await Effect.runPromise(bundleDeployment(entry))).id).toEqual(graph.id);
+        }
         await writeFile(
             entry,
             source

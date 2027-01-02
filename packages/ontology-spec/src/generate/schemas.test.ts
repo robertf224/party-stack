@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatGeneratedFile, projectFormatter } from "../cli/format.js";
+import { mediaTypeCheck } from "../ir/choices.js";
 import { stringChoices, patternCheck } from "../ir/choices.js";
-import { TypeDef as Type, AttachmentContentConstraint, Expression } from "../ir/generated/builders.js";
+import { TypeDef as Type, Expression } from "../ir/generated/builders.js";
 import selfSchema from "../ir/schema.js";
 import { generateOntology } from "./ontology.js";
 import { generateEffectSchemas } from "./schemas.js";
@@ -132,11 +133,7 @@ describe("Effect schema generation", () => {
                         field(
                             "photo",
                             Type.attachment({
-                                constraint: {
-                                    content: AttachmentContentConstraint.image({
-                                        mediaTypes: ["image/png"],
-                                    }),
-                                },
+                                checks: [mediaTypeCheck(["image/png"])],
                             })
                         ),
                         field("note", Type.optional({ type: Type.string({}) })),

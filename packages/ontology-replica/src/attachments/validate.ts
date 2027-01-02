@@ -16,6 +16,6 @@ export const validateAttachmentSource = Effect.fnUntraced(function* (
     source: ByteSource,
     target?: AttachmentTypeDef
 ) {
-    const failure = attachmentConstraintFailure(source, target);
+    const failure = attachmentConstraintFailure(source, target, true);
     if (failure) return yield* invalidAttachment(failure);
 });

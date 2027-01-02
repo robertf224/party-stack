@@ -1,7 +1,12 @@
 import { Expression as IRExpression, type OntologyIR } from "@party-stack/ontology-spec";
-import { resolveQuerySources, selectedProperty, exists, and } from "@party-stack/ontology-spec/query/ir";
+import {
+    queryImpact,
+    resolveQuerySources,
+    selectedProperty,
+    exists,
+    and,
+} from "@party-stack/ontology-spec/query/ir";
 import { fieldValues, filterOperand, isComparison, rebindFilter } from "@party-stack/ontology-storage";
-import { Predicate } from "effect";
 import type { QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
 import type { Filter, Query as Scan } from "@party-stack/ontology-storage";
 
@@ -323,47 +328,17 @@ export function policyDependencies(ir: OntologyIR, objectType: string): readonly
  * affect a different row of T? A second reference, lookup or bounded
  * selection can transfer a grant, so re-evaluate the whole type. */
 export function grantImpact(ir: OntologyIR, objectType: string) {
-    let perKey = true;
-    const occurrences = new Map<string, number>();
-    const known = new Set(ir.objectTypes.map((type) => type.name));
-    const dependencies = new Set<string>([objectType]);
-    function visit(value: unknown): void {
-        if (!Predicate.isObject(value)) return;
-        if ("kind" in value && value.kind === "literal") return;
-        if (
-            ("kind" in value && value.kind === "lookup") ||
-            ("link" in value && Predicate.isString(value.link)) ||
-            ("cardinality" in value && value.cardinality === "one") ||
-            ("page" in value && value.page) ||
-            ("groupBy" in value && value.groupBy)
-        )
-            perKey = false;
-        // A lookup's target is determined by expression typing. Conservatively
-        // include every local type until dependency analysis tracks those types.
-        if ("kind" in value && value.kind === "lookup") for (const type of known) dependencies.add(type);
-        if ("objectType" in value && Predicate.isString(value.objectType) && known.has(value.objectType)) {
-            occurrences.set(value.objectType, (occurrences.get(value.objectType) ?? 0) + 1);
-            dependencies.add(value.objectType);
-        }
-        if ("link" in value && Predicate.isString(value.link))
-            for (const link of ir.linkTypes)
-                if (link.source.name === value.link || link.target.name === value.link) {
-                    dependencies.add(link.source.objectType);
-                    dependencies.add(link.target.objectType);
-                }
-        for (const child of Object.values(value)) {
-            if (Array.isArray(child)) child.forEach(visit);
-            else visit(child);
-        }
-    }
-
     const plans = ir.policy
         ? authorizationPlans(resolveQuerySources(ir, ir.policy.objects), objectType, {})
         : [];
+    let perKey = true;
+    let occurrences = new Map<string, number>();
+    const dependencies = new Set([objectType]);
     for (const plan of plans) {
-        occurrences.clear();
-        visit(plan);
-        if (occurrences.get(objectType) !== 1) perKey = false;
+        const impact = queryImpact(ir, plan);
+        occurrences = impact.occurrences;
+        for (const name of impact.dependencies) dependencies.add(name);
+        if (!impact.perKey || occurrences.get(objectType) !== 1) perKey = false;
     }
     // A change to a parent key can affect only its current children and
     // directly edited rows when this is the sole grant and sole parent read.

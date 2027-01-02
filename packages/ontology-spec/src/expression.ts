@@ -13,6 +13,7 @@ export {
     gte,
     ilike,
     matches,
+    metadata,
     inArray,
     length,
     like,

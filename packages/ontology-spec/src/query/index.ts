@@ -22,6 +22,7 @@ export {
     gte,
     ilike,
     matches,
+    metadata,
     inArray,
     isTypedQuery,
     length,

@@ -20,11 +20,12 @@ import { objectAssembly } from "./objectAssembly.js";
 import { contractId, satisfiesModuleVersion } from "./release.js";
 import type {
     Module,
+    ObjectAssembly,
     ModuleInputs,
     ModuleRequirements,
     ModuleArguments,
-    ModuleInterface,
     ModuleSignature,
+    TypedModuleSignature,
     ModuleTargets,
     RuntimeInputs,
     OntologyIR,
@@ -35,18 +36,22 @@ import type {
 } from "@party-stack/ontology-spec";
 
 type Exports = Readonly<Record<string, unknown>>;
+type Builder<I extends ModuleRequirements, Out = Exports> = (
+    inputs: ModuleInputs<I>,
+    assembly: ObjectAssembly
+) => Out;
 type Factory<I extends ModuleRequirements, E extends ModuleRequirements | undefined, Out extends Exports> = {
     readonly imports?: I;
     /** When given, all exported fields must satisfy this portable contract.
      * A source library can omit it and return authoring helpers. */
     readonly exports?: E;
-    readonly build: (
-        inputs: ModuleInputs<I>,
-        assembly: import("@party-stack/ontology-spec").ObjectAssembly
-    ) => Out &
-        (E extends ModuleRequirements
-            ? ModuleArguments<E> & Record<Exclude<keyof Out, keyof E>, never>
-            : unknown);
+    readonly build: Builder<
+        I,
+        Out &
+            (E extends ModuleRequirements
+                ? ModuleArguments<E> & Record<Exclude<keyof Out, keyof E>, never>
+                : unknown)
+    >;
 };
 // Forwarders preserve the upstream's choice of fixed or discovered schema.
 // The empty IR in a dynamic adapter is never a promise of an empty schema.
@@ -75,7 +80,7 @@ function providerSurface(provider: ModuleProvider) {
     };
 }
 
-function checker(ir: ModuleInterface, side: "imports" | "exports") {
+function checker(ir: ModuleSignature, side: "imports" | "exports") {
     const { bind } = moduleFields(ir, side);
     const label = side === "imports" ? "input" : "output";
     return (bindings: Exports) => {
@@ -151,7 +156,7 @@ function checker(ir: ModuleInterface, side: "imports" | "exports") {
 
 /** Use the exact same checker for a registry install form and an in-process build.
  * It never evaluates a package. Credentials and providers are supplied locally. */
-export function checkModuleInputs(ir: ModuleInterface, inputs: Exports) {
+export function checkModuleInputs(ir: ModuleSignature, inputs: Exports) {
     return checker(ir, "imports")(inputs);
 }
 
@@ -179,65 +184,112 @@ type SingleName<E> = string extends keyof E
     : {
           [K in keyof E]: Exclude<keyof E, K> extends never ? K : never;
       }[keyof E];
-type DeclaredModule<I extends RuntimeInputs, E extends ModuleTargets> = ModuleSignature<I, E> &
-    ([SingleName<E>] extends [never] ? unknown : ModuleSignature<I, E>["exports"][SingleName<E>]);
-// A signature without a build function describes the required package.
-// A module with just one export can also stand in for that projection.
-export function module<const I extends RuntimeInputs = {}, const E extends Outputs = Outputs>(
+type DeclaredModule<I extends RuntimeInputs, E extends ModuleTargets> = TypedModuleSignature<I, E> &
+    ([SingleName<E>] extends [never] ? unknown : TypedModuleSignature<I, E>["exports"][SingleName<E>]);
+/** Declare the public contract once. The same declaration can be used to
+ * implement the module now or select a reviewed package in a later action. */
+export function moduleSignature<const I extends RuntimeInputs = {}, const E extends Outputs = Outputs>(
     definition: Signature<I, E>
 ): DeclaredModule<I, Targets<E>>;
+export function moduleSignature(definition: Signature<RuntimeInputs, Outputs>): unknown {
+    const parameters = definition.imports ?? {};
+    // A dynamic export uses its public name as the routing key. An
+    // explicitly supplied schema carries its own ID and contract.
+    const entries = Object.keys(definition.exports)
+        .sort()
+        .map((output) => {
+            const field = definition.exports[output]!;
+            if (!field || typeof field !== "object") throw new TypeError("Expected an ontology export.");
+            if (!("ir" in field)) return { output, target: field, field };
+            if (field.ir.kind !== "ontologyReference") throw new TypeError("Expected an ontology export.");
+            if (field.target) return { output, target: field.target, field: field.target };
+            return {
+                output,
+                target: output,
+                field: { ...field, ir: Type.ontologyReference({ ontology: output }) },
+            };
+        });
+    const signature = describeModule(
+        parameters,
+        Object.fromEntries(entries.map(({ output, field }) => [output, field]))
+    );
+    moduleOutputs(signature);
+    const outputs = entries.map(({ output, target }) => ({ output, signature, parameters, target }));
+    return immutableDefinition({
+        signature,
+        parameters,
+        exports: Object.fromEntries(outputs.map((entry) => [entry.output, entry])),
+        ...(outputs.length === 1 && outputs[0]),
+    });
+}
+
+type Implement<I extends ModuleRequirements, E extends ModuleTargets, Out extends Exports> = Builder<
+    I,
+    Out & { [K in keyof E]: ModuleProvider } & Record<Exclude<keyof Out, keyof E>, never>
+>;
+
+/** The public imports are supplied by the consumer. An implementation can
+ * also declare installation dependencies, such as an approved destination.
+ * They appear on its installation form without changing the public contract. */
+export function module<
+    const I extends RuntimeInputs,
+    const E extends ModuleTargets,
+    const Out extends Exports,
+>(declaration: TypedModuleSignature<I, E>, build: Implement<NoInfer<I>, NoInfer<E>, Out>): Module<I, Out>;
+export function module<
+    const I extends RuntimeInputs,
+    const E extends ModuleTargets,
+    const Local extends ModuleRequirements,
+    const Out extends Exports,
+>(
+    declaration: TypedModuleSignature<I, E>,
+    implementation: {
+        readonly imports: Local & Record<Extract<keyof Local, keyof I>, never>;
+        readonly build: Implement<NoInfer<I & Local>, NoInfer<E>, Out>;
+    }
+): Module<I & Local, Out>;
 /** Providing inputs constructs a lexical instance. Reusing an export shares that instance. */
 export function module<
     const I extends ModuleRequirements = {},
     const E extends ModuleRequirements | undefined = undefined,
     const Out extends Exports = Exports,
 >(definition: Factory<I, E, Out>): Module<I, Out>;
-export function module<
-    I extends ModuleRequirements,
-    E extends ModuleRequirements | undefined,
-    Out extends Exports,
->(definition: Factory<I, E, Out> | Signature<RuntimeInputs, Outputs>): unknown {
-    if (!definition.build) {
-        const parameters = definition.imports ?? {};
-        // A dynamic export uses its public name as the routing key. An
-        // explicitly supplied schema carries its own ID and contract.
-        const entries = Object.keys(definition.exports)
-            .sort()
-            .map((output) => {
-                const field = definition.exports[output]!;
-                if (!field || typeof field !== "object") throw new TypeError("Expected an ontology export.");
-                if (!("ir" in field)) return { output, target: field, field };
-                if (field.ir.kind !== "ontologyReference")
-                    throw new TypeError("Expected an ontology export.");
-                if (field.target) return { output, target: field.target, field: field.target };
-                return {
-                    output,
-                    target: output,
-                    field: { ...field, ir: Type.ontologyReference({ ontology: output }) },
-                };
-            });
-        const signature = describeModule(
-            parameters,
-            Object.fromEntries(entries.map(({ output, field }) => [output, field]))
-        );
-        moduleOutputs(signature);
-        const outputs = entries.map(({ output, target }) => ({ output, signature, parameters, target }));
-        return immutableDefinition({
-            signature,
-            parameters,
-            exports: Object.fromEntries(outputs.map((entry) => [entry.output, entry])),
-            ...(outputs.length === 1 && outputs[0]),
-        });
+export function module<I extends ModuleRequirements, Local extends ModuleRequirements>(
+    definition:
+        | { readonly imports?: I; readonly exports?: ModuleRequirements; readonly build: Builder<I> }
+        | { readonly parameters: I; readonly signature: ModuleSignature },
+    implementation?: Builder<I> | { readonly imports: Local; readonly build: Builder<I & Local> }
+): unknown {
+    if ("signature" in definition) {
+        if (!implementation) throw new TypeError("A module implementation requires a build function.");
+        const { parameters, signature } = definition;
+        if (typeof implementation === "function")
+            return assembleModule(parameters, signature, implementation);
+        const local = immutableDefinition(implementation.imports);
+        for (const key of Object.keys(local))
+            if (Object.hasOwn(parameters, key))
+                throw new TypeError("Cannot replace a declared import " + key);
+        const imports = immutableDefinition({ ...parameters, ...local });
+        const installed = immutableDefinition({ ...describeModule(imports), exports: signature.exports });
+        return assembleModule(imports, installed, implementation.build);
     }
+    if (!definition.build || implementation)
+        throw new TypeError("Use moduleSignature to declare a module without a builder.");
     const imports = immutableDefinition(definition.imports ?? {});
-    const ir = describeModule(imports, definition.exports);
-    const { build } = definition;
-    const accept = checker(ir, "imports");
-    const finish = ir.exports ? checker(ir, "exports") : undefined;
+    return assembleModule(imports, describeModule(imports, definition.exports), definition.build);
+}
+
+function assembleModule<I extends ModuleRequirements>(
+    imports: ModuleRequirements,
+    signature: ModuleSignature,
+    build: Builder<I>
+) {
+    const accept = checker(signature, "imports");
+    const finish = signature.exports ? checker(signature, "exports") : undefined;
     const assemble = (inputs: Exports = {}) => {
         const objects = objectAssembly();
         const result = objects.finish(build(accept(inputs) as ModuleInputs<I>, objects.scope));
         return immutableDefinition(finish ? finish(result) : result);
     };
-    return Object.freeze({ imports, ir, build: assemble });
+    return Object.freeze({ imports, signature, build: assemble });
 }

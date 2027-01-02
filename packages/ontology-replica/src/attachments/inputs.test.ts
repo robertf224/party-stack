@@ -1,5 +1,7 @@
 import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
 import { Type } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectActionAttachments, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, makeNetworkConnectivity } from "@party-stack/runtime";
@@ -44,7 +46,9 @@ const ir: OntologyIR = {
                 {
                     name: "file",
                     displayName: "File",
-                    type: Type.attachment({ constraint: { size: { max: 8 } } }),
+                    type: Type.attachment({
+                        checks: [{ test: q.lte(q.metadata(q.input("value"), "size"), q.literal(8)) }],
+                    }),
                 },
                 { name: "bundle", displayName: "Bundle", type: Type.reference({ name: "Bundle" }) },
                 {
@@ -152,12 +156,7 @@ test("constraints reject before bytes are staged, including nested attachment ta
                                     displayName: "Files",
                                     type: Type.list({
                                         elementType: Type.attachment({
-                                            constraint: {
-                                                content: {
-                                                    kind: "image",
-                                                    value: { mediaTypes: ["image/png"] },
-                                                },
-                                            },
+                                            checks: [mediaTypeCheck(["image/png"])],
                                         }),
                                     }),
                                 },

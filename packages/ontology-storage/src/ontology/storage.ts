@@ -1,5 +1,4 @@
 import { Context, Effect, Layer } from "effect";
-import { collectObjectAttachments, type BlobStorageService } from "../blobs/index.js";
 import {
     codecError,
     attachmentError,
@@ -11,9 +10,16 @@ import {
 import { executeQuery, type QueryReader } from "../query/execute.js";
 import { Tables, type TablesService, type Transaction } from "../tables.js";
 import { useTransaction } from "../transactionContext.js";
-import { appendObjects, expireObjects, type StoreWrites, type Expiration } from "./batches.js";
+import {
+    appendObjects,
+    checkedAttachments,
+    expireObjects,
+    type StoreWrites,
+    type Expiration,
+} from "./batches.js";
 import { validateField, validateObjectQuery } from "./fields.js";
 import { compiledModel, type ObjectStore, type StorageModel } from "./model.js";
+import type { BlobStorageService } from "../blobs/index.js";
 import type { AggregateQuery, AggregateResult, Field, Index, Key, Query, Row } from "../model.js";
 import type { TransactionState } from "../transactionContext.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -31,6 +37,7 @@ export interface StorageQuery {
     <A>(object: ObjectStore<A>, scan?: Query): Effect.Effect<Row<A>[], OntologyStorageError>;
 }
 export interface ReadStorageTransaction {
+    readonly metadata?: QueryReader<OntologyStorageError>["metadata"];
     readonly projectRows?: QueryReader<OntologyStorageError>["projectRows"];
     readonly semijoin?: QueryReader<OntologyStorageError>["semijoin"];
     readonly get: <A, K extends Key>(
@@ -249,6 +256,19 @@ export function makeOntologyStorage(
             yield* checkQuery(() => validateObjectQuery(compiled.ir, object, { where: query.where }));
             return yield* tx.aggregate!(definition.table, query);
         });
+        const blobs = options?.blobs;
+        const metadata: ReadStorageTransaction["metadata"] =
+            blobs &&
+            ((file) =>
+                blobs.metadataIn(tx, file.id).pipe(
+                    Effect.map((record) => ({
+                        name: record?.name ?? undefined,
+                        type: record?.type,
+                        size: record?.size,
+                        dimensions: record?.dimensions ?? undefined,
+                    })),
+                    Effect.mapError((cause) => attachmentError("attachment.metadata", cause))
+                ));
         function query(
             document: QueryDocument,
             options?: StorageQueryOptions
@@ -268,6 +288,7 @@ export function makeOntologyStorage(
                     ...(options as StorageQueryOptions),
                     error: (failure) => queryError("query", new Error(failure.message, { cause: failure })),
                     reader: {
+                        metadata,
                         ir: compiled.ir,
                         loadSubset: (name, query, columns) =>
                             Effect.gen(function* () {
@@ -324,6 +345,7 @@ export function makeOntologyStorage(
             };
         });
         const api: StorageTransaction = {
+            metadata,
             append: (object, values) =>
                 mutation(Effect.flatMap(binding(object), (b) => appendObjects(b, values))),
             expire: (object, request) =>
@@ -386,9 +408,7 @@ export function makeOntologyStorage(
                         .in(tx)
                         .retain(
                             JSON.stringify(["object", model.namespace, definition.owner, input]),
-                            collectObjectAttachments(compiled.ir, object.name, encoded).map(
-                                (entry) => entry.attachment.id
-                            ),
+                            yield* checkedAttachments(options.blobs, tx, compiled.ir, object.name, encoded),
                             { bytes: false }
                         )
                         .pipe(Effect.mapError((cause) => attachmentError("attachment.retain", cause)));

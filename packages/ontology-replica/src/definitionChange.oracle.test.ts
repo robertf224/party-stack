@@ -2,7 +2,8 @@ import { it } from "@effect/vitest";
 import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { schema as s, Type as IRType, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -781,4 +782,77 @@ it.effect.prop(
     [Releases],
     ([releases]) => upgrades(releases, undefined, true),
     { arbitrary: { runs: 24, size: 12, seed: "upgrade-progress" }, timeout: 60000 }
+);
+
+it.effect("updating only a prediction replays offline intent without a migration or resetting coverage", () =>
+    Effect.gen(function* () {
+        const version = (count?: number) =>
+            s.ontology({
+                objectTypes: {
+                    Item: s.objectType({
+                        primaryKey: "id",
+                        properties: { id: s.string(), count: s.integer() },
+                    }),
+                },
+                actionTypes: ({ createObject }) => ({
+                    add: s.actionType({
+                        parameters: { id: s.string() },
+                        prediction:
+                            count === undefined
+                                ? undefined
+                                : ({ id }) => [createObject("Item", { id, count })],
+                    }),
+                }),
+            });
+        const tables = yield* Memory.make();
+        const backend = yield* ownedFixture({
+            ir: version(),
+            namespace: "source",
+            tables: yield* Memory.make(),
+            mutators: {},
+        });
+        yield* backend.storage.transaction((tx) => tx.put("Item", { id: "B", count: 7 }));
+        let loads = 0;
+        const source = {
+            ...backend,
+            liveQuery: undefined,
+            changes: undefined,
+            execute: (...args: Parameters<typeof backend.execute>) => {
+                loads++;
+                return backend.execute(...args);
+            },
+        };
+        const values = [1, 2, undefined, 4, 2];
+        for (const [index, value] of values.entries()) {
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const ir = version(value);
+                    const r = yield* makeReplica({
+                        ir,
+                        tables,
+                        backend: source,
+                        namespace: "offline",
+                        startSync: false,
+                        execute: (tx, request) =>
+                            executeAction({ ir, tx, request, prediction: true }).pipe(
+                                Effect.map((a) => a.parameters)
+                            ),
+                    });
+                    if (index === 0) {
+                        yield* r.demand({ objectType: "Item" });
+                        yield* r.syncSubset({ objectType: "Item" });
+                        expect(loads).toBeGreaterThan(0);
+                        loads = 0;
+                        yield* r.enqueue({ id: "queued", name: "add", parameters: { id: "A" } });
+                    }
+                    yield* r.syncSubset({ objectType: "Item" }, { resultType: "cached" });
+                    expect((yield* r.pending).map((a) => a.invocation.id)).toEqual(["queued"]);
+                    expect((yield* r.loadSubset("Item")).map((r) => r.value.count).sort()).toEqual(
+                        value === undefined ? [7] : [value, 7]
+                    );
+                })
+            );
+        }
+        expect(loads).toBe(0);
+    })
 );

@@ -150,14 +150,29 @@ const ontology: OntologyIR = {
                                                     kind: "attachment",
                                                 },
                                             },
-                                            constraint: {
-                                                content: {
-                                                    kind: "image",
-                                                    value: {
-                                                        mediaTypes: ["image/png", "image/jpeg"],
+                                            checks: [
+                                                {
+                                                    test: {
+                                                        kind: "in",
+                                                        value: {
+                                                            left: {
+                                                                kind: "metadata",
+                                                                value: {
+                                                                    field: "type",
+                                                                    expression: {
+                                                                        kind: "inputReference",
+                                                                        value: { name: "value" },
+                                                                    },
+                                                                },
+                                                            },
+                                                            right: {
+                                                                kind: "literal",
+                                                                value: { value: ["image/png", "image/jpeg"] },
+                                                            },
+                                                        },
                                                     },
                                                 },
-                                            },
+                                            ],
                                         },
                                     },
                                 },
@@ -375,19 +390,36 @@ const ontology: OntologyIR = {
                             type: {
                                 kind: "attachment",
                                 value: {
-                                    constraint: {
-                                        content: {
-                                            kind: "image",
-                                            value: {
-                                                mediaTypes: [
-                                                    "image/png",
-                                                    "image/jpeg",
-                                                    "image/gif",
-                                                    "image/svg+xml",
-                                                ],
+                                    checks: [
+                                        {
+                                            test: {
+                                                kind: "in",
+                                                value: {
+                                                    left: {
+                                                        kind: "metadata",
+                                                        value: {
+                                                            field: "type",
+                                                            expression: {
+                                                                kind: "inputReference",
+                                                                value: { name: "value" },
+                                                            },
+                                                        },
+                                                    },
+                                                    right: {
+                                                        kind: "literal",
+                                                        value: {
+                                                            value: [
+                                                                "image/png",
+                                                                "image/jpeg",
+                                                                "image/gif",
+                                                                "image/svg+xml",
+                                                            ],
+                                                        },
+                                                    },
+                                                },
                                             },
                                         },
-                                    },
+                                    ],
                                 },
                             },
                         },
@@ -449,14 +481,29 @@ const ontology: OntologyIR = {
                                                     kind: "attachment",
                                                 },
                                             },
-                                            constraint: {
-                                                content: {
-                                                    kind: "image",
-                                                    value: {
-                                                        mediaTypes: ["image/png", "image/jpeg"],
+                                            checks: [
+                                                {
+                                                    test: {
+                                                        kind: "in",
+                                                        value: {
+                                                            left: {
+                                                                kind: "metadata",
+                                                                value: {
+                                                                    field: "type",
+                                                                    expression: {
+                                                                        kind: "inputReference",
+                                                                        value: { name: "value" },
+                                                                    },
+                                                                },
+                                                            },
+                                                            right: {
+                                                                kind: "literal",
+                                                                value: { value: ["image/png", "image/jpeg"] },
+                                                            },
+                                                        },
                                                     },
                                                 },
-                                            },
+                                            ],
                                         },
                                     },
                                 },
@@ -1013,14 +1060,29 @@ const ontology: OntologyIR = {
                                                     kind: "attachment",
                                                 },
                                             },
-                                            constraint: {
-                                                content: {
-                                                    kind: "image",
-                                                    value: {
-                                                        mediaTypes: ["image/png", "image/jpeg"],
+                                            checks: [
+                                                {
+                                                    test: {
+                                                        kind: "in",
+                                                        value: {
+                                                            left: {
+                                                                kind: "metadata",
+                                                                value: {
+                                                                    field: "type",
+                                                                    expression: {
+                                                                        kind: "inputReference",
+                                                                        value: { name: "value" },
+                                                                    },
+                                                                },
+                                                            },
+                                                            right: {
+                                                                kind: "literal",
+                                                                value: { value: ["image/png", "image/jpeg"] },
+                                                            },
+                                                        },
                                                     },
                                                 },
-                                            },
+                                            ],
                                         },
                                     },
                                 },

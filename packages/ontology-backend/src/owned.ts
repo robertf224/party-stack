@@ -2,7 +2,7 @@ export { attachmentReader } from "./attachments.js";
 import { usesActionState } from "@party-stack/ontology-spec";
 import { immutableDefinition, type ModuleRelease } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { patchAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
+import { handleTypes, patchAtPath, userObjectName } from "@party-stack/ontology-spec/utils";
 import {
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
@@ -21,6 +21,9 @@ import {
     indexesForQuery,
 } from "@party-stack/ontology-storage";
 import {
+    collectAttachments as collectParameterAttachments,
+    attachmentCheckFields,
+    attachmentConstraintFailure,
     byteSource,
     digestBytes,
     makeBlobStorage,
@@ -153,6 +156,7 @@ export {
     type OpenEgress,
 } from "./invocation.js";
 export interface OwnedReadTransaction {
+    readonly metadata?: QueryReader["metadata"];
     /** A function may be allowed extra rows for an aggregate. Opening a child
      * still requires the ordinary principal's grant on the source property. */
     readonly referenceRow?: (
@@ -561,6 +565,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             : Effect.fail(fault("object", "InvalidRequest", `Unknown object type ${JSON.stringify(name)}.`));
     };
     const read = (native: ReadStorageTransaction): OwnedReadTransaction => ({
+        metadata: native.metadata
+            ? (...args) => boundary(native.metadata!(...args))
+            : options.attachments?.metadata,
         get: (name, key) => boundary(Effect.flatMap(object(name), (store) => native.get(store, key))),
         loadSubset: (name, query, columns) =>
             boundary(
@@ -1028,6 +1035,18 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }
         return Effect.succeed(previous.receipt);
     };
+    // Avoid walking large parameter trees on actions without file checks.
+    const declarations = new Map(options.ir.types.map((type) => [type.name, type.type]));
+    const checkedFiles = new Map(
+        options.ir.actionTypes.map((action) => [
+            action.name,
+            action.parameters.filter((parameter) =>
+                [...handleTypes(parameter.type, declarations)].some(
+                    (t) => t.kind === "attachment" && t.value.checks?.length
+                )
+            ),
+        ])
+    );
     const authorizeAction = Effect.fnUntraced(function* (
         reader: OwnedReadTransaction,
         invocation: ActionRequest,
@@ -1054,6 +1073,21 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             context: (yield* CurrentExecutionContext) ?? options.context,
             request: authorization ? { ...invocation, parameters: authorization.parameters } : invocation,
         });
+        // Validate the authoritative bytes at each parameter position, even
+        // if a client supplied a different type or an unconstrained upload.
+        for (const parameter of checkedFiles.get(action.name) ?? [])
+            for (const { attachment, target } of collectParameterAttachments(
+                options.ir,
+                parameter.type,
+                parameters[parameter.name]
+            )) {
+                if (!target.checks?.length) continue;
+                if (!reader.metadata)
+                    return yield* fault("applyAction", "NotImplemented", "Metadata unavailable.");
+                const info = yield* reader.metadata(attachment, { select: attachmentCheckFields(target) });
+                const reason = attachmentConstraintFailure(info, target);
+                if (reason) return yield* fault("applyAction", "ValidationFailed", reason);
+            }
         return { parameters, permittedRead };
     });
     const actionResult = Effect.fnUntraced(function* (
@@ -1525,6 +1559,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     : Effect.fail(fault("query", "InvalidRequest", "The query snapshot is closed."))
             );
             const tx: OwnedReadTransaction = {
+                metadata: (...args) =>
+                    Effect.flatMap(
+                        bound,
+                        (reader) =>
+                            reader.metadata?.(...args) ??
+                            Effect.fail(fault("query", "NotImplemented", "Metadata unavailable."))
+                    ),
                 get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
                 loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
                 projectRows: (...args) =>
@@ -2154,7 +2195,12 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                             message: "Attachment not found.",
                             retryable: false,
                         });
-                    return { size: record.size, type: record.type, name: record.name ?? attachment.id };
+                    return {
+                        size: record.size,
+                        type: record.type,
+                        name: record.name ?? undefined,
+                        dimensions: record.dimensions ?? undefined,
+                    };
                 })
             ),
     });

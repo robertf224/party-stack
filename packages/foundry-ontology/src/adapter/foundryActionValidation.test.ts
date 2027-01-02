@@ -190,6 +190,13 @@ describe("validateFoundryActionDraftCriteria", () => {
         });
     });
 
+    it("cannot reject a draft when a redacted alternative might allow submission", async () => {
+        const redacted: Condition = { type: "redacted", redacted: {} };
+        await expect(validate({ "Review required.": or(knownFalse(), redacted) })).resolves.toEqual({
+            certain: false,
+        });
+    });
+
     it("treats a known omitted parameter as a concrete absence", async () => {
         await expect(
             validateFoundryActionDraftCriteria({
@@ -289,6 +296,29 @@ describe("validateFoundryActionDraftCriteria", () => {
 });
 
 describe("getFoundryValidationIssues", () => {
+    it("reports the authority's denial without guessing the hidden rule or copying a passing rule's message", () => {
+        expect(
+            getFoundryValidationIssues({
+                validation: {
+                    result: "INVALID",
+                    submissionCriteria: [
+                        { result: "VALID", configuredFailureMessage: "This check passed." },
+                        { result: "INVALID" },
+                    ],
+                    parameters: {},
+                },
+            })
+        ).toEqual([
+            {
+                message: "Submission failed validation.",
+                code: "custom",
+                category: "custom",
+                source: "submission",
+                messageSource: "standard",
+            },
+        ]);
+    });
+
     it("includes parameter paths when Foundry provides a parameter failure message", () => {
         expect(
             getFoundryValidationIssues({

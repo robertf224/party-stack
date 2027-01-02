@@ -6,14 +6,14 @@ import { Effect, Schema } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
 import { handleFields, type ChangeTarget } from "./handleFields.js";
 import type { OwnedReadTransaction } from "./owned.js";
-import type { ModuleInterface, OntologyIR, OntologyReference } from "@party-stack/ontology-spec";
+import type { ModuleSignature, OntologyIR, OntologyReference } from "@party-stack/ontology-spec";
 
 type Values = Readonly<Record<string, unknown>>;
 type Identity = Pick<OntologyReference, "ontology" | "id">;
 export type InstanceParameters = ReadonlyMap<
     string,
     {
-        readonly inputs: ModuleInterface;
+        readonly inputs: ModuleSignature;
         /** Validate on allocation, on open and when using a retained instance. */
         readonly check?: (values: Values) => Effect.Effect<void, BackendError>;
     }
@@ -34,7 +34,7 @@ const unavailable = () =>
     });
 const storage = (e: unknown) => classifyBackendFailure("storage", e);
 
-function compile(declaration: ModuleInterface) {
+function compile(declaration: ModuleSignature) {
     const { bind } = moduleFields(declaration, "imports");
     const version = moduleFingerprint(declaration);
     function parse(input: unknown) {

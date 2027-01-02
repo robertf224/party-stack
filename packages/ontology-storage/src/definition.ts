@@ -254,7 +254,7 @@ function contractSignature(definition: OntologyIR): string {
             const local = prediction ?? program;
             return {
                 ...contractNode(action),
-                ...(local?.edits.length && { prediction: local }),
+                ...(local && { prediction: local }),
                 parameters: action.parameters.map(contractField),
                 returnType: action.returnType && contractType(action.returnType),
             };

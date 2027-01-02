@@ -16,11 +16,10 @@ test("partial validation defers only unresolved checks and apply rejects before 
                 checks: [
                     {
                         test: ({ from, to }) => lt(from, to),
-                        path: ["to"],
                         code: "Order",
                         message: "End after start.",
                     },
-                    { test: ({ to }) => lte(to, 10), path: ["to"], code: "Late", message: "End by 10." },
+                    { test: ({ to }) => lte(to, 10), code: "Late", message: "End by 10." },
                 ],
             }),
         },
@@ -47,8 +46,8 @@ test("partial validation defers only unresolved checks and apply rejects before 
                 });
                 const parameters = { from: 12, to: 11 };
                 const issues = [
-                    { message: "End after start.", path: ["to"], code: "Order" },
-                    { message: "End by 10.", path: ["to"], code: "Late" },
+                    { message: "End after start.", code: "Order" },
+                    { message: "End by 10.", code: "Late" },
                 ];
                 expect(yield* validate("book", parameters)).toMatchObject({
                     certain: true,

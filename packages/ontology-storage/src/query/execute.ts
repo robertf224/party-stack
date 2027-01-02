@@ -36,6 +36,7 @@ import type {
     Scalar,
 } from "../model.js";
 import type {
+    EffectAttachmentReader,
     Expression,
     FieldDef,
     OntologyIR,
@@ -51,6 +52,8 @@ import type { Uncertain } from "@party-stack/ontology-spec/utils";
 
 export interface QueryReader<E> {
     readonly ir: OntologyIR;
+    /** Read only handles obtained through visible entity properties. */
+    readonly metadata?: EffectAttachmentReader<E>["metadata"];
     readonly untypedSources?: ReadonlySet<string>;
     readonly loadSubset: (
         objectType: string,
@@ -162,6 +165,16 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         Object.fromEntries(Object.entries(options.sources).map(([name, reader]) => [name, reader.ir]));
     const input = options.inputs ?? {},
         context = options.context ?? {};
+    // An id (even with a caller-supplied source path) is not a grant. Only
+    // values bound to a declared source property qualify. getAt enforces access.
+    const files = new WeakMap<
+        object,
+        {
+            reader: QueryReader<E>;
+            attachment: import("@party-stack/ontology-spec/values").attachment;
+            info: import("@party-stack/ontology-spec").AttachmentInfo;
+        }
+    >();
     const rowEntities = new WeakMap<object, QueryEntity>();
     const grants = new Map<string, QueryEntity>();
     // Lookup types of MAP bindings, kept beside the value scope each MAP body or row creates.
@@ -200,6 +213,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                       objectType: object,
                       object: row.value,
                       key: row.key,
+                      onAttachment: (attachment) => files.set(attachment, { reader, attachment, info: {} }),
                   })
                 : row.value;
             rowEntities.set(value, {
@@ -283,6 +297,27 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     } else current = undefined;
                 }
                 return certain(current);
+            }
+            case "metadata": {
+                const result = yield* evaluate(e.value.expression, locals);
+                if (!result.certain || result.value == null) return result;
+                const file = typeof result.value === "object" ? files.get(result.value) : undefined;
+                if (!file)
+                    return yield* fail("Metadata requires a readable attachment property.", "Forbidden");
+                const { field } = e.value;
+                const key = field === "width" || field === "height" ? "dimensions" : field;
+                if (!Object.hasOwn(file.info, key)) {
+                    if (!file.reader.metadata)
+                        return yield* fail("Attachment metadata is unavailable.", "NotImplemented");
+                    const info = yield* file.reader.metadata(file.attachment, { select: [key] });
+                    // Providers often answer a size probe with type and name too.
+                    for (const field of ["name", "type", "size", "dimensions"] as const)
+                        if (field === key || info[field] != null)
+                            Object.assign(file.info, { [field]: info[field] ?? undefined });
+                }
+                return certain(
+                    field === "width" || field === "height" ? file.info.dimensions?.[field] : file.info[field]
+                );
             }
             case "case": {
                 for (const branch of e.value.branches) {
@@ -997,6 +1032,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     return visit(e.value.else);
                 case "not":
                 case "cast":
+                case "metadata":
                 case "length":
                 case "timeBucket":
                     return visit(e.value.expression);

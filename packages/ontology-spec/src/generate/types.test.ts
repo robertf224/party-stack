@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { mediaTypeCheck } from "../ir/choices.js";
 import { stringChoices } from "../ir/choices.js";
-import { TypeDef as Type, AttachmentContentConstraint, Expression } from "../ir/generated/builders.js";
+import { TypeDef as Type, Expression } from "../ir/generated/builders.js";
 import { generateConstants } from "./constants.js";
 import { generateTypeDefinitions, generateTypes } from "./types.js";
 import type { OntologyIR } from "../ir/generated/types.js";
@@ -150,19 +151,13 @@ describe("generateTypes", () => {
                 {
                     name: "Image",
                     type: Type.attachment({
-                        constraint: {
-                            content: AttachmentContentConstraint.image({
-                                mediaTypes: ["image/png", "image/jpeg"],
-                            }),
-                        },
+                        checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
                     }),
                 },
                 {
                     name: "AnyImage",
                     type: Type.attachment({
-                        constraint: {
-                            content: AttachmentContentConstraint.image({}),
-                        },
+                        checks: [mediaTypeCheck()],
                     }),
                 },
             ],

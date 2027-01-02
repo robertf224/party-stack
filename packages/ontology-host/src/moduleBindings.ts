@@ -20,7 +20,7 @@ import {
     type Deployment,
     type Deployments,
 } from "./deployments.js";
-import type { ModuleField, ModuleInterface } from "@party-stack/ontology-spec";
+import type { ModuleField, ModuleSignature } from "@party-stack/ontology-spec";
 
 const denied = () => failure("NotFound", "Ontology installation unavailable.");
 const pin = Schema.Struct({ name: Schema.String, release: Schema.String, generation: Schema.Int });
@@ -30,7 +30,7 @@ interface Import {
     readonly ontology: string;
     readonly name: string;
     readonly target: ModuleField;
-    readonly signature: ModuleInterface;
+    readonly signature: ModuleSignature;
 }
 const unresolved = new WeakMap<ReleaseGraph, Map<string, Import>>();
 function imports(graph: ReleaseGraph) {

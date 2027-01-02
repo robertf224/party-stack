@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import { objectExecutor, BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
 import { Type, type OntologyIR } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -10,9 +12,14 @@ import { resolveActionUploads, resolveFunctionUploads } from "./index.js";
 import type { AttachmentUpload } from "@party-stack/ontology-backend";
 
 const image = Type.attachment({
-    constraint: { size: { min: 3 }, content: { kind: "image", value: { mediaTypes: ["image/jpeg"] } } },
+    checks: [
+        { test: q.gte(q.metadata(q.input("value"), "size"), q.literal(3)) },
+        mediaTypeCheck(["image/jpeg"]),
+    ],
 });
-const document = Type.attachment({ constraint: { size: { max: 4 } } });
+const document = Type.attachment({
+    checks: [{ test: q.lte(q.metadata(q.input("value"), "size"), q.literal(4)) }],
+});
 const ir: OntologyIR = {
     types: [],
     objectTypes: [],

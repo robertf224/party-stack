@@ -1,9 +1,9 @@
 import { Schema } from "effect";
 import { compileSubmission } from "../checks.js";
 import { valueChecks } from "../ir/choices.js";
+import { attachmentMediaTypes } from "../ir/choices.js";
 import { cloneDefinition } from "../ir/clone.js";
 import { nestedEncryptedIssues } from "../ir/encrypted.js";
-import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
 import { valueCheck } from "./checks.js";
 import {
     Encrypted,
@@ -200,17 +200,10 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             case "ontologyReference":
                 return OntologyReference(type.value.ontology);
             case "attachment": {
-                const content = type.value.constraint?.content;
+                const types = attachmentMediaTypes(type.value);
                 return Schema.Struct({
                     id: Schema.String,
-                    type: Schema.optional(
-                        content?.kind === "image"
-                            ? Schema.Literals(
-                                  content.value.mediaTypes ??
-                                      ImageMediaTypeOptions.map((option) => option.value)
-                              )
-                            : Schema.String
-                    ),
+                    type: Schema.optional(types ? Schema.Literals(types) : Schema.String),
                     source: Schema.optional(HandleSource),
                 });
             }

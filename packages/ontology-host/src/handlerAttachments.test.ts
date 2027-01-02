@@ -6,6 +6,7 @@ import {
     type AttachmentReader,
     type ByteSource,
 } from "@party-stack/ontology-spec";
+import { lte, metadata } from "@party-stack/ontology-spec/expression";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { build, guestAction } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
@@ -17,7 +18,7 @@ import type { attachment } from "@party-stack/ontology-spec/values";
 const platform = Platform.layer(MemoryRuntime.layer);
 const string = s.string();
 const write = s.actionType({ parameters: { op: string }, returnType: string });
-const file = s.attachment({ constraint: { size: { max: 10 } } });
+const file = s.attachment({ checks: [{ test: (v) => lte(metadata(v).size, 10) }] });
 const signature = s.functionSignature({ parameters: {}, returnType: string });
 const ir = s.ontology({
     id: "records",

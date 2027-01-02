@@ -263,7 +263,6 @@ it("preserves declared codes and nested paths and redacts unchecked schema diagn
                     test: literal(false),
                     code: "invalidLabel",
                     message: "Choose a shorter label.",
-                    path: ["label"],
                 })
             )
         ),
@@ -282,7 +281,7 @@ it("preserves declared codes and nested paths and redacts unchecked schema diagn
     const issues = schemaValidationIssues(result.failure);
     expect(issues).toEqual([
         {
-            path: ["rows", 0, "label"],
+            path: ["rows", 0],
             code: "invalidLabel",
             message: "Choose a shorter label.",
             messageSource: "configured",

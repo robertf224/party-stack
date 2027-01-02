@@ -278,6 +278,7 @@ export const contentError = (error: unknown) =>
 // A subset can supply several differently filtered result windows. Only the
 // selected rows hold bytes. Replacement acquires before releasing the old scope.
 export interface ContentCache {
+    metadata?: (localOnly: boolean) => import("@party-stack/ontology-backend/query").QueryReader["metadata"];
     blobs: BlobStorageService;
     hold: (request: Request) => Effect.Effect<void, BackendError, Scope.Scope>;
 }

@@ -64,7 +64,7 @@ test("an installation form can inspect the public inputs and supply different se
     // Only the serialized declaration and proposed inputs go to the installer.
     expect(typeof connectModule).toBe("object");
     expectTypeOf(connectModule).not.toBeFunction();
-    const ir = JSON.parse(JSON.stringify(connectModule.ir));
+    const ir = JSON.parse(JSON.stringify(connectModule.signature));
     const input = {
         ...options,
         ...installationInputs,

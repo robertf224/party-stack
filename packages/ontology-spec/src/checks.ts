@@ -8,7 +8,8 @@ export function validateChecks(
     ir: OntologyIR,
     fields: readonly FieldDef[],
     checks: readonly Check[] | undefined,
-    path: (number | string)[]
+    path: (number | string)[],
+    attachment = false
 ): ValidationIssue[] {
     if (!checks?.length) return [];
     const codes = new Set<string>();
@@ -22,7 +23,7 @@ export function validateChecks(
         }
         try {
             const expression = condition(check);
-            compileRecord(expression);
+            compileRecord(expression, attachment);
             const { issues: errors, types } = analyzeRecord(ir, fields, expression);
             for (const { message } of errors) issues.push({ message, path: [...at, "test"] });
             if (!errors.length && types.get("valid")?.kind !== "boolean")
@@ -39,8 +40,8 @@ export function validateChecks(
 
 /** Keep diagnostics independent of the value (including cast failures).
  * Do not evaluate a cross-field predicate against an incomplete form. */
-export function compileCheck(check: Check) {
-    const read = compileRecord(condition(check));
+export function compileCheck(check: Check, attachment = false) {
+    const read = compileRecord(condition(check), attachment);
     const passes = (inputs: Record<string, unknown>) => {
         try {
             return read(inputs).valid === true;
@@ -63,7 +64,6 @@ export function compileSubmission(checks: readonly Check[]) {
                     message: check.message ?? "The action parameters do not satisfy a submission check.",
                     messageSource: check.message ? "configured" : "standard",
                     ...(check.code !== undefined && { code: check.code }),
-                    ...(check.path && { path: check.path }),
                 });
         }
         return issues;
@@ -71,9 +71,5 @@ export function compileSubmission(checks: readonly Check[]) {
 }
 /** A projected signature cannot describe a predicate that reads a private parameter. */
 export function visibleChecks(checks: readonly Check[], names: ReadonlySet<string>): Check[] {
-    return checks.filter(
-        (check) =>
-            (!check.path?.length || names.has(check.path[0]!)) &&
-            [...compileCheck(check).inputs].every((input) => names.has(input))
-    );
+    return checks.filter((check) => [...compileCheck(check).inputs].every((input) => names.has(input)));
 }

@@ -1,6 +1,6 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { getTargetValueType } from "@party-stack/ontology-spec/utils";
-import { attachmentSizeInRange as inRange } from "@party-stack/ontology-storage/blobs";
+import { attachmentConstraintFailure, attachmentCheckFields } from "@party-stack/ontology-storage/blobs";
 import { attachmentByteSource, digestBytes } from "@party-stack/ontology-storage/blobs";
 import { Effect, Fiber } from "effect";
 import { invalidAttachment as invalid, validateAttachmentSource } from "./validate.js";
@@ -72,7 +72,7 @@ export const makeReplicaAttachments = Effect.fnUntraced(function* (options: {
                 catch: () => invalid("Invalid attachment target."),
             });
             if (type && type.kind !== "attachment") return yield* invalid("Target is not an attachment.");
-            const constraint = type?.kind === "attachment" ? type.value.constraint : undefined;
+            const target = type?.kind === "attachment" ? type.value : undefined;
             yield* validateAttachmentSource(source, type?.kind === "attachment" ? type.value : undefined);
             const id = settings?.id ?? crypto.randomUUID();
             const existing = settings?.id
@@ -108,10 +108,15 @@ export const makeReplicaAttachments = Effect.fnUntraced(function* (options: {
                   )
                 : false;
             if (!existing) yield* manager.stage(id, source);
-            if (constraint?.size && source.size === undefined) {
-                const metadata = yield* manager.metadata(id);
-                if (metadata.size === undefined || !inRange(metadata.size, constraint.size))
-                    return yield* invalid("Attachment size is outside the allowed range.");
+            if (target?.checks?.length) {
+                const select = attachmentCheckFields(target).filter(
+                    (k) => k === "dimensions" || source[k] === undefined
+                );
+                if (select.length) {
+                    const metadata = yield* manager.metadata(id, { select });
+                    const failure = attachmentConstraintFailure({ ...source, ...metadata }, target);
+                    if (failure) return yield* invalid(failure);
+                }
             }
             const value: attachment = { id, type: source.type };
             if (!settings?.eager || !options.stage) return { attachment: value };

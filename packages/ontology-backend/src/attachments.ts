@@ -164,7 +164,10 @@ export function actionAttachments(
     owner: Scope.Scope,
     denied: () => BackendError
 ) {
-    const staged = new Map<string, { type: string; size: number }>();
+    const staged = new Map<
+        string,
+        import("@party-stack/ontology-spec").AttachmentInfo & { type: string; size: number }
+    >();
     const reader = attachmentReader(
         storage.attachments,
         owner,
@@ -181,10 +184,10 @@ export function actionAttachments(
         const { type, size, name } = request;
         const stage = storage.stageAttachment(id, readableByteSource(upload, { type, size, name }));
         yield* Effect.flatMap(Effect.forkIn(Scope.provide(stage, owner), owner), Fiber.join);
-        const info = yield* files.metadata({ id }, { select: ["size", "type"] });
+        const info = yield* files.metadata({ id }, { select: ["size", "type", "name", "dimensions"] });
         if (info.size === undefined || info.type !== type || (size !== undefined && info.size !== size))
             return yield* denied();
-        staged.set(id, { type, size: info.size });
+        staged.set(id, { ...info, type, size: info.size });
         return { id, type };
     });
     const retain = Effect.fnUntraced(function* (

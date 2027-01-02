@@ -6,6 +6,8 @@ import {
     Type,
     type OntologyIR,
 } from "@party-stack/ontology-spec";
+import { lte, metadata } from "@party-stack/ontology-spec/expression";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { OntologyStorageError, SchemaMismatch } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -15,7 +17,7 @@ import { build } from "@party-stack/ontology-storage/module";
 import { Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
-import { readObjects, objectDocument } from "./query.js";
+import { queryData, readObjects, objectDocument } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import { BackendError } from "./index.js";
@@ -242,6 +244,64 @@ test("concurrent actions read their transaction state and journal pagination nev
             expect(new Set(ids).size).toBe(12);
             expect(ids).toHaveLength(12);
         }).pipe(Effect.scoped)
+    );
+});
+
+test("attachment checks and query projections share authoritative metadata, including dimensions", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const file = s.attachment({
+                    checks: [{ test: (v) => lte(metadata(v).dimensions.width, 2), message: "Too wide." }],
+                });
+                const definition = s.ontology({
+                    objectTypes: {
+                        Asset: s.objectType({ primaryKey: "id", properties: { id: s.string(), file } }),
+                    },
+                    actionTypes: { upload: s.actionType({ parameters: { id: s.string(), file } }) },
+                });
+                const backend = yield* ownedFixture({
+                    namespace: "metadata",
+                    tables: yield* Memory.make(),
+                    ir: definition,
+                    mutators: { upload: (tx, invocation) => tx.put("Asset", invocation.parameters) },
+                });
+                const upload = (id: string, width: number) =>
+                    backend.applyAction({
+                        id,
+                        name: "upload",
+                        parameters: { id, file: { id, type: "image/gif" } },
+                        attachmentUploads: [
+                            {
+                                attachment: { id },
+                                target: {},
+                                blob: new Blob(
+                                    [new Uint8Array([71, 73, 70, 56, 57, 97, width, 0, 1, 0, 0, 0, 0, 59])],
+                                    { type: "image/gif" }
+                                ),
+                            },
+                        ],
+                    });
+                expect(yield* Effect.result(upload("bad", 9))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { message: "Too wide." },
+                });
+                yield* upload("ok", 2);
+                const expression = q.field("a", "file");
+                const query = {
+                    select: [
+                        q.sub("assets", {
+                            from: { source: { objectType: "Asset" }, binding: "a" },
+                            select: [
+                                q.selectField("width", q.metadata(expression, "width")),
+                                q.selectField("size", q.metadata(expression, "size")),
+                            ],
+                        }),
+                    ],
+                };
+                expect(yield* queryData(backend, query)).toEqual({ assets: [{ width: 2, size: 14 }] });
+            })
+        )
     );
 });
 

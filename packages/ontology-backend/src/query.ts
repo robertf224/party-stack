@@ -957,11 +957,12 @@ export function makeOntologyBackend(
                 ? result.pipe(Effect.flatMap((value) => aggregateSnapshot(query, value)))
                 : Effect.succeed(undefined);
         };
-        return planner.reader(
-            subsetReader(ir, aggregate, (subset, columns, residualRows) =>
+        return planner.reader({
+            ...subsetReader(ir, aggregate, (subset, columns, residualRows) =>
                 read(subset, columns, limits, residualRows)
-            )
-        );
+            ),
+            metadata: provider.attachments?.metadata,
+        });
     };
     const sharedReader = readerFor();
     const planWatch: Watch = (document) => {

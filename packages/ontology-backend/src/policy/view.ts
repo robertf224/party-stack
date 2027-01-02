@@ -199,6 +199,7 @@ export function evaluatePolicyView(
         };
         return {
             ir: visible,
+            metadata: reader.metadata,
             loadSubset: Effect.fnUntraced(function* (type, query = {}) {
                 const grant = prove(type, query);
                 if (grant) return grant.mask(yield* reader.loadSubset(type, query));
@@ -229,7 +230,7 @@ export function evaluatePolicyView(
     return {
         ...properties,
         forSnapshotQuery,
-        reader: { ir, loadSubset } satisfies QueryReader,
+        reader: { ir, loadSubset, metadata: reader.metadata } satisfies QueryReader,
         tx,
         canReadProperty: (entity: QueryEntity, property: string) =>
             readable.get(entity.value)?.has(property) ?? false,

@@ -7,7 +7,7 @@ import { projectOntologyBackend } from "./authorization.js";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 import { errorContext } from "./errorProjection.js";
 
-test("only declared diagnostics whose inputs and paths survive projection are public", () => {
+test("only declared diagnostics whose inputs survive projection are public", () => {
     const ir = s.ontology({
         objectTypes: {},
         actionTypes: {
@@ -23,7 +23,6 @@ test("only declared diagnostics whose inputs and paths survive projection are pu
                         test: ({ n, cap }) => lt(n, cap),
                         code: "Secret",
                         message: "Private cap.",
-                        path: ["n"],
                     },
                     { test: ({ n }) => lt(n, 42), code: "Public", message: "Enter less than 42." },
                     { test: ({ n }) => lt(n, 45), message: "Over quota." },

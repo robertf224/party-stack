@@ -42,7 +42,7 @@ import {
     selectField,
     sub,
 } from "@party-stack/ontology-spec/query/ir";
-import { build, module } from "@party-stack/ontology-storage/module";
+import { build, moduleSignature } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform, RuntimePartition } from "@party-stack/runtime";
 import { workflowActivity, workflow, workflowOntology, workflowRun } from "@party-stack/workflows";
 import { Effect, Scope, Stream } from "effect";
@@ -225,7 +225,7 @@ it.effect(
     "installed automations use their creator's policy and stop at the consumer's generation",
     ({ expect }) =>
         Effect.gen(function* () {
-            const timers = module({ exports: { timers: ontology } });
+            const timers = moduleSignature({ exports: { timers: ontology } });
             const app = s.ontology({
                 id: "team",
                 user: s.string(),
@@ -1147,7 +1147,11 @@ it.effect.each(["active", "revoked", "moved", "restored", "unrelated"] as const)
                         parameters: { id: "alice" },
                     });
                     yield* client.applyAction({ id: "send", name: "send", parameters: {} });
-                    yield* TestClock.adjust(0);
+                    // Restart during the wait. The deadline is relative to the first
+                    // durable claim, which can still be pending when apply returns.
+                    const runs = readObjects(client, listed);
+                    const started = yield* settled(runs, (r) => r.rows[0]?.value.status === "sleeping");
+                    expect(started.rows[0]?.value.status).toBe("sleeping");
                 })
             );
             const resumed = yield* boot(false);

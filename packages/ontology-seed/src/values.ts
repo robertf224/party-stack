@@ -1,3 +1,4 @@
+import { attachmentMediaTypes } from "@party-stack/ontology-spec";
 import { allowedValues, stringPattern, stringOptions } from "@party-stack/ontology-spec";
 import { Temporal } from "temporal-polyfill";
 import { eligibleKeys, patternGenerator, type KeyPlan } from "./keys.js";
@@ -101,15 +102,9 @@ export function valueGenerator({ name, plan, plans, settings, resolve, links }: 
                 return recipe(path, value, override, random, plan.key);
             if (override || value.kind === "attachment") {
                 if (value.kind !== "attachment") return invalid(path, "expected an attachment");
-                const image = value.value.constraint?.content?.value;
-                const mediaType =
-                    override?.mediaType ??
-                    image?.mediaTypes?.[0] ??
-                    (image ? "image/png" : "application/octet-stream");
-                if (
-                    !mediaType.trim() ||
-                    (image?.mediaTypes && !image.mediaTypes.some((allowed) => allowed === mediaType))
-                )
+                const mediaTypes = attachmentMediaTypes(value.value);
+                const mediaType = override?.mediaType ?? mediaTypes?.[0] ?? "application/octet-stream";
+                if (!mediaType.trim() || (mediaTypes && !mediaTypes.some((allowed) => allowed === mediaType)))
                     return invalid(path, "disallowed attachment media type");
                 const prefix = ["seed", seed, ...[name, ...parts].map(encodeURIComponent), ""].join(":");
                 const size = override?.poolSize;

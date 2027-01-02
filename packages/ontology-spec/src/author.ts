@@ -1,11 +1,23 @@
-import { membershipCheck, stringChoices } from "./ir/choices.js";
-import { TypeDef as IRType, AttachmentContentConstraint } from "./ir/generated/builders.js";
+import { mediaTypeCheck, membershipCheck, stringChoices } from "./ir/choices.js";
+import { TypeDef as IRType } from "./ir/generated/builders.js";
 import { moduleReferenceType, referenceTarget } from "./ir/ontologyReference.js";
 import { validate } from "./ir/validate.js";
 import { atomicProgram, createFor, type ObjectParameter, type UserReference } from "./program.js";
-import { exprIr, inputReferences, user as userExpression, type Expr, type Ref } from "./query/typed.js";
+import {
+    compileQuery,
+    exprIr,
+    inputReferences,
+    lower,
+    queryBuilder,
+    user as userExpression,
+    type QueryBuilder,
+    type TypedQuery,
+    type Operand,
+    type Expr,
+    type Ref,
+} from "./query/typed.js";
 import { resolveType } from "./utils/types.js";
-import type { ModuleReference, ModuleSignature } from "./composition.js";
+import type { ModuleReference, TypedModuleSignature } from "./composition.js";
 import type { EgressRequirement } from "./egress.js";
 import type { ObjectEdit } from "./ir/generated/types.js";
 import type {
@@ -48,15 +60,13 @@ const value = <A, Input = A>(ir: TypeDef, children: Value[] = []): Value<A, Inpu
     return { ir, dependencies } as Value<A, Input>;
 };
 
-type Test<Input> = Omit<Check, "test" | "path"> & {
-    path?: readonly string[];
+type Test<Input> = Omit<Check, "test"> & {
     test: ((input: Input) => Expr<boolean, "row">) | Expression;
 };
 type Options<T> = { checks?: readonly Test<Ref<T>>[] };
 function lowerChecks<Input>(checks: readonly Test<Input>[], inputs: Input): Check[] {
-    return checks.map(({ test, path, ...issue }) => ({
+    return checks.map(({ test, ...issue }) => ({
         ...issue,
-        ...(path && { path: [...path] }),
         test: typeof test === "function" ? test(inputs)[exprIr] : test,
     }));
 }
@@ -105,18 +115,21 @@ export const geopoint = (options?: Options<v.geopoint>) =>
     value<v.geopoint>(IRType.geopoint(checked(options)));
 export const subscription = () => value<v.Subscription>(IRType.subscription());
 export const unknown = () => value<unknown>(IRType.unknown());
-export const attachment = (options: AttachmentTypeDef = {}) =>
-    value<v.attachment, v.attachment | Blob>(IRType.attachment(options));
+export const attachment = ({
+    checks,
+    ...options
+}: Omit<AttachmentTypeDef, "checks"> & Options<v.attachment> = {}) =>
+    value<v.attachment, v.attachment | Blob>(IRType.attachment({ ...options, ...checked({ checks }) }));
 export const image = <const M extends ImageMediaType>(mediaTypes: readonly [M, ...M[]]) =>
     value<v.attachment<M>, v.attachment<M> | Blob>(
         IRType.attachment({
-            constraint: { content: AttachmentContentConstraint.image({ mediaTypes: [...mediaTypes] }) },
+            checks: [mediaTypeCheck(mediaTypes)],
         })
     );
 
 /** A release pin is an ordinary, serializable value. The host checks
  * installer approval and generation when allocating and using an instance. */
-export function moduleReference<const M extends ModuleSignature>(signature: M) {
+export function moduleReference<const M extends TypedModuleSignature>(signature: M) {
     type Pin = Pick<ModuleReference, "name" | "release" | "generation">;
     return { ...value<ModuleReference<M>, Pin>(moduleReferenceType()), module: signature };
 }
@@ -413,7 +426,7 @@ export function actionType<
 }: O & {
     parameters: F & Checked<NoInfer<F>, true>;
     program?: Program<Normalized<NoInfer<F>>>;
-    prediction?: Program<Normalized<NoInfer<F>>>;
+    prediction?: false | Program<Normalized<NoInfer<F>>>;
     checks?: readonly (Omit<Test<Inputs<Normalized<NoInfer<F>>>>, "code"> & { code?: Code })[];
 }) {
     const fields = normalize<F>(parameters);
@@ -428,7 +441,9 @@ export function actionType<
             ...(rules && { checks: rules as (Omit<Check, "code"> & { code?: NoInfer<Code> })[] }),
             ...options,
             ...(program && { program: compile(program) }),
-            ...(prediction && { prediction: compile(prediction) }),
+            ...(prediction !== undefined && {
+                prediction: prediction === false ? atomicProgram([]) : compile(prediction),
+            }),
         },
     };
 }
@@ -556,6 +571,59 @@ type Definition<
     actionTypes: Signature<A, true>;
     functions: Signature<F, false>;
 };
+type Grants = TypedQuery<unknown> | Readonly<Record<string, TypedQuery<unknown>>>;
+type Rule = { check: Operand<boolean, "row">; additionalObjects?: Grants };
+type Policy<A extends Calls<ActionOptions>, F extends Calls<FunctionOptions>, G extends Grants = Grants> = {
+    objects: G;
+    actions?: {
+        [N in keyof A]?: (inputs: Inputs<A[N]["fields"]>) => Rule & {
+            bind?: { [K in keyof A[N]["fields"]]?: Operand<A[N]["fields"][K]["Type"], "row"> };
+        };
+    };
+    functions?: { [N in keyof F]?: (inputs: Inputs<F[N]["fields"]>) => Rule };
+};
+
+function compilePolicy(
+    policy: Policy<Calls<ActionOptions>, Calls<FunctionOptions>>,
+    ir: OntologyIR,
+    actions?: Calls<ActionOptions>,
+    functions?: Calls<FunctionOptions>
+): NonNullable<OntologyIR["policy"]> {
+    const grants = (q: Grants) => compileQuery(q, { ir, entityMode: true }).document;
+    const inputs = (name: string, operation?: { fields: Fields }) => {
+        if (!operation) throw new TypeError("Unknown policy operation: " + name);
+        return inputReferences<Record<string, unknown>>(Object.keys(operation.fields), operation.fields);
+    };
+    const condition = ({ check, additionalObjects }: Rule) => ({
+        check: lower(check),
+        ...(additionalObjects && { additionalObjects: grants(additionalObjects) }),
+    });
+    return {
+        objects: grants(policy.objects),
+        ...(policy.actions && {
+            actions: Object.entries(policy.actions).map(([actionType, build]) => {
+                const rule = build!(inputs(actionType, actions?.[actionType]));
+                return {
+                    actionType,
+                    ...condition(rule),
+                    ...(rule.bind && {
+                        bind: Object.entries(rule.bind).map(([parameter, value]) => ({
+                            parameter,
+                            expression: lower(value),
+                        })),
+                    }),
+                };
+            }),
+        }),
+        ...(policy.functions && {
+            functions: Object.entries(policy.functions).map(([name, build]) => ({
+                function: name,
+                ...condition(build!(inputs(name, functions?.[name]))),
+            })),
+        }),
+    };
+}
+
 export function ontology<
     const Id extends string = string,
     const T extends Types = {},
@@ -566,6 +634,7 @@ export function ontology<
     C extends Record<string, unknown> = Record<never, never>,
     U extends Account = never,
     const P extends OntologyIR["policy"] = undefined,
+    const G extends Grants = never,
 >(options: {
     /** Stable identity of this logical ontology across revisions and deployments. */
     id?: Id;
@@ -577,11 +646,18 @@ export function ontology<
     /** The authenticated caller's stable id or object reference. */
     user?: U;
     context?: Omit<ContextDef, "type"> & { type: Value<C, unknown> };
-    policy?: P;
+    policy?:
+        | P
+        | ((scope: {
+              query: QueryBuilder<
+                  Extract<Definition<B, A, F, L, Caller<C, U["Type"]>, undefined>, OntologyDefinition>
+              >;
+              user: CallerExpression<B, U>;
+          }) => Policy<A, F, G>);
     displayName?: string;
     description?: string;
 }): TypedOntology<
-    Definition<B, A, F, L, Caller<C, U["Type"]>, P>,
+    Definition<B, A, F, L, Caller<C, U["Type"]>, [G] extends [never] ? P : NonNullable<OntologyIR["policy"]>>,
     { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
     Id,
     L
@@ -594,6 +670,7 @@ export function ontology<
         linkTypes: links,
         context,
         user,
+        policy,
         ...metadata
     } = options;
     const dependencies: Dependency[] = [];
@@ -652,6 +729,20 @@ export function ontology<
         dependencies.push(...context.type.dependencies);
         definition.context = { ...context, type: context.type.ir };
     }
+    if (typeof policy === "function") {
+        const rules = policy({
+            query: queryBuilder<
+                Extract<Definition<B, A, F, L, Caller<C, U["Type"]>, undefined>, OntologyDefinition>
+            >(),
+            user: scope.user,
+        });
+        definition.policy = compilePolicy(
+            rules as Policy<Calls<ActionOptions>, Calls<FunctionOptions>>,
+            definition,
+            actions,
+            functions
+        );
+    } else if (policy) definition.policy = policy;
     const byName = new Map(definition.objectTypes.map((obj) => [obj.name, obj]));
     for (const dep of dependencies) {
         if (!("object" in dep)) {
@@ -679,7 +770,14 @@ export function ontology<
     const checked = validate(definition);
     if (checked.kind === "err") throw new TypeError(checked.value.map((i) => i.message).join("\n"));
     return definition as TypedOntology<
-        Definition<B, A, F, L, Caller<C, U["Type"]>, P>,
+        Definition<
+            B,
+            A,
+            F,
+            L,
+            Caller<C, U["Type"]>,
+            [G] extends [never] ? P : NonNullable<OntologyIR["policy"]>
+        >,
         { [K in keyof T]: Referred<T[K], "Type", Id, K & string> },
         Id,
         L

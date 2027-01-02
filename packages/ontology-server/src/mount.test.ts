@@ -13,7 +13,7 @@ import {
     schema as s,
 } from "@party-stack/ontology-spec";
 import { eq, literal, user } from "@party-stack/ontology-spec/query/ir";
-import { build, module } from "@party-stack/ontology-storage/module";
+import { build, moduleSignature } from "@party-stack/ontology-storage/module";
 import { MemoryRuntime, Platform } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -137,7 +137,9 @@ test("a remote install pins the reviewed consumer and slot, and never accepts a 
                 },
             });
             const parent = build(
-                provide(implementOntology(app), { directory: module({ exports: { ontology: provider } }) })
+                provide(implementOntology(app), {
+                    directory: moduleSignature({ exports: { ontology: provider } }),
+                })
             );
             const token = login("admin");
             for (const name of ["first", "second"])

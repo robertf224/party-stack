@@ -11,7 +11,7 @@ import {
     provide,
     type EgressInput,
     type Expression,
-    type ModuleInterface,
+    type ModuleSignature,
 } from "@party-stack/ontology-spec";
 import { createOntology, instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { literal } from "@party-stack/ontology-spec/query/ir";
@@ -19,6 +19,7 @@ import { moduleInput } from "@party-stack/ontology-spec/utils";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import {
     module as mod,
+    moduleSignature,
     checkModuleInputs,
     build,
     buildModule,
@@ -27,7 +28,7 @@ import {
     lockfile,
     instanceParameters,
     verifyGraph,
-    releaseInterface,
+    releaseSignature,
     decodeRelease,
     encodeRelease,
 } from "./index.js";
@@ -74,8 +75,8 @@ const inputs = {
 test("a module's plain IR can drive an installer without a factory or its implementation", () => {
     expect(typeof definition).toBe("object");
     expectTypeOf(definition).not.toBeFunction();
-    const copy = JSON.parse(JSON.stringify(definition.ir)) as ModuleInterface;
-    expect(copy).toEqual(definition.ir);
+    const copy = JSON.parse(JSON.stringify(definition.signature)) as ModuleSignature;
+    expect(copy).toEqual(definition.signature);
     expect(copy.imports.map((f) => f.type.kind)).toEqual([
         "ontologyReference",
         "egressReference",
@@ -129,7 +130,7 @@ test("installation policies reference canonical IR without becoming ontology pro
             return { check: use ?? manage };
         },
     });
-    const form = JSON.parse(JSON.stringify(library.ir)) as ModuleInterface;
+    const form = JSON.parse(JSON.stringify(library.signature)) as ModuleSignature;
     const names = form.types.map((type) => type.name);
     expect(new Set(names).size).toBe(names.length);
     expect(names).toContain("Expression");
@@ -177,7 +178,7 @@ test("an ingress import cannot confer delegation or cross the network boundary",
         imports: { site: s.ingressAuthorityReference() },
         build: ({ site }) => ({ route: ingress(site) }),
     });
-    const ir = JSON.parse(JSON.stringify(use.ir));
+    const ir = JSON.parse(JSON.stringify(use.signature));
     expect(ir.imports[0].type).toEqual({ kind: "ingressReference" });
     expect(checkModuleInputs(ir, { site: editor }).site).toEqual(ingress(editor));
     expect(provide(use, { site: editor }).route).not.toHaveProperty("delegation");
@@ -193,23 +194,101 @@ test("an ingress import cannot confer delegation or cross the network boundary",
     // @ts-expect-error An inbound listener is not a destination.
     expect(() => egressAuthority(page)).toThrow();
     expect(() => checkModuleInputs(ir, { site: egress("https://web.example") })).toThrow(/ingress/);
-    expect(() => checkModuleInputs(issuer.ir, { site: egressAuthority("https://web.example") })).toThrow(
-        /ingress/
-    );
+    expect(() =>
+        checkModuleInputs(issuer.signature, { site: egressAuthority("https://web.example") })
+    ).toThrow(/ingress/);
     expect(() => ingressAuthority("https://web.example/team", { pathPrefix: "/teammate" })).toThrow();
     expect(() => ingressAuthority("http://web.example/team")).toThrow(/HTTPS/);
     expect(() => ingressAuthority("https://web.example", { countries: [] })).toThrow();
 });
 
+test("one public signature supports owned and external implementations with different installation inputs", () => {
+    const connector = moduleSignature({ exports: { crm: accounts } });
+    const local = mod(connector, () => ({ crm: directory }));
+    const api = { api: s.egressReference() };
+    const hosted = mod(connector, {
+        imports: api,
+        build: ({ api: destination }) => {
+            expectTypeOf(destination).toEqualTypeOf<EgressInput>();
+            const remote = adapter(accounts, {
+                imports: api,
+                run: { javascript: "export default () => {}" },
+            });
+            return { crm: provide(remote, { api: destination }) };
+        },
+    });
+    expect(local.signature).toBe(connector.signature);
+    expect(local.signature.imports).toEqual([]);
+    expect(provide(local).crm).toBe(directory);
+    expect(hosted.signature.exports).toEqual(connector.signature.exports);
+    const form = JSON.parse(JSON.stringify(hosted.signature)) as ModuleSignature;
+    expect(form.imports.map(({ name }) => name)).toEqual(["api"]);
+    const config = { api: inputs.model };
+    expect(checkModuleInputs(form, config)).toEqual(config);
+    expect(() => checkModuleInputs(form, {})).toThrow(/Missing module input api/);
+    // The application binds either implementation through the same public
+    // slot. An unconfigured adapter cannot leak its own requirements to it.
+    const app = mod({
+        imports: { contacts: connector.exports.crm },
+        build: ({ contacts }) => ({ contacts }),
+    });
+    expect(provide(app, { contacts: provide(local).crm }).contacts).toBe(directory);
+    const remote = provide(hosted, config).crm;
+    expect(provide(app, { contacts: remote }).contacts).toBe(remote);
+    const graph = build(remote);
+    expect(graph.nodes[graph.root]?.egress?.api).toEqual(inputs.model);
+    const unconfigured = adapter(accounts, { imports: api, run: { javascript: "export default () => {}" } });
+    expect(() => provide(app, { contacts: unconfigured })).toThrow(/Incompatible module inputs/);
+
+    const incompatible = mod(connector, () => ({ crm: implementOntology(s.ontology({ id: "directory" })) }));
+    expect(() => provide(incompatible)).toThrow(/Incompatible module output/);
+    // @ts-expect-error Only moduleSignature declares a contract without an implementation.
+    expect(() => mod({ exports: { crm: accounts } })).toThrow(/moduleSignature/);
+    // @ts-expect-error The implementation cannot omit the required export.
+    const missing = mod(connector, () => ({}));
+    expect(() => provide(missing)).toThrow(/Missing module output crm/);
+    // @ts-expect-error Extra resources aren't public.
+    const extra = mod(connector, () => ({ crm: directory, hidden: inputs.model }));
+    expect(() => provide(extra)).toThrow(/Unknown module output hidden/);
+    // @ts-expect-error Only the hosted implementation requires an installation grant.
+    expect(() => provide(hosted)).toThrow(/Missing module input api/);
+    // @ts-expect-error The owned implementation takes no inputs.
+    expect(() => provide(local, config)).toThrow(/Unknown module input api/);
+});
+
+test("an implementation can add installation requirements without overriding declared inputs", () => {
+    const declaration = moduleSignature({
+        imports: { enabled: s.boolean() },
+        exports: { directory: accounts },
+    });
+    const library = mod(declaration, {
+        imports: { retries: s.integer() },
+        build({ enabled, retries }) {
+            expectTypeOf(enabled).toEqualTypeOf<boolean>();
+            expectTypeOf(retries).toEqualTypeOf<number>();
+            expect({ enabled, retries }).toEqual({ enabled: true, retries: 3 });
+            return { directory };
+        },
+    });
+    expect(provide(library, { enabled: true, retries: 3 }).directory).toBe(directory);
+    expect(() =>
+        mod(declaration, {
+            // @ts-expect-error An implementation cannot replace an existing import.
+            imports: { enabled: s.string() },
+            build: () => ({ directory }),
+        })
+    ).toThrow(/replace a declared import/);
+});
+
 test("runtime instance signatures cannot manufacture authority from a use handle", () => {
     expect(() =>
         // @ts-expect-error Only installation inputs can receive an issuer.
-        mod({ imports: { api: s.egressAuthorityReference() }, exports: { directory: accounts } })
+        moduleSignature({ imports: { api: s.egressAuthorityReference() }, exports: { directory: accounts } })
     ).toThrow(/installation/);
 });
 
 test("reject incompatible values, resources and forged installation descriptors", () => {
-    const copy = JSON.parse(JSON.stringify(definition.ir)) as ModuleInterface;
+    const copy = JSON.parse(JSON.stringify(definition.signature)) as ModuleSignature;
     for (const patch of [
         { enabled: 0 },
         { retries: 0.4 },
@@ -320,7 +399,7 @@ test("a registry can inspect and install a published implementation with no acce
     );
     const { bindings, ...code } = module;
     const release = decodeRelease(encodeRelease(buildModule(code)));
-    const shape = releaseInterface(release);
+    const shape = releaseSignature(release);
     expect(shape.imports.map(({ name, type }) => [name, type.kind])).toEqual([
         ["clock", "egressReference"],
         ["directory", "ontologyReference"],
@@ -337,7 +416,7 @@ test("a registry can inspect and install a published implementation with no acce
         room: implementOntology(s.ontology({ id: "room" })),
         profile: egressAuthority("https://people.example"),
     };
-    const plain = JSON.parse(JSON.stringify(shape)) as ModuleInterface;
+    const plain = JSON.parse(JSON.stringify(shape)) as ModuleSignature;
     expect(checkModuleInputs(plain, providers).directory).toBe(directory);
     expect(() =>
         checkModuleInputs(plain, { ...providers, profile: egress("https://people.example") })
@@ -360,7 +439,7 @@ test("snapshot values before validating them and preserve shared resources", () 
             },
         },
     };
-    const checked = checkModuleInputs(definition.ir, input);
+    const checked = checkModuleInputs(definition.signature, input);
     expect(checked.administrator).toEqual({ group: 0, role: "author" });
     expect(i).toBe(1);
     const share = mod({
@@ -374,7 +453,7 @@ test("snapshot values before validating them and preserve shared resources", () 
 
 test("module imports can be filled by a package or deferred until an action chooses a reviewed release", () => {
     const args = { api: s.egressReference(), deployment: s.string() };
-    const source = mod({ imports: args, exports: { ontology: accounts } });
+    const source = moduleSignature({ imports: args, exports: { ontology: accounts } });
     // @ts-expect-error A signature is not an implementation you can deploy.
     expect(() => build(source)).toThrow(/requires a provider/);
     const selection = moduleReference(source);
@@ -427,7 +506,7 @@ test("module imports can be filled by a package or deferred until an action choo
             return { app: provide(implementOntology(app), { directory }) };
         },
     });
-    expect(catalog.ir.imports[0]?.module).toEqual(source.signature);
+    expect(catalog.signature.imports[0]?.module).toEqual(source.signature);
     const graph = decodeGraph(encodeGraph(build(provide(catalog, { directory: source }).app)));
     expect(Object.keys(graph.nodes)).toEqual([graph.root]);
     expect(graph.nodes[graph.root]?.imports.directory?.module).toEqual(source.signature);
@@ -451,7 +530,7 @@ test("module imports can be filled by a package or deferred until an action choo
 });
 
 test("late module imports must be reached through an authorized reference and cannot change the reviewed signature", () => {
-    const provider = mod({ exports: { ontology: accounts } });
+    const provider = moduleSignature({ exports: { ontology: accounts } });
     const service = implementOntology(s.ontology({ id: "fixed" }), { imports: { directory: accounts } });
     expect(() => build(provide(service, { directory: provider }))).toThrow(/below a reference/);
 
@@ -466,11 +545,11 @@ test("late module imports must be reached through an authorized reference and ca
             },
         })
     );
-    const narrow = mod({
+    const narrow = moduleSignature({
         imports: { api: s.egressReference() },
         exports: { ontology: accounts },
     });
-    const extended = mod({
+    const extended = moduleSignature({
         imports: { api: s.egressReference(), edition: s.string() },
         exports: { ontology: accounts },
     });
@@ -478,7 +557,7 @@ test("late module imports must be reached through an authorized reference and ca
         provide(app, { directory: provide(proxy(accounts), { upstream }) });
     const reviewed = build(release(narrow));
     expect(() => build(release(extended), { lock: lockfile(reviewed) })).toThrow(/lock/i);
-    const mismatched = mod({ exports: { ontology: s.ontology({ id: "directory" }) } });
+    const mismatched = moduleSignature({ exports: { ontology: s.ontology({ id: "directory" }) } });
     expect(() =>
         build(provide(app, { directory: { ...provider, signature: mismatched.signature } }))
     ).toThrow(/Incompatible/);
@@ -488,8 +567,8 @@ test("one signature supplies typed named outputs and retains their identities wh
     const imports = { api: s.egressReference() };
     const order = s.ontology({ id: "orders" });
     const customer = s.ontology({ id: "customers" });
-    const crm = mod({ imports, exports: { orders: order, customers: customer } });
-    const reordered = mod({ imports, exports: { customers: customer, orders: order } });
+    const crm = moduleSignature({ imports, exports: { orders: order, customers: customer } });
+    const reordered = moduleSignature({ imports, exports: { customers: customer, orders: order } });
     expect(crm.signature).toEqual(reordered.signature);
     expectTypeOf(crm.exports.customers.output).toEqualTypeOf<"customers">();
     expectTypeOf(crm.exports.orders.target.id).toEqualTypeOf<"orders">();
@@ -536,7 +615,7 @@ test("one signature supplies typed named outputs and retains their identities wh
     expect(() => build(provide(consumer, { customers: crm, orders: crm.exports.orders }))).toThrow(
         /Select a named module export/
     );
-    const renamed = mod({ imports, exports: { history: order, people: customer } });
+    const renamed = moduleSignature({ imports, exports: { history: order, people: customer } });
     const library = mod({
         imports: { purchases: renamed.exports.history, contacts: renamed.exports.people },
         build: ({ purchases, contacts }) => ({
@@ -569,8 +648,10 @@ test("one signature supplies typed named outputs and retains their identities wh
     expect(() => alter("orders")).toThrow(/Incompatible module export/);
     expect(() => alter("unknown")).toThrow(/Incompatible module export/);
     expect(() => alter()).toThrow(/select a named export/);
-    expect(() => mod({ exports: {} })).toThrow(/at least one/);
+    expect(() => moduleSignature({ exports: {} })).toThrow(/at least one/);
     // @ts-expect-error A string is neither a contract nor a dynamic reference.
-    expect(() => mod({ exports: { orders: "orders" } })).toThrow(/ontology export/);
-    expect(() => mod({ exports: { left: order, orders: s.ontologyReference() } })).toThrow(/distinct/);
+    expect(() => moduleSignature({ exports: { orders: "orders" } })).toThrow(/ontology export/);
+    expect(() => moduleSignature({ exports: { left: order, orders: s.ontologyReference() } })).toThrow(
+        /distinct/
+    );
 });

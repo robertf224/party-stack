@@ -4,7 +4,8 @@ import {
     BackendError,
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
-import { Type, AttachmentContentConstraint, type OntologyIR } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR } from "@party-stack/ontology-spec";
 import { byteChunks, collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -25,9 +26,7 @@ const ir: OntologyIR = {
                     displayName: "Files",
                     type: Type.list({
                         elementType: Type.attachment({
-                            constraint: {
-                                content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
-                            },
+                            checks: [mediaTypeCheck(["image/png"])],
                         }),
                     }),
                 },
@@ -93,7 +92,7 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
                 const sizes = [];
                 const targets = [];
                 for (const { blob, target } of uploads ?? []) {
-                    targets.push(target?.constraint?.content?.kind);
+                    targets.push(target?.checks?.[0]?.test.kind);
                     const source = {
                         type: "image/png",
                         stream: byteChunks(blob).pipe(Stream.tap(() => Deferred.succeed(first, undefined))),
@@ -338,7 +337,7 @@ test("a stateless function receives multiple uploads in one multipart request wi
                     }))
                 );
                 expect(result).toBe("1,2");
-                expect(executed).toHaveBeenCalledExactlyOnceWith(["image", "image"]);
+                expect(executed).toHaveBeenCalledExactlyOnceWith(["in", "in"]);
                 expect(stage).not.toHaveBeenCalled();
                 expect(calls.filter((type) => type.startsWith("multipart/form-data"))).toHaveLength(1);
             })

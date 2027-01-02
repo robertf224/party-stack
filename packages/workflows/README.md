@@ -37,7 +37,24 @@ const activity = jobs.activity(app);
 
 Package `app` with the ordinary module builder. The workflow callback runs at build time. For the example above, the compiler produces two private actions. The start expression subscribes to a one-minute delay with `id` as an input. The delay's receipt selects the second action, which submits `remind({ id })`. Its receipt finishes the run. The start receipt is available immediately after acceptance.
 
-The workflows package owns the control flow, the `WorkflowRun` schema, the actions that record progress, and the activity query. The host delivers one private request at a time. It evaluates a checked expression against the request's inputs and reply, then commits the selected subscription or terminal result. It never loads this package to resume a run. The release contains no instruction pointer, branch table, or loop operator.
+The workflows package owns the control flow, the `WorkflowRun` schema, the actions that record progress, and the activity query. The host delivers one private request at a time. It evaluates a checked expression against the request's inputs and reply, then commits the selected subscription or terminal result. It never loads this package to resume a run. An index and a list can be ordinary private inputs. The delivery service has no workflow instruction pointer, branch table or iteration logic.
+
+## Waiting and reading
+
+`sleep(ms)` builds `waitFor({ afterMs: ms })` and `sleepUntil(instant)` builds `waitFor({ at: instant })`. A query can race the same clock. Use `timeoutMs` for elapsed time or `until` for an absolute deadline. A restart preserves the original start of the wait. If time runs out the run fails with `Timeout` unless you supply an `onTimeout` branch.
+
+`snapshot` reads an authorized query once. Select the fields to save in the continuation. A projection returns a list, `first()` can return no row, and an ungrouped aggregate produces one result. A plain TypeScript `const` binds an expression at build time. A request like `snapshot` or `applyAction` checkpoints its result.
+
+```ts
+const packages = query.from({ p: "Package" });
+const total = snapshot(packages.aggregate(() => ({ items: count() })));
+const boxes = snapshot(packages.select(({ p }) => ({ id: p.id })));
+const labels = map({ box: boxes }, ({ box }) => box.id);
+forEach(labels, (box) => applyAction("ship", { box }));
+return { itemsAtStart: total.items, shipped: length(boxes) };
+```
+
+Each snapshot is independent. The two counts can differ if the set of packages changes between reads.
 
 ## Decisions and iteration
 
@@ -62,7 +79,9 @@ Inspect `programEffects(ir, plan)` for dependencies, possible effects and declar
 failure codes across every branch. `fail("Closed")` stops the current continuation.
 A transport error remains distinct from an explicit program rejection.
 
-`forEach` reads one authorized snapshot. The compiler turns the loop into ordinary messages containing the selected rows, an index, and the values needed by later operations. After an item, a `CASE` expression compares the next index with the list length. It passes the next row to the body or continues after the loop. An empty snapshot goes straight to the continuation. Select only the columns you need and bound large queries, since the open loop carries its rows through every delivery.
+`forEach` can iterate a list expression directly or take one keyed snapshot of a query. The compiler turns the loop into ordinary messages containing the selected rows, an index, and the values needed by later operations. After an item, a `CASE` expression compares the next index with the list length. It passes the next row to the body or continues after the loop. An empty snapshot goes straight to the continuation. Select only the columns you need and bound large queries, since the open loop carries its rows through every delivery.
+
+For independent multi-step work, start a child workflow action for each job. The start receipt means the child was accepted. Use a single `waitFor` query over your jobs to choose when the parent can continue. The [child workflow example](../ontology-host/src/workflow-children.test.ts) creates the jobs in one transaction, starts three children, then waits for the batch to have no unfinished jobs. It fails on timeout. Each child retains its own subscription and history.
 
 ## Ownership and recovery
 

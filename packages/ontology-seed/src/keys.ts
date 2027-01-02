@@ -127,7 +127,7 @@ export function keyGenerator(
         return invalid(path, "expected a string or integer primary key");
     const members = allowedValues(type);
     const pattern = type.kind === "string" ? stringPattern(type.value) : undefined;
-    const checks = type.value.checks?.map(compileCheck);
+    const checks = type.value.checks?.map((check) => compileCheck(check));
     if (keys) {
         if (keys.length !== count || new Set(keys).size !== count)
             return invalid(path, "expected exactly one distinct primary key per row");
@@ -186,7 +186,7 @@ export function eligibleKeys(target: KeyPlan, value: TypeDef, hot?: number) {
     const members = allowedValues(value);
     const direct = { count: target.count, key: target.key, indexOf: target.indexOf, hot };
     if (!checks?.length || checks === valueChecks(target.type)) return direct;
-    const tests = checks.map(compileCheck);
+    const tests = checks.map((check) => compileCheck(check));
     const allowed = (value: Key) => tests.every((test) => test.passes({ value }));
     if (members) {
         // A small enum can refer to keys near the end of a very large table.

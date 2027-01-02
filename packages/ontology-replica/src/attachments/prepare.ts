@@ -1,4 +1,5 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { attachmentSizeBounds } from "@party-stack/ontology-spec";
 import {
     byteSource,
     collectActionAttachments,
@@ -81,12 +82,13 @@ const resolveUpload = Effect.fnUntraced(function* (
     let max = Infinity;
     for (const entry of positions) {
         yield* validateAttachmentSource(source, entry.target);
-        const size = entry.target.constraint?.size;
+        const size = attachmentSizeBounds(entry.target);
         min = Math.max(min, size?.min ?? 0);
         max = Math.min(max, size?.max ?? Infinity);
     }
     const entry = positions[0]!;
-    if (source.size !== undefined || (min === 0 && max === Infinity)) return { ...entry, blob };
+    if (source.size !== undefined || positions.every(({ target }) => !target.checks?.length))
+        return { ...entry, blob };
     // A recording may have no declared length. Bound it while streaming and reject a
     // short body before the provider sees EOF, without buffering or opening it twice.
     const invalidSize = () => invalidAttachment("Attachment size is outside the allowed range.");
@@ -98,7 +100,12 @@ const resolveUpload = Effect.fnUntraced(function* (
                 size += chunk.byteLength;
                 return size > max ? Effect.fail(invalidSize()) : Effect.void;
             }),
-            Stream.onEnd(Effect.suspend(() => (size < min ? Effect.fail(invalidSize()) : Effect.void)))
+            Stream.onEnd(
+                Effect.gen(function* () {
+                    for (const position of positions)
+                        yield* validateAttachmentSource({ ...source, size }, position.target);
+                })
+            )
         );
     });
     return { ...entry, blob: { ...source, stream } };

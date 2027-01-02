@@ -8,7 +8,7 @@ import {
     cloneDefinition,
     recordExpression,
     inputPath,
-    actionParameters,
+    analyzeSubscription,
     type PrivateActions,
     type OnceSubscription,
     type OntologyIR,
@@ -56,7 +56,9 @@ export const deliveryScope = (identity: string, ir: OntologyIR) => fingerprint([
 /** Bind an ordinary one-shot listener directly to its action. A query is a
  * gate on this delivery. After it opens, retries no longer consult the query. */
 function bindOnce(ir: OntologyIR, rule: OnceSubscription) {
-    const action = actionParameters(ir, rule.actionType);
+    const plan = analyzeSubscription(ir, rule);
+    if (plan.kind !== "once") throw new TypeError("Expected a one-shot subscription.");
+    const { action, gate } = plan;
     const fields = action.parameters.filter((p) => Object.hasOwn(rule.parameters, p.name));
     const parameters = recordExpression(Object.fromEntries(fields.map((p) => [p.name, inputPath(p.name)])));
     const request = prepareInvocation(
@@ -65,9 +67,6 @@ function bindOnce(ir: OntologyIR, rule: OnceSubscription) {
         { kind: "applyAction", action: action.name, parameters },
         rule.onResult ? "$receipt" : undefined
     );
-    const gate =
-        rule.query &&
-        prepareInvocation(ir, [], { kind: "waitFor", query: rule.query, timeoutMs: rule.timeoutMs });
     return { rule, gate, request };
 }
 
@@ -89,7 +88,7 @@ function bindPrivate(ir: OntologyIR, handlers: PrivateActions) {
             actionType: input.actionType,
             parameters,
             metadata: action.metadata,
-            wait: action.request.kind === "waitFor",
+            wait: action.request.kind === "waitFor" && !!action.request.query,
         };
     }
     return {
@@ -307,7 +306,7 @@ export const activateDeliveries = Effect.fn("Delivery.activate")(function* (
               }
             : { ...completed, metadata: metadata ?? run.metadata, result };
         return yield* store.commitClaim(prior, changes, {
-            matched: !expired && target.request.kind === "waitFor",
+            matched: !expired && target.request.kind === "waitFor" && !!target.request.query,
             commit,
         });
     });

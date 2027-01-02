@@ -67,7 +67,7 @@ export function resolveLookupReference(
  * an input/context/local reference path to a list, and otherwise shadows any outer binding. */
 export function bindLookupScope(
     ir: OntologyIR,
-    map: MapExpression,
+    map: Pick<MapExpression, "binding" | "source">,
     inputs: readonly FieldDef[] = [],
     locals: LookupScope = new Map()
 ): LookupScope {

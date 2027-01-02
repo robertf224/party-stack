@@ -18,12 +18,14 @@ import {
 import {
     compileQuery,
     inputReferences,
+    isTypedQuery,
     lower,
     projectRecord,
     queryBuilder,
     type QueryBuilder,
     type TypedQuery,
     type Operand,
+    type Expr,
     type Ref,
 } from "@party-stack/ontology-spec/query";
 import { resolveType } from "@party-stack/ontology-spec/utils";
@@ -65,6 +67,16 @@ type ParametersRef<O extends OntologyDefinition, P, Targets> = Ref<P> & {
 };
 type CaseBranch = { readonly when: Operand<boolean, "row">; readonly then: () => void };
 type CaseElse = { readonly else: () => void };
+type ClockCondition =
+    | { readonly at: Operand<timestamp, "row">; readonly afterMs?: never }
+    | { readonly afterMs: Operand<number, "row">; readonly at?: never };
+type DeadlineOptions = (
+    | { readonly timeoutMs?: Operand<number, "row">; readonly until?: never }
+    | { readonly until: Operand<timestamp, "row">; readonly timeoutMs?: never }
+) & {
+    /** The timeout branch rejoins the success path after the callback. */
+    readonly onTimeout?: () => void;
+};
 export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
     readonly query: QueryBuilder<O>;
     readonly parameters: ParametersRef<O, P, Targets>;
@@ -100,12 +112,15 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
     sleep(this: void, milliseconds: Operand<number, "row">): void;
     /** Resume once the timestamp is reached. Past instants continue immediately. */
     sleepUntil(this: void, timestamp: Operand<timestamp, "row">): void;
-    waitFor(this: void, query: TypedQuery<unknown[]>, options?: { readonly timeoutMs?: number }): void;
-    /** Freeze the authorized result once. Each key owns its local bindings
-     * across retries. The outer scope resumes after all items finish. */
+    waitFor(this: void, query: TypedQuery<unknown[]>, options?: DeadlineOptions): void;
+    waitFor(this: void, clock: ClockCondition): void;
+    /** Capture a projection, first row or aggregate once in this continuation. */
+    snapshot<R>(this: void, query: TypedQuery<R>): Ref<R>;
+    /** Freeze a keyed query or list expression once. Each item owns its
+     * local bindings across retries. The outer scope resumes after all items. */
     forEach<R>(
         this: void,
-        query: TypedQuery<R[]>,
+        query: TypedQuery<R[]> | Expr<readonly R[], "row">,
         body: (row: Ref<R>) => void,
         options?: {
             readonly key?: keyof R & string;
@@ -117,7 +132,10 @@ export interface ProgramScope<O extends OntologyDefinition, P, Targets = {}> {
 }
 
 const binding = (index: number) => "$step" + index;
-const document = (ir: OntologyIR, query: TypedQuery<unknown[]>) => compileQuery(query, { ir }).document;
+function reference<T>(name: string): Ref<T> {
+    return inputReferences<Record<string, unknown>>([name])[name] as Ref<T>;
+}
+const document = (ir: OntologyIR, query: TypedQuery<unknown>) => compileQuery(query, { ir }).document;
 
 /** The callback runs once when authoring. Its only output is portable data.
  * Step results are expressions and can flow into later queries and actions. */
@@ -149,7 +167,7 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
     // even for many successive conditionals.
     const receivers: Record<string, Receiver> = {};
     type Node = { -readonly [K in keyof Receiver]: Receiver[K] };
-    type Edge = { node: Node; key: "after" | "otherwise" | "each" };
+    type Edge = { node: Node; key: "after" | "otherwise" | "each" | "onTimeout" };
     let tails: Edge[] = [];
     let count = 0;
     function streaming(name: string) {
@@ -167,6 +185,24 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
         for (const { node, key } of tails) node[key] = name;
         tails = [{ node, key: "after" }];
         return node;
+    }
+    function waitFor(condition: TypedQuery<unknown[]> | ClockCondition, options?: DeadlineOptions) {
+        const rows = isTypedQuery(condition);
+        const afterMs = rows ? options?.timeoutMs : condition.afterMs;
+        const at = rows ? options?.until : condition.at;
+        const node = emit({
+            kind: "waitFor",
+            ...(rows && { query: document(ir, condition) }),
+            ...(afterMs !== undefined && { afterMs: lower(afterMs) }),
+            ...(at !== undefined && { at: lower(at) }),
+        });
+        if (options?.onTimeout) {
+            const matched = tails;
+            tails = [{ node, key: "onTimeout" }];
+            options.onTimeout();
+            if (!node.onTimeout) throw new TypeError("A timeout handler must perform an operation.");
+            tails.push(...matched);
+        }
     }
     let editing = false;
     const result = body({
@@ -193,12 +229,8 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
         },
         applyAction(action, args) {
             const name = binding(count);
-            emit({ kind: "applyAction", action, parameters: projectRecord([], () => args) });
-            return (
-                actionParameters(ir, action).returnType
-                    ? inputReferences<Record<string, unknown>>([name])[name]
-                    : undefined
-            ) as Result<Actions<O>[typeof action]>;
+            const node = emit({ kind: "applyAction", action, parameters: projectRecord([], () => args) });
+            return (node.save ? reference(name) : undefined) as Result<Actions<O>[typeof action]>;
         },
         call(name, args, ...options) {
             const field = binding(count);
@@ -208,9 +240,9 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
                 parameters: projectRecord([], () => args),
                 ...options[0],
             });
-            return (
-                node.save ? inputReferences<Record<string, unknown>>([field])[field] : undefined
-            ) as Functions<O>[typeof name] extends { stream: true }
+            return (node.save ? reference(field) : undefined) as Functions<O>[typeof name] extends {
+                stream: true;
+            }
                 ? void
                 : Ref<Functions<O>[typeof name]["returnType"]>;
         },
@@ -218,28 +250,31 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
             emit({ kind: "fail", code });
             tails = [];
         },
-        sleep(milliseconds) {
-            emit({ kind: "sleep", milliseconds: lower(milliseconds) });
-        },
-        sleepUntil(timestamp) {
-            emit({ kind: "sleepUntil", timestamp: lower(timestamp) });
-        },
-        waitFor(query, options) {
-            emit({ kind: "waitFor", query: document(ir, query), ...options });
+        sleep: (afterMs) => waitFor({ afterMs }),
+        sleepUntil: (at) => waitFor({ at }),
+        waitFor,
+        snapshot<R>(query: TypedQuery<R>) {
+            const name = binding(count);
+            const node = emit({ kind: "snapshot", query: document(ir, query) });
+            node.save = name;
+            return reference<R>(name);
         },
         forEach<R>(
-            query: TypedQuery<R[]>,
+            query: TypedQuery<R[]> | Expr<readonly R[], "row">,
             body: (row: Ref<R>) => void,
             options?: { key?: keyof R & string; concurrency?: number }
         ) {
-            const selected = document(ir, query);
-            const key = options?.key ?? inferredKey(ir, selected);
-            if (!key) throw new TypeError("Select a unique key for the program step.");
+            const selected = isTypedQuery(query) ? document(ir, query) : undefined;
+            const key = options?.key ?? (selected && inferredKey(ir, selected));
+            if (selected && !key) throw new TypeError("Select a unique key for the program step.");
+            if (!selected && key !== undefined) throw new TypeError("A key only applies to a query.");
             const input = binding(count);
-            const node = emit({ kind: "snapshot", query: selected, key, input });
+            const node = selected
+                ? emit({ kind: "snapshot", query: selected, key, input })
+                : emit({ kind: "forEach", source: lower(query), input });
             const outer = tails;
             tails = [{ node, key: "each" }];
-            body(inputReferences<Record<string, unknown>>([input])[input] as Ref<R>);
+            body(reference<R>(input));
             if (!node.each) throw new TypeError("An item handler must perform at least one operation.");
             if (options?.concurrency !== undefined && options.concurrency !== 1) {
                 const first = receivers[node.each]!;
@@ -252,16 +287,26 @@ export function buildProgram<O extends OntologyDefinition, P, Targets = {}>(
                     request: {
                         kind: "applyActions",
                         action: request.action,
-                        parameters: batchArguments(input, request.parameters),
+                        parameters: batchArguments(
+                            input,
+                            request.parameters,
+                            selected ? undefined : lower(query)
+                        ),
                         concurrency: options.concurrency,
                     },
                 };
-                receivers[node.each] = batch;
-                node.request = { kind: "snapshot", query: selected, key };
-                node.save = input;
-                node.after = node.each;
+                if (selected) {
+                    receivers[node.each] = batch;
+                    node.request = { kind: "snapshot", query: selected, key };
+                    node.save = input;
+                    node.after = node.each;
+                    tails = [{ node: batch, key: "after" }];
+                } else {
+                    delete receivers[node.each];
+                    node.request = batch.request;
+                    tails = [{ node, key: "after" }];
+                }
                 delete node.each;
-                tails = [{ node: batch, key: "after" }];
             } else tails = outer;
         },
     });

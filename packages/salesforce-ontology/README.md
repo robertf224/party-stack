@@ -51,9 +51,9 @@ when connecting an account.
 ```ts
 import { schema as s } from "@party-stack/ontology-spec";
 import { instantiate, lookup } from "@party-stack/ontology-spec/program";
-import { module } from "@party-stack/ontology/module";
+import { moduleSignature } from "@party-stack/ontology/module";
 
-const crm = module({
+const crm = moduleSignature({
     imports: { api: s.egressReference() },
     exports: { crm: s.ontologyReference() },
 });

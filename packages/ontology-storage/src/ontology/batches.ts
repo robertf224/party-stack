@@ -1,7 +1,7 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { collectObjectAttachments, type BlobStorageService } from "../blobs/index.js";
+import { objectAttachmentPositions, attachmentConstraintFailure } from "../blobs/attachments.js";
 import {
     attachmentError,
     codecError,
@@ -10,6 +10,7 @@ import {
     UniqueConstraint,
 } from "../errors.js";
 import { field, lt, type Key, type Row, type Table, type Query } from "../model.js";
+import type { BlobStorageService } from "../blobs/index.js";
 import type { Transaction } from "../tables.js";
 import type { CompiledObject, ObjectStore } from "./model.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -70,6 +71,29 @@ const duplicate = (table: string) =>
         }),
     });
 
+/** A handle may occur under different constraints in the same row.
+ * Validate each position before collapsing duplicates for retention. */
+export const checkedAttachments = Effect.fnUntraced(function* (
+    blobs: BlobStorageService,
+    tx: Transaction,
+    ir: OntologyIR,
+    objectType: string,
+    value: Value
+) {
+    const ids = new Set<string>();
+    for (const { attachment, target } of objectAttachmentPositions(ir, objectType, value)) {
+        ids.add(attachment.id);
+        if (!blobs.authoritative || !target.checks?.length) continue;
+        const info = yield* blobs
+            .metadataIn(tx, attachment.id)
+            .pipe(Effect.mapError((cause) => attachmentError("attachment.metadata", cause)));
+        if (!info?.byteKey || info.size === undefined || info.type === undefined)
+            return yield* codecError("encode", new TypeError("Attachment metadata is unavailable."));
+        const reason = attachmentConstraintFailure(info, target);
+        if (reason) return yield* codecError("encode", new TypeError(reason));
+    }
+    return [...ids];
+});
 export const appendObjects = Effect.fnUntraced(function* (binding: Binding, values: readonly unknown[]) {
     if (!values.length) return [];
     const { tx, object, store, ir, writes, blobs } = binding;
@@ -84,17 +108,19 @@ export const appendObjects = Effect.fnUntraced(function* (binding: Binding, valu
     const keys = rows.map((row) => row.key);
     if (new Set(keys).size !== keys.length || (yield* tx.getMany(store.table, keys)).length)
         return yield* duplicate(store.table.name);
-    if (blobs && store.hasAttachments)
+    if (blobs && store.hasAttachments) {
+        const roots = yield* Effect.forEach(rows, ({ key, value }) =>
+            Effect.map(checkedAttachments(blobs, tx, ir, object.name, value), (ids) => ({
+                owner: owner(binding, key),
+                bytes: false,
+                ids,
+            }))
+        );
         yield* blobs
             .in(tx)
-            .retainMany(
-                rows.map(({ key, value }) => ({
-                    owner: owner(binding, key),
-                    bytes: false,
-                    ids: collectObjectAttachments(ir, object.name, value).map((entry) => entry.attachment.id),
-                }))
-            )
+            .retainMany(roots)
             .pipe(Effect.mapError((cause) => attachmentError("append.retain", cause)));
+    }
     const accepted = writes?.append?.(physical(binding), rows);
     if (!accepted) {
         yield* tx.putMany(store.table, rows);

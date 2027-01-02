@@ -22,7 +22,13 @@ import {
 } from "@party-stack/ontology-spec";
 import { deleteObject, deriveEgress, instantiate, lookup } from "@party-stack/ontology-spec/program";
 import { field, sub, selectField } from "@party-stack/ontology-spec/query/ir";
-import { build, decodeGraph, encodeGraph, module } from "@party-stack/ontology-storage/module";
+import {
+    build,
+    decodeGraph,
+    encodeGraph,
+    module,
+    moduleSignature,
+} from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Platform, MemoryRuntime } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream } from "effect";
@@ -39,7 +45,7 @@ const inputs = {
     version: s.string(),
     api: s.egressReference(),
 };
-const slot = module({ imports: inputs, exports: { ontology: directory } });
+const slot = moduleSignature({ imports: inputs, exports: { ontology: directory } });
 const app = s.ontology({
     id: "app",
     user: s.string(),
@@ -283,7 +289,10 @@ it.effect(
 );
 it.effect("a dynamic export permits fixed or discovered schemas and still checks every grant", ({ expect }) =>
     Effect.gen(function* () {
-        const discovered = module({ imports: inputs, exports: { directory: s.ontologyReference() } });
+        const discovered = moduleSignature({
+            imports: inputs,
+            exports: { directory: s.ontologyReference() },
+        });
         const parent = implementOntology(
             s.ontology({
                 id: "catalog",
@@ -336,7 +345,7 @@ it.effect("a dynamic export permits fixed or discovered schemas and still checks
         }
         yield* host.deploy(
             "directory-app",
-            consumer(module({ imports: inputs, exports: { directory: empty } })),
+            consumer(moduleSignature({ imports: inputs, exports: { directory: empty } })),
             installer
         );
         for (const source of [dynamic, nested])
@@ -416,7 +425,7 @@ it.effect(
                     }),
                 }),
             });
-            const provider = module({ exports: { ontology: notes } });
+            const provider = moduleSignature({ exports: { ontology: notes } });
             const notebooks = s.ontology({
                 id: "books",
                 user: s.string(),
@@ -525,7 +534,7 @@ it.effect(
                 });
             const customers = data("people");
             const orders = data("sales");
-            const crm = module({ exports: { customers, orders } });
+            const crm = moduleSignature({ exports: { customers, orders } });
             const office = s.ontology({
                 id: "office",
                 user: s.string(),
@@ -596,7 +605,7 @@ it.effect(
                 );
             // Each selected contract alone fits, but the host must not combine
             // grants taken from two different module declarations.
-            const unrelated = module({ exports: { people: customers, orders } });
+            const unrelated = moduleSignature({ exports: { people: customers, orders } });
             const mixed = build(
                 provide(implementOntology(office), {
                     people: crm.exports.customers,

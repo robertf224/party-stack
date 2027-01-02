@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { TypeDef as Type, AttachmentContentConstraint } from "../ir/generated/builders.js";
+import { mediaTypeCheck } from "../ir/choices.js";
+import { TypeDef as Type } from "../ir/generated/builders.js";
+import * as q from "../query/ir.js";
 import { getTargetValueType, hasAttachments, resolveType, unwrapValueType } from "./types.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
@@ -102,7 +104,7 @@ describe("resolveType", () => {
 
 describe("getTargetValueType", () => {
     const png = Type.attachment({
-        constraint: { content: AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+        checks: [mediaTypeCheck(["image/png"])],
     });
     const page = Type.reference({ name: "Page" });
     const targetType = (type: TypeDef) =>
@@ -146,8 +148,18 @@ describe("getTargetValueType", () => {
     });
 
     it("compares nested constraints independently of property order", () => {
-        const first = Type.attachment({ constraint: { size: { min: 1, max: 2 } } });
-        const second = Type.attachment({ constraint: { size: { max: 2, min: 1 } } });
+        const first = Type.attachment({
+            checks: [
+                { test: q.gte(q.metadata(q.input("value"), "size"), q.literal(1)) },
+                { test: q.lte(q.metadata(q.input("value"), "size"), q.literal(2)) },
+            ],
+        });
+        const second = Type.attachment({
+            checks: [
+                { test: q.gte(q.metadata(q.input("value"), "size"), q.literal(1)) },
+                { test: q.lte(q.metadata(q.input("value"), "size"), q.literal(2)) },
+            ],
+        });
         const variants = [
             { name: "first", type: first },
             { name: "second", type: second },

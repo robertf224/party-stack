@@ -315,7 +315,8 @@ const observe = Effect.fnUntraced(function* (
     });
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
-    const plans = sources.list.map(({ id, replica, backend }) => ({
+    const plans = sources.list.map(({ id, replica, backend, cache }) => ({
+        metadata: cache?.metadata?.(localOnly) ?? (localOnly ? undefined : backend.attachments?.metadata),
         id,
         replica,
         limits: localOnly ? undefined : backend.readLimits,
@@ -470,7 +471,7 @@ const observe = Effect.fnUntraced(function* (
             // touched since the last successfully published evaluation.
             const snapshots = new Map<QueryInput, ReturnType<QueryInput["snapshot"]>>();
             const readers: QueryReader[] = [];
-            for (const { id, replica, hints, primaryKeys, limits } of plans) {
+            for (const { id, replica, hints, primaryKeys, limits, metadata } of plans) {
                 const read: QueryReader["loadSubset"] = Effect.fnUntraced(
                     function* (objectType, query, _select, probe) {
                         const state = yield* input({ scan: { objectType, query }, probe }, id);
@@ -483,6 +484,7 @@ const observe = Effect.fnUntraced(function* (
                     boundedReader(
                         {
                             ir: replica.ir,
+                            metadata,
                             // Offline, only the hints already fetched can help choose a plan.
                             ...((yield* replica.network.online) ? hints : hints?.cached),
                             loadSubset: read,

@@ -432,7 +432,7 @@ test("a continuation and lifecycle actions stay private in the packaged contract
     const make = (exports: PrivateModule["exports"], changed?: string) => {
         const submit = testAction(
             { state, name: "posts", exports, receive: { accepted: "save", changed } },
-            { kind: "sleep", milliseconds: value(100) }
+            { kind: "waitFor", afterMs: value(100) }
         );
         return buildModule(makeImplementation(input, { actionTypes: { submit } }));
     };

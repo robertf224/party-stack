@@ -173,7 +173,7 @@ it("checks each terminal projection against the private result, including an unc
                         actions: {
                             choose: {
                                 parameters,
-                                request: { kind: "sleep", milliseconds: literal(1) },
+                                request: { kind: "waitFor", afterMs: literal(1) },
                                 onResult: caseExpression({
                                     branches: [
                                         {

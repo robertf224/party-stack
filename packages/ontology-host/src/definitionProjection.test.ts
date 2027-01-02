@@ -1,4 +1,7 @@
-import { Expression, Type, ObjectEdit, type OntologyIR } from "@party-stack/ontology-spec";
+import { loadDefinition, makeMetadataBackend } from "@party-stack/ontology-backend/meta";
+import { Expression, Type, ObjectEdit, schema as s, type OntologyIR } from "@party-stack/ontology-spec";
+import { forEach } from "@party-stack/ontology-spec/program";
+import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { projectOntologyDefinition } from "./definitionProjection.js";
 
@@ -613,3 +616,60 @@ it("drops a hidden guard as a unit and filters nested edits under a visible guar
     expect(JSON.stringify(view)).not.toContain("secret");
     expect(JSON.stringify(view)).not.toContain("Audit");
 });
+
+it.each([true, false])(
+    "publishes only the authorized prediction through meta, including opt-out (%s)",
+    async (enabled) => {
+        const full = s.ontology({
+            objectTypes: {
+                Note: s.objectType({
+                    primaryKey: "id",
+                    properties: { id: s.string(), title: s.string(), privateComment: s.string() },
+                }),
+            },
+            actionTypes: ({ createObject }) => ({
+                add: s.actionType({
+                    parameters: { ids: s.list(s.string()) },
+                    program: ({ ids }) => [
+                        forEach({ id: ids }, ({ id }) => [
+                            createObject("Note", { id, title: "confirmed", privateComment: "internal" }),
+                        ]),
+                    ],
+                    prediction: enabled
+                        ? ({ ids }) => [
+                              forEach({ id: ids }, ({ id }) => [
+                                  createObject("Note", { id, title: "queued", privateComment: "internal" }),
+                              ]),
+                          ]
+                        : false,
+                }),
+            }),
+        });
+        const projected = projectOntologyDefinition({
+            ir: full,
+            allowedObjectTypeProperties: { Note: ["id", "title"] },
+        });
+        const pulled = await Effect.runPromise(loadDefinition(makeMetadataBackend(projected)));
+        const action = pulled.actionTypes[0]!;
+        expect(action.program).toBeUndefined();
+        expect(action.prediction?.edits).toHaveLength(enabled ? 1 : 0);
+        expect(JSON.stringify(action)).not.toMatch(/confirmed|internal|privateComment/);
+        if (enabled)
+            expect(action.prediction?.edits[0]).toMatchObject({
+                kind: "forEach",
+                value: {
+                    edits: [
+                        {
+                            kind: "createObject",
+                            value: {
+                                values: [
+                                    { property: ["id"] },
+                                    { property: ["title"], value: Expression.literal({ value: "queued" }) },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            });
+    }
+);

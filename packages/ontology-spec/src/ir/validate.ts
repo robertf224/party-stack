@@ -4,7 +4,6 @@ import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
 import { validEgressSlot } from "../utils/handleTypes.js";
 import { valueChecks } from "./choices.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
-import { ImageMediaTypeOptions } from "./generated/constants.js";
 import { actionParameterId, linkTypeId } from "./ids.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { Result } from "../utils/values.js";
@@ -24,66 +23,6 @@ import type {
 
 export type ValidationResult = Result<void, ValidationIssue[]>;
 
-// TODO: Replace this attachment-specific range validation with real numeric constraints in the meta ontology.
-function validateNonNegativeRange(
-    range: { min?: number; max?: number } | undefined,
-    path: (string | number)[]
-): ValidationIssue[] {
-    if (!range) return [];
-    const errors: ValidationIssue[] = [];
-    for (const bound of ["min", "max"] as const) {
-        const value = range[bound];
-        if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
-            errors.push({
-                message: `Range ${bound} must be a finite, non-negative number.`,
-                path: [...path, bound],
-            });
-        }
-    }
-    if (range.min !== undefined && range.max !== undefined && range.min > range.max) {
-        errors.push({
-            message: "Range min must be less than or equal to max.",
-            path,
-        });
-    }
-    return errors;
-}
-
-function validateAttachmentConstraints(type: Extract<TypeDef, { kind: "attachment" }>): ValidationIssue[] {
-    const constraint = type.value.constraint;
-    if (!constraint) return [];
-
-    const errors = validateNonNegativeRange(constraint.size, ["constraint", "size"]);
-    const content = constraint.content;
-    if (content?.kind !== "image") return errors;
-
-    for (const [index, mediaType] of (content.value.mediaTypes ?? []).entries()) {
-        if (!ImageMediaTypeOptions.some((option) => option.value === mediaType)) {
-            errors.push({
-                message: `Unsupported image media type: "${mediaType}".`,
-                path: ["constraint", "content", "value", "mediaTypes", index],
-            });
-        }
-    }
-    errors.push(
-        ...validateNonNegativeRange(content.value.dimensions?.width, [
-            "constraint",
-            "content",
-            "value",
-            "dimensions",
-            "width",
-        ]),
-        ...validateNonNegativeRange(content.value.dimensions?.height, [
-            "constraint",
-            "content",
-            "value",
-            "dimensions",
-            "height",
-        ])
-    );
-    return errors;
-}
-
 type TypeNames = { names: Set<string>; ir: OntologyIR };
 function validateTypeDef(
     type: TypeDef,
@@ -91,15 +30,19 @@ function validateTypeDef(
     valueTypeNames: TypeNames,
     objectTypeNames: Set<string>
 ): ValidationIssue[] {
-    if (type.kind === "string" && "constraint" in type.value)
+    if ((type.kind === "string" || type.kind === "attachment") && "constraint" in type.value)
         return [
-            { message: "Migrate the retired string constraint to checks.", path: [...path, "constraint"] },
+            {
+                message: "Migrate the retired " + type.kind + " constraint to checks.",
+                path: [...path, "constraint"],
+            },
         ];
     const issues = validateChecks(
         valueTypeNames.ir,
         [{ name: "value", displayName: "Value", type }],
-        valueChecks(type),
-        path
+        type.kind === "attachment" ? type.value.checks : valueChecks(type),
+        path,
+        type.kind === "attachment"
     );
     if (issues.length) return issues;
     switch (type.kind) {
@@ -116,10 +59,7 @@ function validateTypeDef(
             return [];
 
         case "attachment":
-            return validateAttachmentConstraints(type).map((error) => ({
-                ...error,
-                path: [...path, ...(error.path ?? [])],
-            }));
+            return [];
 
         case "egressReference":
             return validEgressSlot(type.value.egress)
@@ -645,7 +585,12 @@ function validateAction(
         }
     }
 
-    function validateEdits(edits: readonly ObjectEdit[], at: (string | number)[], depth = 0) {
+    function validateEdits(
+        edits: readonly ObjectEdit[],
+        at: (string | number)[],
+        inputs: ActionInputs,
+        depth = 0
+    ) {
         if (depth > 64) {
             errors.push({ message: "Action exceeds its conditional depth budget.", path: at });
             return;
@@ -653,6 +598,29 @@ function validateAction(
         for (const [index, step] of edits.entries()) {
             const stepPath = [...at, index];
             switch (step.kind) {
+                case "forEach": {
+                    const { source, binding, edits: body } = step.value;
+                    const analysis = analyzeActionExpression(source, inputs, scope);
+                    const type = analysis.type && unwrapOptionalType(analysis.type, valueTypes);
+                    if (analysis.issues.length || type?.kind !== "list") {
+                        errors.push({
+                            message: analysis.issues[0]?.message ?? "Expected a list in forEach.",
+                            path: [...stepPath, "value", "source"],
+                        });
+                        continue;
+                    }
+                    if (!binding || inputs.locals?.has(binding) || !body?.length) {
+                        errors.push({
+                            message: "Expected a fresh binding and at least one edit in forEach.",
+                            path: stepPath,
+                        });
+                        continue;
+                    }
+                    const locals = new Map(inputs.locals);
+                    locals.set(binding, type.value.elementType);
+                    validateEdits(body, [...stepPath, "value", "edits"], { ...inputs, locals }, depth + 1);
+                    break;
+                }
                 case "if": {
                     const { condition, then: yes, else: no } = step.value;
                     const conditionPath = [...stepPath, "value", "condition"];
@@ -675,8 +643,8 @@ function validateAction(
                         });
                         continue;
                     }
-                    validateEdits(yes, [...stepPath, "value", "then"], depth + 1);
-                    validateEdits(no, [...stepPath, "value", "else"], depth + 1);
+                    validateEdits(yes, [...stepPath, "value", "then"], inputs, depth + 1);
+                    validateEdits(no, [...stepPath, "value", "else"], inputs, depth + 1);
                     break;
                 }
                 case "createObject": {
@@ -755,7 +723,7 @@ function validateAction(
             errors.push({ message: "Expected a nonempty atomic program.", path: [...path, role] });
             continue;
         }
-        validateEdits(body.edits, [...path, role, "edits"]);
+        validateEdits(body.edits, [...path, role, "edits"], inputs);
     }
     return errors;
 }

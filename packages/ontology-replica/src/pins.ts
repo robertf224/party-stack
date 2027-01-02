@@ -9,7 +9,7 @@ import { planContent, contentError, loadContent, contentKey, type Request } from
 import { retentionQuery } from "./retention.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { ReplicaService } from "./engine.js";
-import type { QueryEntity } from "@party-stack/ontology-backend/query";
+import type { QueryEntity, QueryReader } from "@party-stack/ontology-backend/query";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
@@ -80,6 +80,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly live: boolean;
     readonly blobs?: BlobStorageService;
     readonly attachments?: Pick<ReplicaAttachments, "open">;
+    readonly metadata?: QueryReader["metadata"];
     /** Independent acquisition within the owning replica's shared retention set. */
     readonly id?: string;
     readonly onStatusChanged?: Effect.Effect<void, BackendError>;
@@ -306,8 +307,25 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                         // Discover correlated subsets outside the local transaction. Repeat only
                         // when the atomic local evaluation discovers a newly required subset.
                         for (let pass = 0; pass < 16; pass++) {
+                            // Fetch outside Tables. Reuse only these immutable facts
+                            // when rechecking grants and membership in the commit.
+                            const facts = new Map<
+                                string,
+                                import("@party-stack/ontology-spec").AttachmentInfo
+                            >();
+                            let missingMetadata = false;
                             const discovered = yield* execute({
                                 ir,
+                                metadata:
+                                    options.metadata &&
+                                    ((file, settings) =>
+                                        options.metadata!(file, settings).pipe(
+                                            Effect.tap((info) =>
+                                                Effect.sync(() => {
+                                                    facts.set(JSON.stringify([file, settings]), info);
+                                                })
+                                            )
+                                        )),
                                 ...((yield* engine.connectivity.online) ? hints : hints?.cached),
                                 loadSubset: (objectType, query) => acquire({ objectType, query }),
                             });
@@ -346,6 +364,11 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                         const evaluated = yield* execute({
                                             ir,
                                             ...hints?.cached,
+                                            metadata: (file, settings) => {
+                                                const info = facts.get(JSON.stringify([file, settings]));
+                                                if (!info) missingMetadata = true;
+                                                return Effect.succeed(info ?? {});
+                                            },
                                             loadSubset: (objectType, query) =>
                                                 Effect.gen(function* () {
                                                     const subset = { objectType, query };
@@ -377,6 +400,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                             catch: contentError,
                                         });
                                         if (
+                                            missingMetadata ||
                                             missing.size ||
                                             Array.from(final.keys()).some((key) => !requests.has(key))
                                         )

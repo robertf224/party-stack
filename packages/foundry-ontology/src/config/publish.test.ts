@@ -15,6 +15,7 @@ import {
     schema as s,
     Type,
 } from "@party-stack/ontology-spec";
+import { lt } from "@party-stack/ontology-spec/expression";
 import {
     build,
     buildModule,
@@ -27,6 +28,7 @@ import { Effect, Stream } from "effect";
 import { Tar } from "effect/encoding";
 import { expect, test } from "vite-plus/test";
 import { plan, foundrySources, type FoundryDeployment } from "./plan.js";
+import { prepareFoundryDeployment } from "./prepare.js";
 import { publish } from "./publish.js";
 import { dockerPath, functionsPath, imageName, manifestType } from "./registry.js";
 
@@ -348,7 +350,7 @@ test("a module input selects a live source property without baking any approval 
             return { forecast: weather(undefined, "Clear", api) };
         },
     });
-    expect(packageWithChoice.ir.imports[0]?.type.kind).toBe("objectReference");
+    expect(packageWithChoice.signature.imports[0]?.type.kind).toBe("objectReference");
     const { forecast } = provide(packageWithChoice, { source: source.rid });
     const graph = decodeGraph(encodeGraph(build(forecast)));
     const publication = plan(graph, "ri.ontology", destination);
@@ -426,6 +428,29 @@ test("plain releases require code, fixed destinations and portable function valu
     expect(() =>
         plan(buildModule({ ontology: { ...base, functions: [] } }), "ri.ontology", destination)
     ).toThrow("stateless function");
+});
+
+test("a function publication cannot silently discard an action with an input-only check", async () => {
+    const release = buildModule({
+        ontology: s.ontology({
+            id: "Bookings",
+            functions: { available: s.functionSignature({ parameters: {}, returnType: s.boolean() }) },
+            actionTypes: {
+                book: s.actionType({
+                    parameters: { start: s.integer(), end: s.integer() },
+                    checks: [{ test: ({ start, end }) => lt(start, end), message: "Choose a later end." }],
+                }),
+            },
+        }),
+        functions: { available: { javascript: "export const available = () => true" } },
+        actionTypes: { book: { javascript: "export const book = () => ({ edits: [] })" } },
+    });
+    const { plan, publication } = await Effect.runPromise(
+        prepareFoundryDeployment(release, "ri.ontology", destination)
+    );
+    expect(plan.functions).toEqual(["available"]);
+    expect(plan.blockers).toContain("Only stateless function modules can be directly deployed to Foundry.");
+    expect(publication).toBeUndefined();
 });
 
 test("the Foundry plan rejects a library it cannot deploy before constructing an upload", () => {

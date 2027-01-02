@@ -1,5 +1,6 @@
 import { createFoundryUserObjectType } from "@party-stack/foundry-ontology/admin";
-import { AttachmentContentConstraint, Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { mediaTypeCheck } from "@party-stack/ontology-spec";
+import { Type, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { foundryUserToUser } from "./user";
 
 function imageAttachments(type: TypeDef): TypeDef {
@@ -9,11 +10,7 @@ function imageAttachments(type: TypeDef): TypeDef {
                 ...type,
                 value: {
                     ...type.value,
-                    constraint: {
-                        content: AttachmentContentConstraint.image({
-                            mediaTypes: ["image/png", "image/jpeg"],
-                        }),
-                    },
+                    checks: [mediaTypeCheck(["image/png", "image/jpeg"])],
                 },
             };
         case "optional":

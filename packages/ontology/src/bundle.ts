@@ -246,10 +246,15 @@ function entries(path: string, route: readonly string[], kind?: "egress" | "impl
                 continue;
             }
             if (callee === "module" && output !== undefined) {
-                const options = literal(source, args[0]);
-                validateRecord(options, true);
-                const property = options.getProperty("build");
-                const build = Node.isMethodDeclaration(property) ? property : initializer(property);
+                // A reusable signature contains no code. Follow the implementation
+                // argument, with the same lexical restrictions as an inline module.
+                let build = args[1];
+                if (!Node.isArrowFunction(build) && !Node.isFunctionExpression(build)) {
+                    const options = literal(source, build ?? args[0]);
+                    validateRecord(options, true);
+                    const property = options.getProperty("build");
+                    build = Node.isMethodDeclaration(property) ? property : initializer(property);
+                }
                 if (
                     !Node.isMethodDeclaration(build) &&
                     !Node.isArrowFunction(build) &&

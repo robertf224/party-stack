@@ -92,6 +92,7 @@ export function querySources(
                     boundedReader(
                         {
                             ir: replica.ir,
+                            metadata: backend.attachments?.metadata,
                             ...referenceKeyHints(replica.query),
                             loadSubset: (objectType, query) =>
                                 Effect.map(

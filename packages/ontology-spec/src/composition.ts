@@ -207,22 +207,22 @@ export type RuntimeInputs = Readonly<Record<string, EgressRequirement | Value>>;
 type Target = OntologyIR | string;
 export type ModuleTargets = Readonly<Record<string, Target>>;
 export interface ModuleOutput<I extends RuntimeInputs = RuntimeInputs, O extends Target = Target> {
-    readonly signature: ModuleInterface;
+    readonly signature: ModuleSignature;
     readonly parameters: I;
     readonly target: O;
     readonly output: string;
 }
-export interface ModuleSignature<
+export interface TypedModuleSignature<
     I extends RuntimeInputs = RuntimeInputs,
     E extends ModuleTargets = ModuleTargets,
 > {
-    readonly signature: ModuleInterface;
+    readonly signature: ModuleSignature;
     readonly parameters: I;
     readonly exports: { readonly [K in keyof E]: ModuleOutput<I, E[K]> & { readonly output: K } };
 }
 
 declare const interfaceOf: unique symbol;
-export type ModuleReference<M extends ModuleSignature = ModuleSignature> = {
+export type ModuleReference<M extends TypedModuleSignature = TypedModuleSignature> = {
     readonly name: string;
     readonly release: string;
     readonly generation: number;
@@ -425,13 +425,13 @@ export interface ModuleField extends Omit<FieldDef, "type"> {
     readonly contract?: string;
     readonly range?: string;
     /** Interface of a provider chosen by the supplying module. */
-    readonly module?: ModuleInterface;
+    readonly module?: ModuleSignature;
     /** Named export of the required module, independent of the local binding name. */
     readonly output?: string;
 }
 /** Data for a registry or installation UI. It contains no build code, bound
  * services or credentials. Exports are open only for build-time helpers. */
-export interface ModuleInterface {
+export interface ModuleSignature {
     readonly imports: readonly ModuleField[];
     readonly exports?: readonly ModuleField[];
     readonly types: readonly import("./ir/index.js").NamedTypeDef[];
@@ -441,13 +441,13 @@ export interface ModuleInterface {
  * source. Supply its imports with provide() to assemble one instance. */
 export interface Module<I extends ModuleRequirements, Out> {
     readonly imports: I;
-    readonly ir: ModuleInterface;
+    readonly signature: ModuleSignature;
     readonly build: (inputs: ModuleArguments<I>) => Out;
     /** Type-only. A library can specialize its exports for the supplied inputs. */
     readonly supplied?: unknown;
 }
 type SourceModule = {
-    readonly ir: ModuleInterface;
+    readonly signature: ModuleSignature;
     readonly imports: ModuleRequirements;
     readonly build: (...args: never[]) => unknown;
 };

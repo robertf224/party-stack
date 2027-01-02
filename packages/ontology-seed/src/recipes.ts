@@ -25,7 +25,7 @@ export function recipe(
         case "choice": {
             const members = allowedValues(value);
             const allowed = members && new Set<unknown>(members);
-            const checks = valueChecks(value)?.map(compileCheck);
+            const checks = valueChecks(value)?.map((check) => compileCheck(check));
             for (const option of override.values) {
                 if (allowed && !allowed.has(option)) return invalid(path, "choice outside the enum");
                 if (checks?.some((check) => !check.passes({ value: option })))

@@ -6,6 +6,7 @@ import { eq as dbEq } from "@party-stack/ontology/query";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
+import type { ActionTypeLevelValidation } from "@osdk/client.unstable";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 const mocks = vi.hoisted(() => ({
@@ -171,6 +172,59 @@ describe("Foundry ActionType metadata ID queries", () => {
         }
         expect(mocks.getByRidBatch).not.toHaveBeenCalled();
         expect(mocks.searchActionTypes).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps private submission criteria out of pulled metadata even for input-only rules", async () => {
+        const actionType = {
+            apiName: "submit-task",
+            rid: "submit-task-rid",
+            operations: [],
+            parameters: {
+                category: {
+                    dataType: { type: "string" },
+                    required: true,
+                    typeClasses: [],
+                    validation: {
+                        defaultValidation: { allowedValues: { type: "text", regex: "^[a-z]+$" } },
+                    },
+                },
+            },
+        };
+        mocks.getByRidBatch.mockResolvedValue({ data: [actionType] });
+        const request = objectSubset("ActionType", { where: eq(field("id"), actionType.rid) });
+        const read = () => Effect.runPromise(readObjects(makeFoundryMetadataBackend({ client }), request));
+        const ordinary = await read();
+        expect(ordinary.rows[0]?.value).toMatchObject({
+            parameters: [
+                { name: "category", type: { kind: "string", value: { checks: [expect.anything()] } } },
+            ],
+        });
+        const actionTypeLevelValidation: ActionTypeLevelValidation = {
+            readAuthorization: { type: "markingIds", markingIds: ["reviewers"] },
+            ordering: ["restricted"],
+            rules: {
+                restricted: {
+                    condition: {
+                        type: "comparison",
+                        comparison: {
+                            left: { type: "parameterId", parameterId: "category" },
+                            operator: "EQUALS",
+                            right: { type: "staticValue", staticValue: { type: "string", string: "draft" } },
+                        },
+                    },
+                    displayMetadata: { failureMessage: "Private review criterion.", typeClasses: [] },
+                },
+            },
+        };
+        const validation = { parameterValidations: {}, actionTypeLevelValidation };
+        const metadata = { rid: actionType.rid, apiName: actionType.apiName, parameters: {} };
+        mocks.bulkLoadOntologyEntities.mockResolvedValue({
+            actionTypes: [{ actionType: { metadata, actionTypeLogic: { validation } } }],
+        });
+        const privileged = await read();
+        expect(mocks.bulkLoadOntologyEntities).toHaveBeenCalledTimes(2);
+        expect(privileged.rows.map((row) => row.value)).toStrictEqual(ordinary.rows.map((row) => row.value));
+        expect(privileged.rows[0]?.value).not.toHaveProperty("checks");
     });
 
     it("requests defaults for returned RIDs while full metadata is still pending", async () => {

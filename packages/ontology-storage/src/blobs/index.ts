@@ -1,3 +1,5 @@
+import { probeDimensions } from "./dimensions.js";
+export { probeDimensions, measureBlobDimensions, isMovie } from "./dimensions.js";
 import { blobSpans, hasBlobBytes, trimPlan, unionRanges } from "./ranges.js";
 export { blobSpans, hasBlobBytes };
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -34,8 +36,8 @@ export * from "./model.js";
 export * from "./bytes.js";
 export { exclusiveOwnerLiveness } from "./owners.js";
 export {
+    attachmentCheckFields,
     attachmentConstraintFailure,
-    attachmentSizeInRange,
     collectAttachments,
     collectActionAttachments,
     collectObjectAttachments,
@@ -78,6 +80,8 @@ export interface BlobStorageService {
     readonly in: (tx: Transaction) => BlobRetentionTransaction;
     /** Protect the requested bytes through the initial fill and the consumer’s lifetime. */
     readonly hold: (id: string, range?: ByteRange) => Effect.Effect<void, Failure, Scope.Scope>;
+    readonly authoritative: boolean;
+    readonly metadataIn: (tx: ReadTransaction, id: string) => Effect.Effect<BlobRecord | undefined, Failure>;
     readonly metadata: (id: string) => Effect.Effect<BlobRecord | undefined, Failure>;
     readonly records: (
         query?: import("../model.js").Query
@@ -511,12 +515,22 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             return yield* blobFailure("InvalidValue", "Invalid attachment size.");
         let size = 0;
         let finished = false;
+        // Common PNG, GIF and JPEG headers fit here. Retain just the
+        // first probe while streaming to avoid a second object-store read.
+        const prefix =
+            state === "staged" &&
+            options.attachmentBytesRetentionMode === "authoritative" &&
+            /^(image|video)\//.test(value.type)
+                ? new Uint8Array(4096)
+                : undefined;
         const content: ByteSource = {
             ...value,
             stream: Stream.concat(
                 byteChunks(value).pipe(
                     Stream.mapEffect((chunk) =>
                         Effect.gen(function* () {
+                            if (prefix && size < prefix.length)
+                                prefix.set(chunk.subarray(0, prefix.length - size), size);
                             size += chunk.length;
                             if (
                                 !Number.isSafeInteger(size) ||
@@ -589,7 +603,33 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                     yield* restore(io(bytes.write(byteKey, content)));
                     if (!finished)
                         return yield* blobFailure("Bytes", "Byte store did not consume the complete stream.");
-                    yield* restore(Effect.void);
+                    // Retain verified metadata with the immutable generation. Queries
+                    // and writes must never perform filesystem IO inside a transaction.
+                    const dimensions = prefix
+                        ? yield* restore(
+                              probeDimensions(
+                                  value.type,
+                                  Effect.fnUntraced(function* (offset, length) {
+                                      if (offset >= size) return;
+                                      length = Math.min(length, size - offset);
+                                      if (offset + length <= prefix.length)
+                                          return new Blob([prefix.subarray(offset, offset + length)]);
+                                      const part = yield* io(
+                                          bytes.readRange
+                                              ? bytes.readRange(byteKey, { offset, length })
+                                              : bytes.read(byteKey)
+                                      );
+                                      if (!part) return;
+                                      return yield* io(
+                                          collectByteBlob(
+                                              bytes.readRange ? part : sliceByteSource(part, offset, length),
+                                              length
+                                          )
+                                      );
+                                  })
+                              )
+                          )
+                        : undefined;
                     yield* tables.transaction((tx) =>
                         Effect.gen(function* () {
                             const pending = yield* tx.get(writes, token);
@@ -656,6 +696,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                                 writing: undefined,
                                 state,
                                 size,
+                                dimensions: state === "staged" ? dimensions : record.dimensions,
                                 type: value.type || (state === "cached" ? (record.type ?? "") : ""),
                                 name:
                                     state === "cached" && record.name !== undefined
@@ -815,6 +856,8 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                 () => tables.transaction((tx) => release(tx, reader)).pipe(Effect.orDie)
             );
         }),
+        authoritative: options.attachmentBytesRetentionMode === "authoritative",
+        metadataIn: find,
         metadata: (id) => tables.read((tx) => find(tx, id)),
         records: (query) => tables.query(records, query),
         stage: (id, value) => write(id, value, "staged"),

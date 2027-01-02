@@ -4,7 +4,7 @@ import {
     immutableDefinition,
     moduleSlots,
     type ModuleRelease,
-    type ModuleInterface,
+    type ModuleSignature,
     type ModuleRequirements,
     type ModuleOutput,
     type ModuleField,
@@ -22,7 +22,7 @@ import { contractId, versionRange, verifyRelease } from "./release.js";
 
 /** An install form needs the field types and contract IDs, never the
  * imported implementation or an executable module factory. */
-export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequirements): ModuleInterface {
+export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequirements): ModuleSignature {
     const types = new Map<string, NamedTypeDef>();
     const keys = new Map<string, TypeDef>();
     const declare = (field: schema.Value) => {
@@ -103,7 +103,7 @@ export function describeModule(inputs: ModuleRequirements, outputs?: ModuleRequi
 /** Inspect a packaged implementation without loading or running its code.
  * Value settings have already been compiled. All unresolved resources,
  * including those inferred from handle properties, must still be bound. */
-export function releaseInterface(input: ModuleRelease): ModuleInterface {
+export function releaseSignature(input: ModuleRelease): ModuleSignature {
     const release = verifyRelease(input);
     const { manifest } = release;
     const { ontology } = manifest;
@@ -178,12 +178,12 @@ const fieldSchema = Schema.Struct({
     module: Schema.optionalKey(signature),
     output: Schema.optionalKey(name),
 });
-export const moduleInterfaceSchema = Schema.Struct({
+export const moduleSignatureSchema = Schema.Struct({
     ...signature.fields,
     imports: Schema.Array(fieldSchema),
     exports: Schema.optional(Schema.Array(fieldSchema)),
 });
-const decode = Schema.decodeUnknownSync(moduleInterfaceSchema);
+const decode = Schema.decodeUnknownSync(moduleSignatureSchema);
 
 // Resource fields are supplied by the installer. They never go through
 // the ordinary object codec as if they were data.
@@ -204,8 +204,8 @@ function isResource(
 /** Validate the data part of a module independently of the code that built
  * it. Value fields reuse the ontology codecs, including named types, object
  * key types and constraints. Only top-level resource slots convey authority. */
-export function moduleFields(input: ModuleInterface, side: "imports" | "exports") {
-    const ir = decode(input, { onExcessProperty: "error" }) as ModuleInterface;
+export function moduleFields(input: ModuleSignature, side: "imports" | "exports") {
+    const ir = decode(input, { onExcessProperty: "error" }) as ModuleSignature;
     const fields = ir[side];
     if (!fields) throw new TypeError("No declared module " + side + ".");
     const names = new Set<string>();
@@ -307,7 +307,7 @@ export function moduleFields(input: ModuleInterface, side: "imports" | "exports"
 
 /** Instance activation can borrow an issued handle. Only the installer can
  * supply authority to mint grants. Apply the same check to serialized graphs. */
-export function instanceFields(ir: ModuleInterface) {
+export function instanceFields(ir: ModuleSignature) {
     const decoded = moduleFields(ir, "imports");
     for (const field of decoded.fields) {
         if (field.module) throw new TypeError("A runtime input must be a value or handle.");
@@ -322,7 +322,7 @@ export function instanceFields(ir: ModuleInterface) {
 /** Runtime modules have one typed input environment and one or more
  * addressable ontology exports. A package cannot alias two names to the
  * same ontology ID because stored references select their target by ID. */
-export function moduleOutputs(ir: ModuleInterface) {
+export function moduleOutputs(ir: ModuleSignature) {
     const outputs = new Map<
         string,
         ModuleField & { type: { kind: "ontologyReference"; value: { ontology: string } } }
@@ -366,8 +366,8 @@ export function declaredOutput(provider: ModuleOutput) {
 
 // Exact equality is intentional. A module cannot gain a larger egress
 // grant or a new handle simply by claiming a compatible ontology export.
-export function matchesModuleInputs(expected: ModuleInterface, actual?: ModuleInterface) {
-    const signature = (ir?: ModuleInterface) => {
+export function matchesModuleInputs(expected: ModuleSignature, actual?: ModuleSignature) {
+    const signature = (ir?: ModuleSignature) => {
         const order = (a: { name: string }, b: { name: string }) =>
             a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
         return fingerprint({
